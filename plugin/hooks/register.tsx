@@ -5,7 +5,7 @@ import { activityOf, logActivity } from './activity'
 import { maybeBrief } from './brief'
 import { processRequests, refreshCi } from './ci'
 import { recordCost, startCosts } from './costs'
-import { DRAWING_SECTION, type Turn, artifactRefusal, freshTurn, pageRefusal, subagentTurn } from './drawing'
+import { DRAWING_SECTION, type Turn, artifactRefusal, freshTurn, nextTurn, pageRefusal, subagentTurn } from './drawing'
 import { forgetFacts, reportFacts } from './facts'
 import { cacheDir, home, loadConfig } from './config'
 import { refreshMail } from './mail'
@@ -220,7 +220,7 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    if (!e.command) turn = freshTurn(e.text)
+    if (!e.command) turn = nextTurn(turn, e)
     void refreshLinks($, e.text).catch(() => undefined)
     void hereSoon($).then(here => bindHandoff($, e.text, here?.pane, e.origin?.kind === 'plugin')).catch(() => undefined)
     const page = e.command || e.origin?.kind !== 'composer' ? [] : await pageContext($)
