@@ -4,7 +4,7 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { run, shared, setShared, focused, spaces, agents, machines, hc, panes, terminals, setAgentOrder, notify, openOverlay, window as win, readTextFile, exec } from "herdr";
+import { run, shared, setShared, focused, spaces, agents, machines, hc, panes, terminals, setAgentOrder, notify, openOverlay, window as win, exec } from "herdr";
 import * as hub from "./hub.js";
 import { followBrowser } from "./web.js";
 import { deliver } from "./notify.js";
@@ -102,11 +102,11 @@ export default class Sidebar {
     cx.spawn(async (cx) => {
       try {
         this.install = await hub.install();
-        const { cache, home } = this.install;
-        const text = (await readTextFile(`${cache}/config.json`)) ?? (await readTextFile(`${home}/.config/cockpit/config.json`));
-        const pinned = text ? JSON.parse(text).spaces : null;
-        if (Array.isArray(pinned)) this.spaces = pinned.map((s) => (typeof s === "string" ? s : s.name));
       } catch {}
+      cx.notify();
+    });
+    const onState = hub.followPinnedSpaces(cx, (spaces, cx) => {
+      this.spaces = spaces;
       cx.notify();
     });
     // The hub writes update.json every six hours; a window left open picks a newer cockpit up on its own.
@@ -128,7 +128,7 @@ export default class Sidebar {
       if (m.view) this.counts[m.view] = appBadge(m.view, m.value);
       if (m.notify) this.toast(m.notify, cx);
       cx.notify();
-    });
+    }, onState);
   }
 
   close() {
