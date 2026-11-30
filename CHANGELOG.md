@@ -5,6 +5,11 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.8.0 (2026-11-30)
+
+- Start work: list main checkouts only, not linked worktrees beside them (#122)
+- Chat: an agent on another machine says where it runs (#123)
+
 ## 1.7.0 (2026-11-30)
 
 - New: several Claude Code accounts on one machine, one per config folder (CLAUDE_CONFIG_DIR): Cockpit settings shows each account's limits, Home shows those of the account in front, and a new setting picks the default account (#118)
