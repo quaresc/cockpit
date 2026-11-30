@@ -7,10 +7,11 @@ must be here first.
 
 ## 1.7.0 (2026-11-30)
 
-- Fix: the fetcher's herdr space is labelled "fetcher" with an icon and keeps that name, instead of being renamed after the Claude Code session in it
-- Fix: a review's tab is named with the review icon and the repo and number, and a long agent name in the herdr sidebar is cut inside with "…" instead of losing all but its first word
-- Fix: the inbox reads every review request instead of the first 60, so bots no longer cut the people's off; the bots' requests fold under Review, and f shows all, yours, the team's or the bots'
-- Fix: a session started outside the repos folder follows its own folder again after a visit to another repo, so its agent row and the same-branch warning name the right checkout
+- New: several Claude Code accounts on one machine, one per config folder (CLAUDE_CONFIG_DIR): Cockpit settings shows each account's limits, Home shows those of the account in front, and a new setting picks the default account (#118)
+- Fix: the fetcher's herdr space is labelled "fetcher" with an icon and keeps that name, instead of being renamed after the Claude Code session in it (#113)
+- Fix: a review's tab is named with the review icon and the repo and number, and a long agent name in the herdr sidebar is cut inside with "…" instead of losing all but its first word (#114)
+- Fix: the inbox reads every review request instead of the first 60, so bots no longer cut the people's off; the bots' requests fold under Review, and f shows all, yours, the team's or the bots' (#115)
+- Fix: a session started outside the repos folder follows its own folder again after a visit to another repo, so its agent row and the same-branch warning name the right checkout (#116)
 
 ## 1.6.1 (2026-11-26)
 
