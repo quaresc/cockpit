@@ -593,6 +593,10 @@ mod tests {
 
     impl Repo {
         fn root(&self) -> PathBuf {
+            // Git reports the real path, and a macOS temp folder sits behind a link; on Windows canonicalize adds a `\?\` prefix.
+            #[cfg(unix)]
+            return std::fs::canonicalize(self.dir.path()).unwrap();
+            #[cfg(windows)]
             self.dir.path().to_path_buf()
         }
 
