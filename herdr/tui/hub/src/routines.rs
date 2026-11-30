@@ -774,7 +774,7 @@ fn precheck(setup: &Setup, r: &Routine, why: &str, event: &Value, now: u64) -> R
         platform::release(pid.into());
         poke();
     });
-    Ok(json!({"id": id, "pid": pid, "started": now, "why": why, "event": event, "phase": "precheck", "timeout": r.timeout}))
+    Ok(entry(json!({"id": id, "pid": pid, "started": now, "why": why, "event": event, "phase": "precheck", "timeout": r.timeout})))
 }
 
 /// Starts a run in its own process group: its entry in `running`.
@@ -814,9 +814,9 @@ fn start(setup: &Setup, r: &Routine, why: &str, event: &Value, now: u64, cap: Op
         platform::release(pid.into());
     });
     let agent = agent.map(|a| a.id.clone());
-    Ok(
+    Ok(entry(
         json!({"id": id, "pid": pid, "started": now, "why": why, "session": session, "agent": agent, "event": event, "timeout": r.timeout, "worktree": worktree}),
-    )
+    ))
 }
 
 /// git in a folder, never taking its index lock: its output, or what it said on failing.
@@ -899,21 +899,36 @@ fn exit_code(file: &Path) -> Option<i32> {
     std::fs::read_to_string(file).ok().and_then(|c| c.trim().parse::<i32>().ok())
 }
 
-fn alive(pid: u64) -> bool {
-    platform::alive(pid)
+/// The start time a run's record keeps next to its pid; 0 for a record from before it was kept, which names no process.
+fn created(run: &Value) -> u64 {
+    run["created"].as_u64().unwrap_or(0)
+}
+
+fn alive(run: &Value) -> bool {
+    platform::alive_since(run["pid"].as_u64().unwrap_or(0), Some(created(run)))
 }
 
 /// Sends the run's process group a signal.
-fn signal(pid: u64, force: bool) {
-    platform::signal_group(pid, force);
+fn signal(run: &Value, force: bool) {
+    platform::signal_group_since(run["pid"].as_u64().unwrap_or(0), force, Some(created(run)));
+}
+
+/// A new run's entry in `running`, with the start time that names its process.
+fn entry(mut run: Value) -> Value {
+    if let Some(created) = run["pid"].as_u64().and_then(platform::started) {
+        run["created"] = json!(created);
+    }
+    run
 }
 
 /// Asks a running routine to stop: the run ends as stopped.
 pub fn stop(doc: &mut Value, slug: &str, now: u64) -> bool {
     let running = &mut doc["running"][slug];
-    let Some(pid) = running["pid"].as_u64() else { return false };
+    if running["pid"].as_u64().is_none() {
+        return false;
+    }
     running["stopping"] = json!(now);
-    signal(pid, false);
+    signal(running, false);
     true
 }
 
@@ -927,8 +942,7 @@ fn finish(doc: &mut Value, setup: &Setup, all: &[Routine], now: u64, notify: Not
             continue;
         }
         let id = run["id"].as_str().unwrap_or_default();
-        let pid = run["pid"].as_u64().unwrap_or(0);
-        let (running, code) = look(|| alive(pid), || exit_code(&setup.run_file(&slug, id, "exit")));
+        let (running, code) = look(|| alive(&run), || exit_code(&setup.run_file(&slug, id, "exit")));
         let started = run["started"].as_u64().unwrap_or(now) + run["slept"].as_u64().unwrap_or(0);
         if code.is_none() && running {
             let stopping = run["stopping"].as_u64();
@@ -936,7 +950,7 @@ fn finish(doc: &mut Value, setup: &Setup, all: &[Routine], now: u64, notify: Not
                 doc["running"][&slug]["timedOut"] = json!(true);
                 stop(doc, &slug, now);
             } else if stopping.is_some_and(|at| now > at + KILL_AFTER_MS) {
-                signal(pid, true);
+                signal(&run, true);
             }
             continue;
         }
@@ -965,19 +979,18 @@ fn finish(doc: &mut Value, setup: &Setup, all: &[Routine], now: u64, notify: Not
 /// said, and one that could not run, ran too long or was stopped records why the run did not start.
 fn checked(doc: &mut Value, setup: &Setup, all: &[Routine], slug: &str, run: &Value, now: u64, notify: Notifier) {
     let id = run["id"].as_str().unwrap_or_default();
-    let pid = run["pid"].as_u64().unwrap_or(0);
-    let (running, code) = look(|| alive(pid), || exit_code(&setup.run_file(slug, id, "check-exit")));
+    let (running, code) = look(|| alive(run), || exit_code(&setup.run_file(slug, id, "check-exit")));
     let started = run["started"].as_u64().unwrap_or(now);
     let stopping = run["stopping"].as_u64();
     let slow = code.is_none() && running && stopping.is_none() && now > started + run["slept"].as_u64().unwrap_or(0) + PRECHECK_MS;
     if code.is_none() && running && !slow {
         if stopping.is_some_and(|at| now > at + KILL_AFTER_MS) {
-            signal(pid, true);
+            signal(run, true);
         }
         return;
     }
     if slow {
-        signal(pid, true);
+        signal(run, true);
     }
     if let Some(running) = doc["running"].as_object_mut() {
         running.remove(slug);
@@ -1933,7 +1946,7 @@ mod tests {
         // Killed, then reaped by the thread waiting on it: a moment can pass between the two.
         let gone = (0..100).any(|_| {
             std::thread::sleep(Duration::from_millis(20));
-            !alive(pid)
+            !platform::alive(pid)
         });
         assert!(gone, "the precheck was killed");
     }

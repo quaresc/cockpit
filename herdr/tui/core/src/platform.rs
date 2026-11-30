@@ -41,6 +41,42 @@ pub fn alive(pid: u64) -> bool {
     }
 }
 
+/// When a process started, in FILETIME ticks: with its pid it names one process for good, since a pid is reused.
+#[cfg(windows)]
+pub fn started(pid: u64) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    let pid = u32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    // SAFETY: the handle is checked, the times are live locals, and the handle is closed once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let (mut created, mut exited, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
+        let ok = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(handle);
+        ok.then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+}
+
+/// When a process started; always `None` on Unix, where a run is found by its process group.
+#[cfg(unix)]
+pub fn started(_pid: u64) -> Option<u64> {
+    None
+}
+
+/// Whether the process that started at `created` still runs. On Windows a pid that now belongs to another process, or a
+/// record with no start time, is not alive; on Unix the start time is not kept and the pid decides.
+pub fn alive_since(pid: u64, created: Option<u64>) -> bool {
+    #[cfg(windows)]
+    return created.is_some_and(|c| c > 0 && started(pid) == Some(c)) && alive(pid);
+    #[cfg(unix)]
+    {
+        let _ = created;
+        alive(pid)
+    }
+}
+
 /// The executable file of a running process.
 #[cfg(windows)]
 pub fn image(pid: u64) -> Option<PathBuf> {
@@ -101,9 +137,17 @@ pub fn kill(pid: u64) {
 }
 
 pub fn signal_group(pid: u64, force: bool) {
+    signal_group_since(pid, force, None);
+}
+
+/// Like `signal_group`, for a process a record names: on Windows, without a held job the tree is killed only when the pid
+/// still belongs to the process that started at `created` (`Some(0)`: the record has no start time, so never).
+/// Unix signals the run's own group, and `created` is unused.
+pub fn signal_group_since(pid: u64, force: bool, created: Option<u64>) {
     if pid > 0 {
         #[cfg(unix)]
         {
+            let _ = created;
             let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
             // SAFETY: the group is the run's own, started with process_group(0).
             unsafe { libc::kill(-(pid as i32), sig) };
@@ -111,14 +155,17 @@ pub fn signal_group(pid: u64, force: bool) {
         #[cfg(windows)]
         {
             let _ = force;
-            if let Some(job) = take_job(pid) {
+            let held = take_job(pid);
+            if let Some(job) = held {
                 // SAFETY: the job handle is ours, from `spawn_in_job`, and is closed once.
                 unsafe {
                     TerminateJobObject(job as HANDLE, 1);
                     CloseHandle(job as HANDLE);
                 }
             }
-            taskkill_tree(pid);
+            if held.is_some() || created.is_none() || started(pid) == created {
+                taskkill_tree(pid);
+            }
         }
     }
 }
@@ -774,9 +821,7 @@ pub fn process_args(pid: u32) -> Option<Vec<String>> {
 #[cfg(windows)]
 pub fn terminal(exe: &Path, home: Option<&Path>) -> bool {
     let name = exe.file_stem().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if !["herdr", "herdr-app", "herdr-core", "windowsterminal", "openconsole", "wezterm-gui", "alacritty"]
-        .contains(&name.as_str())
-    {
+    if !["herdr", "herdr-app", "herdr-core", "windowsterminal", "openconsole", "wezterm-gui", "alacritty"].contains(&name.as_str()) {
         return false;
     }
     let normalize = |p: &Path| {
@@ -952,6 +997,24 @@ mod tests {
         let mut cmd = Command::new("ping");
         cmd.args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null());
         new_group(&mut cmd).spawn().unwrap()
+    }
+
+    #[test]
+    fn a_pid_with_another_start_time_is_not_alive_and_is_not_killed() {
+        let mut child = sleeper();
+        let pid = u64::from(child.id());
+        let created = started(pid).unwrap();
+        assert!(alive_since(pid, Some(created)));
+        for other in [Some(created + 1), Some(0), None] {
+            assert!(!alive_since(pid, other), "{other:?}");
+        }
+        signal_group_since(pid, true, Some(created + 1));
+        signal_group_since(pid, true, Some(0));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(alive(pid), "a process with another start time was killed");
+        signal_group_since(pid, true, Some(created));
+        assert!(wait_dead(pid));
+        let _ = child.wait();
     }
 
     #[test]
