@@ -7,9 +7,21 @@ must be here first.
 
 ## 1.8.0 (2026-11-30)
 
-- Plugin: forks' fixes for the brief, artifact requests and session start (#134)
-- herdr: reload.sh flags, run logs in the reader, and forks' script and hub fixes (#135)
-- Herdr app: forks' fixes for show views, the sidebar, layout copies, Linux and background shells (#136)
+- New: reload.sh takes --idle and --force in any order; --force reloads every Claude session, whatever cockpit it runs (#135)
+- New: a routine's run log opens in cockpit's reader instead of the pager, and follows a run that still writes (#135)
+- New: cockpit works in a copy of its layout under another name (#136, thanks @aryrabelo)
+- New: an agent waiting only on its background shells ("1 shell still running") stays working under an hourglass, with no Stop offered (#136, thanks @creatorofuniverses)
+- New: page and artifact requests written in French are recognised (#134, thanks @davidrlarochelle)
+- Fix: an artifact asked for is no longer refused when a background-task notification arrives before it is published (#134, thanks @davidrlarochelle)
+- Fix: a session starts without waiting on the cost read or the checkout lookup (#134, thanks @davidrlarochelle)
+- Fix: the brief's changes requested link opens a GitHub search that lists the PRs (#134, thanks @Aronnaxx)
+- Fix: in a show view, typing in a text box fires no shortcut, and each question keeps its own Something else box (#136, thanks @david-cote-pantalone)
+- Fix: on Linux, the window's controls sit in Cockpit Chat's top bar, and Home's Focus opens the agent's chat (#136, thanks @david-cote-pantalone)
+- Fix: the scripts work from a Herdr app terminal, where the app's socket used to stop update.sh halfway (#135, thanks @david-cote-pantalone)
+- Fix: the hub still lists processes when ps is slow or missing, reading them from the kernel (#135, thanks @LucasCoderT)
+- Fix: agent.next and agent.prev step through the agents in the order the sidebar draws them (#136, thanks @aryrabelo)
+- Fix: the sidebar and Home honour the saved pinned spaces after a restart (#136, thanks @creatorofuniverses)
+- Fix: a progress ring past half full draws its whole arc (#136)
 
 ## 1.7.4 (2026-11-30)
 
