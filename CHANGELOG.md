@@ -7,8 +7,8 @@ must be here first.
 
 ## 1.7.3 (2026-11-30)
 
-- fix(settings): take the Herdr app's clicks on Linux (#128)
-- fix(hub): don't resend a view when only its sources' build time moved (#130)
+- Fix: on Linux, the Herdr app's clicks work again: saving a setting, Start work and answering an agent no longer fail on "cockpit cannot tell whether a person sent this" (#128, thanks @qiisandi and @WelshProgrammer)
+- Fix: the hub no longer resends a whole view when only its sources' build time moved, which kept the Herdr app busy on every refresh, a core at 100% on Linux (#130, thanks @WelshProgrammer)
 
 ## 1.7.2 (2026-11-30)
 
