@@ -7,6 +7,7 @@ must be here first.
 
 ## Unreleased
 
+- Fix: the fetcher's herdr space is labelled "fetcher" with an icon and keeps that name, instead of being renamed after the Claude Code session in it
 - Fix: a review's tab is named with the review icon and the repo and number, and a long agent name in the herdr sidebar is cut inside with "…" instead of losing all but its first word
 
 ## 1.6.1 (2026-11-26)
