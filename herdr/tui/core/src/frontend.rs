@@ -164,7 +164,7 @@ fn json_of(argv: &[String]) -> Option<Value> {
         let _ = tx.send(child.wait_with_output());
     });
     let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(15)) else {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).stderr(Stdio::null()).status();
+        crate::platform::kill(u64::from(pid));
         return None;
     };
     let value: Value = serde_json::from_slice(&out.stdout).ok()?;
@@ -306,7 +306,7 @@ pub fn herdr(args: &[&str]) -> Option<Value> {
         let _ = tx.send(child.wait_with_output());
     });
     let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(15)) else {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).stderr(Stdio::null()).status();
+        crate::platform::kill(u64::from(pid));
         return None;
     };
     if !out.status.success() {
