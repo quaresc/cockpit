@@ -16,7 +16,7 @@ const VIEW = {
 };
 
 /** update.js on a fake hub and Herdr: `acts` every hub action, `ran` every Herdr command, `notices` the toasts. */
-async function fixture({ layout = "cockpit", view = VIEW, saveWait = null } = {}) {
+async function fixture({ layout = "cockpit", view = VIEW, saveWait = null, read = null } = {}) {
   const acts = [], ran = [], notices = [], overlays = [], closed = [];
   const shared = { layout };
   const context = createContext({ console });
@@ -30,6 +30,7 @@ async function fixture({ layout = "cockpit", view = VIEW, saveWait = null } = {}
       openOverlay: (o) => overlays.push(o),
       closeOverlay: (id) => closed.push(id),
       exec: async () => ({ code: 1, stdout: "" }),
+      readTextFile: read ?? (async () => null),
     },
     "./hub.js": {
       view: async () => view,
@@ -41,7 +42,8 @@ async function fixture({ layout = "cockpit", view = VIEW, saveWait = null } = {}
       install: async () => ({ cache: "/tmp/acme-cache", version: "0.41.0" }),
       sleep: async () => {},
       openUrl: () => {},
-      cockpit: async () => ({ code: 0, stdout: "", stderr: "" }),
+      cockpit: async (args) => (ran.push(["cockpit", ...args]), { code: 0, stdout: "", stderr: "" }),
+      within: (cx, promise, ms, what) => (cx.slow ? Promise.reject(new Error(`${what} did not answer`)) : promise),
     },
   };
   const sources = new Map(), modules = new Map();
@@ -245,4 +247,52 @@ test("Skip waits for an in-flight Save so the layout offer stays open", async ()
   assert.equal(dialog.saving, false);
   assert.equal(dialog.steps[dialog.at], "layout");
   assert.deepEqual(f.closed, [], "the person still gets the layout offer");
+});
+
+const NOTES = [{ version: "0.41.0", date: "2026-11-20", changes: ["Quotas grouped by provider"] }];
+
+test("opened from the update tag, the notes and Install show at once, whatever update.json takes", async () => {
+  const f = await fixture({ read: () => new Promise(() => {}) });
+  const c = Object.assign(cx(), { slow: true });
+  const dialog = new f.update.default();
+  dialog.init({ known: { current: "0.40.3", latest: "0.41.0", notes: NOTES }, out: true }, c);
+  assert.equal(dialog.phase, "notes", "before anything is read");
+  assert.equal(dialog.installable(), true);
+  await Promise.all(c.tasks);
+  assert.equal(dialog.phase, "notes", "a read that never answers leaves them up");
+  dialog.start(c);
+  // The install is then followed for as long as it runs: only its start is waited on.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(dialog.phase, "installing");
+  assert.deepEqual(plain(f.ran.find((r) => r[0] === "cockpit")), ["cockpit", "focus", "update"]);
+});
+
+test("opened from the notification, Install is offered before update.json is read, and after a read that fails", async () => {
+  const f = await fixture({ read: () => new Promise(() => {}) });
+  const c = Object.assign(cx(), { slow: true });
+  const dialog = new f.update.default();
+  dialog.init({ out: true }, c);
+  assert.equal(dialog.phase, "loading");
+  assert.equal(dialog.installable(), true, "no need to wait for the notes");
+  await Promise.all(c.tasks);
+  assert.equal(dialog.phase, "notes");
+  assert.equal(dialog.installable(), true);
+  const bare = new f.update.default();
+  bare.init({}, c);
+  assert.equal(bare.installable(), false, "opened from the palette, it waits to know an update is out");
+});
+
+test("an install is in once cockpit.json names the version it went for, else any newer than the one it left", async () => {
+  const f = await fixture();
+  assert.equal(f.update.installed({ from: "0.40.3", to: "0.41.0" }, "0.40.3"), false);
+  assert.equal(f.update.installed({ from: "0.40.3", to: "0.41.0" }, "0.41.0"), true);
+  assert.equal(f.update.installed({ from: "0.40.3", to: null }, "0.40.4"), true);
+  assert.equal(f.update.installed({ from: null, to: null }, "0.41.0"), false);
+});
+
+test("the tag hands the dialog what it read, an up-to-date version included as nothing to install", async () => {
+  const f = await fixture();
+  f.update.openUpdate({ person: true, known: { current: "0.40.3", latest: "0.41.0", notes: NOTES, cache: "/tmp/acme-cache" } });
+  f.update.openUpdate({ known: { current: "0.41.0", latest: "0.41.0" } });
+  assert.deepEqual(plain(f.overlays.map((o) => [o.props.known?.latest ?? null, o.props.out])), [["0.41.0", true], [null, false]]);
 });

@@ -1352,7 +1352,7 @@ export default class Settings {
           )
           .when(this.checking, (e) => e.child(Spinner({ size: 14, color: k.mutedFg })))
           .when(line.update && !this.checking, (e) =>
-            e.child(Button("settings-update", { label: narrow ? "Update" : `Update to ${this.v.latest}`, icon: "arrow-up", size: "sm", tooltip: `What ${this.v.latest} changes, and Install`, onClick: () => (this.dismiss(), openUpdate({ person: true })) })),
+            e.child(Button("settings-update", { label: narrow ? "Update" : `Update to ${this.v.latest}`, icon: "arrow-up", size: "sm", tooltip: `What ${this.v.latest} changes, and Install`, onClick: () => (this.dismiss(), openUpdate({ person: true, known: this.v })) })),
           )
           .child(
             Button("settings-check", {

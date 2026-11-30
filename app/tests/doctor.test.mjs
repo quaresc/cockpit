@@ -725,7 +725,7 @@ test("the header says the installed and published versions, and one click checks
   assert.ok(f.words(s.render(cx)).some((w) => w.startsWith("Cockpit 0.40.4 · 0.41.0 is out · checked ")), "the header's line");
   assert.ok(button("Check for updates"), "the check stays one click away");
   button("Update to 0.41.0").made.find(([name]) => name === "on_click")[1]({}, cx);
-  assert.deepEqual(plain(f.opened.at(-1).props), { app: "update", after: false, person: true });
+  assert.deepEqual(plain(f.opened.at(-1).props), { app: "update", after: false, person: true, known: { current: "0.40.4", latest: "0.41.0" }, out: true });
   assert.equal(f.acts.filter(([app]) => app !== "options" && app !== "update").length, 0, "nothing installs from the sheet");
 });
 
