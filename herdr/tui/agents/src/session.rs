@@ -304,7 +304,12 @@ fn launch(found: &Agent, key: &str, session: &Arc<Session>, resume: bool) -> Res
         platform::release(u64::from(child.id()));
         return Err(GONE.into());
     }
-    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let Some(stdout) = child.stdout.take() else {
+        end_group(pid, false);
+        let _ = child.wait();
+        platform::release(u64::from(pid));
+        return Err("no stdout".into());
+    };
     // What it says on stderr goes to the session's log.
     if let Some(stderr) = child.stderr.take() {
         let named = key.to_string();
