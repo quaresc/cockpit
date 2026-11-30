@@ -244,6 +244,16 @@
                           }
                         },
                         {
+                          "id": "search",
+                          "type": "block",
+                          "content": {
+                            "mod": "cockpit",
+                            "props": {
+                              "app": "search"
+                            }
+                          }
+                        },
+                        {
                           "id": "code",
                           "type": "block",
                           "content": {

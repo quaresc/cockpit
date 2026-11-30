@@ -43,25 +43,29 @@ test("Files opens the way from the root down to each repository the agent works 
   assert.deepEqual(files.outside("/w", repos).map((r) => r.path), ["/elsewhere/web"], "listed above the folder's tree");
 });
 
-test("Changes numbers a diff's lines from its hunks, removed lines on the old side", async () => {
-  const changes = await load("changes.js");
-  const rows = changes.diffRows(["@@ -10,2 +10,3 @@", " keep", "-old", "+new", "+more"]);
-  assert.deepEqual(rows.map((r) => [r.kind, r.number ?? null]), [["@", null], [" ", 10], ["-", 11], ["+", 11], ["+", 12]]);
-});
-
 test("a status entry reads as one letter: conflicts, deletions, additions and new files, else a change", async () => {
   const projects = await load("projects.js");
   assert.deepEqual(["UU", " D", "??", "A ", " M", "AA"].map(projects.statusLetter), ["U", "D", "A", "A", "M", "U"]);
 });
 
-test("the Changes header names the repository shown and the branch checked out there", async () => {
-  const changes = await load("changes.js");
-  const c = Object.create(changes.default.prototype);
-  c.repos = [{ path: "/w/api", name: "api", branch: "eng-412-quotas", count: 2 }, { path: "/w/web", name: "web", branch: null, count: 0 }];
-  c.picked = null;
-  assert.equal(c.title(), "api · eng-412-quotas");
-  c.picked = "/w/web";
-  assert.equal(c.title(), "web", "no branch known: the name alone");
-  c.repos = [];
-  assert.equal(c.title(), "");
+test("the Git panel shows the shown repository first, and a commit's page from its remote", async () => {
+  const git = await load("git.js");
+  const g = Object.create(git.default.prototype);
+  g.repos = [{ path: "/w/api", name: "api" }, { path: "/w/web", name: "web" }];
+  g.picked = null;
+  assert.equal(g.root, "/w/api", "the one the agent touched last");
+  g.picked = "/w/web";
+  assert.equal(g.root, "/w/web");
+  assert.equal(git.webOf("git@github.com:acme/api.git"), "https://github.com/acme/api");
+  assert.equal(git.webOf("https://gitlab.example.com/acme/web.git\n"), "https://gitlab.example.com/acme/web");
+  assert.equal(git.webOf("/srv/git/api"), null);
+});
+
+test("Files opens the folders down to a file, whichever spelling of /tmp it is given, and checks new names", async () => {
+  const files = await load("files.js");
+  assert.deepEqual([...files.foldersTo("/w/api", "/w/api/lib/acme/quota.ex")], ["/w/api/lib", "/w/api/lib/acme"]);
+  assert.deepEqual([...files.foldersTo("/private/tmp/w", "/tmp/w/lib/q.ex")], ["/private/tmp/w/lib"]);
+  assert.deepEqual([...files.foldersTo("/w/api", "/elsewhere/q.ex")], []);
+  assert.deepEqual(["a.ex", "", ".", "..", "a/b"].map(files.validName), [true, false, false, false, false]);
+  assert.deepEqual(["quota.ex", "logo.png", "mix.lock", "Makefile", "notes.md"].map(files.fileIcon), ["code", "image", "table", "terminal", "file-text"]);
 });

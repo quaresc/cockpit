@@ -6,6 +6,7 @@
   "palette": [
     { "title": "Cockpit Chat", "command": "layout.switch", "args": { "name": "cockpit-chat" }, "group": "Cockpit", "words": "cockpit layout chat reading" },
     { "title": "Cockpit", "command": "layout.switch", "args": { "name": "cockpit" }, "group": "Cockpit", "words": "cockpit layout home inbox" },
+    { "title": "Go to file…", "command": "cockpit.goto", "group": "Cockpit", "words": "open file quick find fuzzy" },
     { "title": "Cockpit settings", "command": "cockpit.settings", "group": "Cockpit", "words": "cockpit options health doctor" }
   ]
 }

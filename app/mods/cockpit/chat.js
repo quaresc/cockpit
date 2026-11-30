@@ -1008,6 +1008,12 @@ export default class Chat {
       if (text.startsWith("/") && this.row() && !this.session()) this.mirrorType(text, cx, (cx) => this.pressKeys(["enter"], cx, () => (this.mirror = null)));
     }
     else if (c === "chat:pr:open") this.row()?.pr?.url && openUrl(this.row().pr.url);
+    // Go to file's ⌘⏎: a mention added to what the box holds, never sent.
+    else if (c.startsWith("chat:insert:")) {
+      const was = this.input.value();
+      this.input.set_value(`${was}${was && !/\s$/.test(was) ? " " : ""}${c.slice("chat:insert:".length)}`);
+      this.input.focus();
+    }
     cx.notify();
   }
 

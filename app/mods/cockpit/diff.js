@@ -1,7 +1,8 @@
 // A diff to read and comment on, shared by the show view's diff blocks and the review view: files that fold, lines in
 // syntax colours with changed words marked, unified or side by side, a cursor moved by keys or clicks, and line
 // comments drawn as rows of their own under their line, written in a composer that floats over the list. A rename shows
-// its old path, a binary file a row of its own, and a large file's lines wait until asked for (`onLoad`).
+// its old path, a binary file a row of its own, and a large file's lines wait until asked for (`onLoad`). With `onHunk`
+// and `hunkLabel`, a click on a hunk's header acts on that hunk (the Git panel stages it).
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input } from "gpui-base";
@@ -239,7 +240,10 @@ export class DiffView {
     const [kind, a, b] = key.split(":");
     if (kind === "g" && this.onLoad) this.onLoad(this.files()[Number(a)]?.path);
     else if (kind === "f") this.fold(Number(a));
-    else if (kind === "l") {
+    else if (kind === "l" && this.onHunk && this.files()[Number(a)]?.lines?.[Number(b)]?.[0] === "@") {
+      const lines = this.files()[Number(a)].lines;
+      this.onHunk(Number(a), lines.slice(0, Number(b)).filter((ln) => ln[0] === "@").length);
+    } else if (kind === "l") {
       const f = Number(a), l = Number(b);
       if (this.cursor?.f === f && this.cursor?.l === l) this.compose(f, l);
       else this.cursor = { f, l };
@@ -304,7 +308,9 @@ export class DiffView {
     let row = h_flex().h(H.line).w_full().relative();
     if (r.kind === "hunk") {
       const text = file.lines[r.l][3]?.[0]?.[0] ?? "";
-      return row.px(10).items_center().bg(alpha(k.info, 0.07)).text_size(TEXT.xs).font_family(mono()).text_color(k.mutedFg).h(H.hunk).child(div().truncate().child(text));
+      return row.px(10).gap(8).items_center().bg(alpha(k.info, 0.07)).text_size(TEXT.xs).font_family(mono()).text_color(k.mutedFg).h(H.hunk)
+        .child(div().flex_1().min_w(0).truncate().child(text))
+        .when(Boolean(this.onHunk && this.hunkLabel), (e) => e.cursor_pointer().child(h_flex().h(18).px(6).flex_none().items_center().rounded(RADIUS.sm).border_1().border_color(k.border).bg(k.background).text_color(k.foreground).child(this.hunkLabel)));
     }
     if (r.kind === "pair") {
       row = row.child(this.half(r.left !== null ? file.lines[r.left] : null, r.left, r.f, k, 44, on))

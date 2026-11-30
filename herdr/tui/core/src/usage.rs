@@ -1400,6 +1400,10 @@ struct Scanned {
     model: Option<String>,
     /// Gemini's latest token snapshot per message, retained across incremental scans.
     gemini_calls: HashMap<String, Value>,
+    /// The folder the session worked in, when its transcript says.
+    project: Option<String>,
+    /// Its tokens per (model, day).
+    models: HashMap<(String, String), Tokens>,
 }
 
 #[derive(Default)]
@@ -1424,9 +1428,11 @@ impl Scanned {
     fn json(&self, path: &Path) -> Value {
         let cells: Vec<Value> =
             self.cells.iter().map(|((agent, date), t)| json!([agent, date, t.input, t.output, t.cache_read, t.cache_write, t.cost, t.unpriced])).collect();
+        let models: Vec<Value> =
+            self.models.iter().map(|((model, date), t)| json!([model, date, t.input, t.output, t.cache_read, t.cache_write, t.cost, t.unpriced])).collect();
         json!({"path": path, "agent": self.agent, "session": self.session, "started": self.started, "len": self.len,
                "modified": self.modified.to_string(), "offset": self.offset, "cells": cells, "unpriced": self.unpriced, "ids": self.ids,
-               "usd": self.usd, "totals": self.totals, "model": self.model, "gemini_calls": self.gemini_calls})
+               "usd": self.usd, "totals": self.totals, "model": self.model, "gemini_calls": self.gemini_calls, "project": self.project, "models": models})
     }
 
     fn of(v: &Value) -> Option<(PathBuf, Scanned)> {
@@ -1434,14 +1440,12 @@ impl Scanned {
             return None;
         }
         let n = |v: &Value| v.as_u64().unwrap_or(0);
-        let cells = v["cells"]
-            .as_array()?
-            .iter()
-            .filter_map(|c| {
-                let t = Tokens { input: n(&c[2]), output: n(&c[3]), cache_read: n(&c[4]), cache_write: n(&c[5]), cost: c[6].as_f64()?, unpriced: n(&c[7]) };
-                Some(((c[0].as_str()?.to_string(), c[1].as_str()?.to_string()), t))
-            })
-            .collect();
+        let cell = |c: &Value| {
+            let t = Tokens { input: n(&c[2]), output: n(&c[3]), cache_read: n(&c[4]), cache_write: n(&c[5]), cost: c[6].as_f64()?, unpriced: n(&c[7]) };
+            Some(((c[0].as_str()?.to_string(), c[1].as_str()?.to_string()), t))
+        };
+        let cells = v["cells"].as_array()?.iter().filter_map(cell).collect();
+        let models = v["models"].as_array().into_iter().flatten().filter_map(cell).collect();
         let unpriced = v["unpriced"].as_array()?.iter().filter_map(|u| Some((u[0].as_str()?.to_string(), u[1].as_str()?.to_string()))).collect();
         let totals: Vec<u64> = v["totals"].as_array()?.iter().map(n).collect();
         let f = Scanned {
@@ -1458,10 +1462,15 @@ impl Scanned {
             totals: totals.try_into().ok()?,
             model: v["model"].as_str().map(str::to_string),
             gemini_calls: v["gemini_calls"].as_object().map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default(),
+            project: v["project"].as_str().map(str::to_string),
+            models,
         };
         Some((PathBuf::from(v["path"].as_str()?), f))
     }
 }
+
+/// The shape of the count kept between hubs.
+const SCAN_VERSION: u64 = 2;
 
 fn scan_path() -> PathBuf {
     files::cache().join("usage-scan.json")
@@ -1470,7 +1479,9 @@ fn scan_path() -> PathBuf {
 /// The last hub's count, so a new hub reads only what the transcripts gained since, not every one again.
 fn load_scan(path: &Path) -> Scanner {
     let mut s = Scanner::default();
-    for (p, f) in files::load(path).and_then(|v| v["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(Scanned::of) {
+    // A count kept in an older shape lacks the projects and models: it is read again whole.
+    let kept = files::load(path).filter(|v| v["version"] == SCAN_VERSION);
+    for (p, f) in kept.and_then(|v| v["files"].as_array().cloned()).unwrap_or_default().iter().filter_map(Scanned::of) {
         s.counted.extend(f.ids.iter().copied());
         s.files.insert(p, f);
     }
@@ -1479,7 +1490,7 @@ fn load_scan(path: &Path) -> Scanner {
 
 fn save_scan(s: &Scanner, path: &Path) {
     let files: Vec<Value> = s.files.iter().map(|(p, f)| f.json(p)).collect();
-    let _ = files::write(path, &json!({"version": 1, "files": files}));
+    let _ = files::write(path, &json!({"version": SCAN_VERSION, "files": files}));
 }
 
 /// The tokens of the last days, per agent and day.
@@ -1490,6 +1501,12 @@ pub struct Days {
     pub cells: BTreeMap<(String, String), Tokens>,
     /// Models seen on those days whose price is not known.
     pub unpriced: BTreeSet<String>,
+    /// Per (project folder, agent, day), "" for a session that names no folder.
+    pub projects: BTreeMap<(String, String, String), Tokens>,
+    /// Per (model, day).
+    pub models: BTreeMap<(String, String), Tokens>,
+    /// Each session's tokens over those days: (agent, session, project, tokens).
+    pub sessions: Vec<(String, String, String, Tokens)>,
 }
 
 impl Days {
@@ -1557,7 +1574,57 @@ impl Days {
             "at": self.at, "as_of_words": format!("as of {}", clock(self.at, now)), "estimated": true, "names": names,
             "days": days, "week": {"agents": week, "total": sum(&|a| self.week_of(a)).json()}, "today": today.json(),
             "unpriced": self.unpriced.iter().collect::<Vec<_>>(), "covers": self.covers(),
+            "projects": self.projects_json(), "models": self.models_json(), "sessions": self.sessions_json(),
         })
+    }
+
+    /// Each project's tokens, the most first: `[{path, name, days: [tokens per date], agents: {id: [tokens per date]}, total}]`.
+    fn projects_json(&self) -> Value {
+        type Row<'a> = (Vec<u64>, BTreeMap<&'a str, Vec<u64>>, Tokens);
+        let mut out: BTreeMap<&str, Row> = BTreeMap::new();
+        for ((project, agent, date), t) in &self.projects {
+            let (per, agents, total) = out.entry(project).or_insert_with(|| (vec![0; self.dates.len()], BTreeMap::new(), Tokens::default()));
+            if let Some(i) = self.dates.iter().position(|d| d == date) {
+                per[i] += t.total();
+                agents.entry(agent).or_insert_with(|| vec![0; self.dates.len()])[i] += t.total();
+            }
+            total.add(t);
+        }
+        let mut rows: Vec<(&str, Row)> = out.into_iter().collect();
+        rows.sort_by_key(|a| std::cmp::Reverse(a.1.2.total()));
+        rows.into_iter()
+            .map(|(path, (per, agents, total))| {
+                let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                json!({"path": path, "name": name, "days": per, "agents": agents, "total": total.json()})
+            })
+            .collect()
+    }
+
+    /// Each model's tokens over the days, the most first: `[{model, days: [tokens per date], total}]`.
+    fn models_json(&self) -> Value {
+        let mut out: BTreeMap<&str, (Vec<u64>, Tokens)> = BTreeMap::new();
+        for ((model, date), t) in &self.models {
+            let (per, total) = out.entry(model).or_insert_with(|| (vec![0; self.dates.len()], Tokens::default()));
+            if let Some(i) = self.dates.iter().position(|d| d == date) {
+                per[i] += t.total();
+            }
+            total.add(t);
+        }
+        let mut rows: Vec<(&str, (Vec<u64>, Tokens))> = out.into_iter().collect();
+        rows.sort_by_key(|a| std::cmp::Reverse(a.1.1.total()));
+        rows.into_iter().map(|(model, (per, total))| json!({"model": model, "days": per, "total": total.json()})).collect()
+    }
+
+    /// The sessions that used the most tokens over the days (kept in that order), at most 12: `[{agent, session, project, name, total}]`.
+    fn sessions_json(&self) -> Value {
+        self.sessions
+            .iter()
+            .take(12)
+            .map(|(agent, session, project, t)| {
+                let name = Path::new(project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                json!({"agent": agent, "session": session, "project": project, "name": name, "total": t.json()})
+            })
+            .collect()
     }
 
     /// Home's spend tile: `{today, week, estimated, unpriced, covers}` in USD; null when none of the week's tokens has
@@ -1741,13 +1808,26 @@ fn days_of(s: &Scanner, now: u64) -> Days {
     let dates = dates(now);
     let mut days = Days { at: now, dates: dates.clone(), ..Days::default() };
     for f in s.files.values() {
+        let project = f.project.clone().unwrap_or_default();
+        let mut session = Tokens::default();
         for ((agent, date), t) in &f.cells {
             if dates.contains(date) {
                 days.cells.entry((agent.clone(), date.clone())).or_default().add(t);
+                days.projects.entry((project.clone(), agent.clone(), date.clone())).or_default().add(t);
+                session.add(t);
             }
+        }
+        for ((model, date), t) in &f.models {
+            if dates.contains(date) {
+                days.models.entry((model.clone(), date.clone())).or_default().add(t);
+            }
+        }
+        if session.total() > 0 {
+            days.sessions.push((f.agent.clone(), f.session.clone(), project, session));
         }
         days.unpriced.extend(f.unpriced.iter().filter(|(date, _)| dates.contains(date)).map(|(_, model)| model.clone()));
     }
+    days.sessions.sort_by(|a, b| b.3.total().cmp(&a.3.total()).then(a.1.cmp(&b.1)));
     days
 }
 
@@ -1827,17 +1907,30 @@ fn claude_call(line: &[u8], counted: &mut HashSet<u64>, owners: &HashMap<u64, St
 }
 
 fn claude_line(f: &mut Scanned, counted: &mut HashSet<u64>, owners: &HashMap<u64, String>, line: &[u8]) {
+    if f.project.is_none() && contains(line, b"\"cwd\"") {
+        f.project = serde_json::from_slice::<Value>(line).ok().and_then(|v| v["cwd"].as_str().map(str::to_string));
+    }
     let Some((date, model, t)) = claude_call(line, counted, owners, &f.session, &mut f.ids) else { return };
     f.usd += t.cost;
     if t.unpriced > 0 {
         f.unpriced.insert((date.clone(), base_model(&model).to_string()));
     }
-    f.cells.entry((f.agent.clone(), date)).or_default().add(&t);
+    tally(f, date, &model, &t);
+}
+
+/// A call's tokens on its day, for its agent and for its model.
+fn tally(f: &mut Scanned, date: String, model: &str, t: &Tokens) {
+    f.models.entry((base_model(model).to_string(), date.clone())).or_default().add(t);
+    f.cells.entry((f.agent.clone(), date)).or_default().add(t);
 }
 
 /// A rollout's `token_count` records hold running totals: each adds what grew since the one before, on its own day.
 /// A record a resumed or forked rollout copied from its parent moves the totals on without being counted again.
 fn codex_line(f: &mut Scanned, counted: &mut HashSet<u64>, line: &[u8]) {
+    if f.project.is_none() && contains(line, b"\"session_meta\"") {
+        f.project = serde_json::from_slice::<Value>(line).ok().and_then(|v| v["payload"]["cwd"].as_str().map(str::to_string));
+        return;
+    }
     if contains(line, b"\"turn_context\"") {
         if let Ok(v) = serde_json::from_slice::<Value>(line)
             && let Some(model) = v["payload"]["model"].as_str()
@@ -1874,8 +1967,8 @@ fn codex_line(f: &mut Scanned, counted: &mut HashSet<u64>, line: &[u8]) {
         Some(model) => model.clone(),
         None => format!("{} (model unknown)", short_name(&f.agent)),
     };
-    f.unpriced.insert((date.clone(), model));
-    f.cells.entry((f.agent.clone(), date)).or_default().add(&t);
+    f.unpriced.insert((date.clone(), model.clone()));
+    tally(f, date, &model, &t);
 }
 
 /// Whether a record is counted for the first time, kept as this file's when it is: a fork or a resume that copies its
@@ -1914,7 +2007,7 @@ fn add_call(f: &mut Scanned, date: String, model: Option<&str>, t: Tokens, own_p
     if t.unpriced > 0 {
         f.unpriced.insert((date.clone(), base_model(&model).to_string()));
     }
-    f.cells.entry((f.agent.clone(), date)).or_default().add(&t);
+    tally(f, date, &model, &t);
 }
 
 /// A pi or oh-my-pi assistant message's `usage` (badlogic/pi-mono `session-manager.ts`), its own `cost.total` the price
@@ -2934,6 +3027,40 @@ mod tests {
     fn jsonl(path: &Path, lines: &[Value]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+    }
+
+    #[test]
+    fn the_count_splits_tokens_by_project_model_and_session() {
+        let now = crate::seen::now_ms();
+        let dir = tempfile::tempdir().unwrap();
+        let call = |id: &str, model: &str, cwd: &str, input: u64| {
+            json!({"type": "assistant", "timestamp": at(now, 5), "requestId": "r", "cwd": cwd, "message": {"id": id, "model": model,
+                "usage": {"input_tokens": input, "output_tokens": 0}}})
+        };
+        jsonl(
+            &dir.path().join("projects/-w-acme-api/s-api.jsonl"),
+            &[call("m1", "claude-opus-5-5", "/w/acme/api", 3000), call("m2", "claude-sonnet-5-5", "/w/acme/api", 1000)],
+        );
+        jsonl(&dir.path().join("projects/-w-acme-web/s-web.jsonl"), &[call("m3", "claude-sonnet-5-5", "/w/acme/web", 500)]);
+        let roots = vec![("claude".to_string(), Transcripts::Claude, dir.path().join("projects"))];
+        let mut s = Scanner::default();
+        scan_into(&mut s, &roots, now, &HashSet::new());
+        let v = days_of(&s, now).json(now);
+        assert_eq!(v["projects"][0]["name"], "api");
+        assert_eq!(v["projects"][0]["total"]["input"], 4000);
+        assert_eq!(v["projects"][1]["path"], "/w/acme/web");
+        assert_eq!(v["projects"][0]["days"].as_array().unwrap().iter().filter_map(Value::as_u64).sum::<u64>(), 4000, "by day too");
+        assert_eq!(v["projects"][0]["agents"]["claude"].as_array().unwrap().iter().filter_map(Value::as_u64).sum::<u64>(), 4000, "and by agent");
+        assert_eq!(v["models"][0]["model"], "claude-opus-5-5");
+        assert_eq!(v["models"][1]["total"]["input"], 1500);
+        assert_eq!(v["sessions"][0]["session"], "s-api");
+        assert_eq!(v["sessions"][1]["name"], "web");
+        let path = dir.path().join("scan.json");
+        save_scan(&s, &path);
+        let back = load_scan(&path);
+        assert_eq!(days_of(&back, now), days_of(&s, now), "kept between hubs");
+        std::fs::write(&path, r#"{"version": 1, "files": []}"#).unwrap();
+        assert!(load_scan(&path).files.is_empty(), "an older count is read again whole");
     }
 
     #[test]

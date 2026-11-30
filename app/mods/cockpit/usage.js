@@ -1,17 +1,20 @@
 // Every agent's limits and token use, from the hub's `usage` view (see docs/app.md): each agent under its logo with its
 // state and account, read-only, its windows beneath with where each reading comes from and how fresh it is, and the last
-// seven days' tokens with what they would cost at API prices, always marked as an estimate. Opened by a quota bar, Home's
-// spend tile, or the palette's "Usage and limits"; esc closes it.
+// seven days' tokens with what they would cost at API prices, always marked as an estimate. Above them, whether each
+// window will last (pace.js: where it heads, when it would run dry, which projects used it) and where the tokens went
+// (projects, sessions, models). Opened by a quota bar, Home's spend tile, or the palette's "Usage and limits"; esc
+// closes it.
 
-import { div } from "gpui-kit";
+import { div, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { props, openOverlay, closeOverlay } from "herdr";
+import { props, openOverlay, closeOverlay, settings } from "herdr";
 import * as hub from "./hub.js";
 import { ago } from "./fresh.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Button, Badge, Spinner, KeyHints, PageHeader, Toaster, HubDown, sourceKey, runSource, AgentLogo, iconOf } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Button, Badge, Spinner, KeyHints, PageHeader, Toaster, HubDown, sourceKey, runSource, AgentLogo, iconOf, Sparkline, Tabs } from "./ui.js";
+import { paceOf, riskOf, forecastWords, overPace, sharesOf, costPerPercent, tokensWords } from "./pace.js";
 
 export function openUsage() {
-  openOverlay({ mod: "cockpit", props: { app: "usage" }, kind: "dialog", key: "cockpit-usage", width: 680, height: 0.88 });
+  openOverlay({ mod: "cockpit", props: { app: "usage" }, kind: "dialog", key: "cockpit-usage", width: 960, height: 0.9 });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -145,7 +148,7 @@ export function QuotaRow(q, { id, labelW = 64, compact = false, onClick, tooltip
     .gap(8)
     .items_center()
     .when(stale, (e) => e.opacity(0.5))
-    .tooltip(tooltip ?? q.tooltip ?? `${q.label}: ${valueWords(q)}`)
+    .tooltip(`${tooltip ?? q.tooltip ?? `${q.label}: ${valueWords(q)}`}\n${forecastWords(q)}`)
     .child(div().w(labelW).flex_none().truncate().text_size(TEXT.xs).font_medium().text_color(k.mutedFg).child(label ?? q.label ?? q.name))
     .child(
       div()
@@ -266,6 +269,10 @@ export default class Usage {
   key(e, cx) {
     if (e.key === "escape") {
       this.dismiss();
+      return true;
+    }
+    if (e.keystroke === "1" || e.keystroke === "2") {
+      this.range = e.keystroke === "1" ? "today" : "week";
       return true;
     }
     if (e.keystroke === "shift-r" && !this.value?.sources?.length) {
@@ -401,6 +408,170 @@ export default class Usage {
     ];
   }
 
+  /** The colours a project keeps across the rulers and lists, by its place in the count. */
+  projectColour(k, name) {
+    const list = this.value?.tokens?.projects ?? [];
+    const colours = [k.info, k.success, k.warning, k.t.ansi5, k.t.ansi6, k.destructive];
+    const i = list.findIndex((p) => (p.name || "no folder") === name);
+    return i < 0 ? alpha(k.mutedFg, 0.6) : colours[i % colours.length];
+  }
+
+  /** Each agent's forecast in a line, then a ruler per window. */
+  forecast(k, v) {
+    const now = Date.now();
+    const groups = byProvider(v.windows ?? []).filter((g) => g.windows.length);
+    if (!groups.length) return [div().text_size(TEXT.sm).text_color(k.mutedFg).child("No reading yet: the agents' status lines write one after their next turn.")];
+    const t = v.tokens;
+    return groups.map((g, gi) => {
+      const tight = [...g.windows].sort((a, b) => (paceOf(b, now)?.projected ?? b.percent / 100 ?? 0) - (paceOf(a, now)?.projected ?? a.percent / 100 ?? 0))[0];
+      const p = paceOf(tight, now);
+      const tone = k[riskOf(p)];
+      const verdict = riskOf(p) === "success" ? "fine" : riskOf(p) === "warning" ? "tight" : "short";
+      return v_flex()
+        .id(`usage-fc-${gi}`)
+        .gap(10)
+        .child(
+          h_flex()
+            .gap(10)
+            .items_center()
+            .child(div().w(3).h(34).rounded(2).bg(tone))
+            .child(AgentLogo(g, { size: 18 }))
+            .child(
+              v_flex()
+                .min_w(0)
+                .child(div().text_size(TEXT.lg).font_semibold().child(`${g.name} is ${forecastWords(tight, now)}`))
+                .child(div().text_size(TEXT.xs).text_color(k.mutedFg).child(`${tight.name} window · ${verdict}${p && p.projected !== null ? ` · ${Math.abs(overPace(p))} points ${overPace(p) > 0 ? "ahead of" : "under"} an even pace` : ""}`)),
+            ),
+        )
+        .children(g.windows.map((q, wi) => this.ruler(k, q, `usage-r-${gi}-${wi}`, t, now)));
+    });
+  }
+
+  /** A window as a ruler: its use split by project, where its pace heads hatched, the even pace as a tick. */
+  ruler(k, q, id, t, now) {
+    const p = paceOf(q, now);
+    const used = Math.min(1, (q.percent ?? 0) / 100);
+    const shares = t ? sharesOf(t.projects, (t.days ?? []).map((d) => d.date), q, now) : [];
+    const ahead = p?.projected ? Math.min(1, p.projected) : used;
+    const fill = (c) => globalThis.window.paint_path(PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build(), Background.pattern_slash(c, 1, 5)).absolute().inset_0();
+    const segments = shares.length
+      ? shares.map((s, i) =>
+          div()
+            .id(`${id}-s-${i}`)
+            .h_full()
+            .flex_none()
+            .w(`${s.share * used * 100}%`)
+            .bg(this.projectColour(k, s.name))
+            .tooltip(`${s.name}: ${Math.round(s.share * 100)}% of this window's use`),
+        )
+      : [div().h_full().w(`${used * 100}%`).bg(k[barTone(q)] ?? k.success)];
+    const per = costPerPercent(q, q.length > 86_400_000 ? t?.week?.total?.cost : t?.today?.cost);
+    return v_flex()
+      .id(id)
+      .gap(4)
+      .pl(13)
+      .child(
+        h_flex()
+          .gap(8)
+          .items_center()
+          .text_size(TEXT.sm)
+          .child(div().font_medium().child(q.name))
+          .child(div().flex_1())
+          .child(div().text_color(k.mutedFg).child(q.resets_words ?? ""))
+          .child(div().w(52).text_right().font_semibold().font_family("JetBrains Mono").child(valueWords(q))),
+      )
+      .child(
+        div()
+          .relative()
+          .h(12)
+          .w_full()
+          .rounded(RADIUS.sm)
+          .bg(k.muted)
+          .overflow_hidden()
+          .child(h_flex().absolute().inset_0().children(segments))
+          .when(ahead > used, (e) => e.child(div().absolute().top(0).bottom(0).left(`${used * 100}%`).w(`${(ahead - used) * 100}%`).child(fill(alpha(k.foreground, 0.35)))))
+          .when(Boolean(p), (e) => e.child(div().absolute().top(0).bottom(0).w(2).bg(k.foreground).left(`${Math.min(99.5, p.elapsed * 100)}%`))),
+      )
+      .child(
+        h_flex()
+          .gap(10)
+          .flex_wrap()
+          .text_size(TEXT.xs)
+          .text_color(k.mutedFg)
+          .children(shares.map((s) => h_flex().gap(4).items_center().child(div().size(8).rounded(2).bg(this.projectColour(k, s.name))).child(`${s.name} ${Math.round(s.share * 100)}%`)))
+          .child(div().flex_1())
+          .when(Boolean(per), (e) => e.child(`1% ≈ ${estimate(per)}`)),
+      );
+  }
+
+  /** Where the tokens went: projects with their days, the sessions that used the most, the models. */
+  where(k, t, wide) {
+    if (!t) return [h_flex().gap(8).items_center().text_size(TEXT.sm).text_color(k.mutedFg).child(Spinner({ size: 13 })).child("Counting the tokens…")];
+    const today = this.range === "today";
+    const last = (t.days ?? []).length - 1;
+    const of = (p) => (today ? (p.days?.[last] ?? 0) : (p.total?.total ?? 0));
+    const projects = (t.projects ?? []).filter((p) => of(p) > 0);
+    const sum = projects.reduce((s, p) => s + of(p), 0) || 1;
+    const models = (t.models ?? []).map((m) => ({ ...m, n: today ? (m.days?.[last] ?? 0) : (m.total?.total ?? 0) })).filter((m) => m.n > 0);
+    const msum = models.reduce((s, m) => s + m.n, 0) || 1;
+    const sessions = today ? [] : (t.sessions ?? []);
+    const most = Math.max(1, ...sessions.map((s) => s.total?.total ?? 0));
+    const total = today ? t.today : t.week?.total;
+    const head = (title) => div().pb(4).text_size(TEXT.xs).font_semibold().text_color(k.mutedFg).child(title.toUpperCase());
+    const col = (children) => v_flex().flex_1().min_w(0).gap(6).children(children);
+    const projectCol = col([
+      head("Projects"),
+      ...projects.slice(0, 8).map((p, i) =>
+        h_flex()
+          .id(`usage-p-${i}`)
+          .gap(8)
+          .items_center()
+          .text_size(TEXT.sm)
+          .tooltip(p.path || "Sessions that name no folder")
+          .child(div().size(8).rounded(2).bg(this.projectColour(k, p.name || "no folder")))
+          .child(div().flex_1().min_w(0).truncate().child(p.name || "no folder"))
+          .when(!today, (e) => e.child(Sparkline(p.days ?? [], { w: 56, h: 14, color: this.projectColour(k, p.name || "no folder") })))
+          .child(div().w(40).text_right().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.mutedFg).child(`${Math.round((of(p) / sum) * 100)}%`)),
+      ),
+      ...(projects.length ? [] : [div().text_size(TEXT.sm).text_color(k.dim).child("No tokens yet.")]),
+    ]);
+    const sessionCol = col([
+      head("Biggest sessions"),
+      ...sessions.slice(0, 8).map((s, i) =>
+        v_flex()
+          .id(`usage-s-${i}`)
+          .gap(2)
+          .tooltip(`${s.session} · ${s.project || "no folder"}`)
+          .child(h_flex().gap(6).text_size(TEXT.sm).child(div().flex_1().min_w(0).truncate().child(`${s.name || "no folder"} · ${s.session.slice(0, 12)}`)).child(div().text_size(TEXT.xs).text_color(k.mutedFg).child(`${tokensWords(s.total?.total)} · ${price(s.total)}`)))
+          .child(div().h(4).rounded(2).bg(k.muted).child(div().h_full().rounded(2).bg(this.projectColour(k, s.name || "no folder")).w(`${((s.total?.total ?? 0) / most) * 100}%`))),
+      ),
+      ...(today ? [div().text_size(TEXT.sm).text_color(k.dim).child("Over the 7 days only.")] : []),
+    ]);
+    const modelCol = col([
+      head("Models"),
+      ...models.slice(0, 8).map((m, i) =>
+        h_flex()
+          .id(`usage-m-${i}`)
+          .gap(8)
+          .text_size(TEXT.sm)
+          .child(div().flex_1().min_w(0).truncate().child(m.model))
+          .child(div().text_size(TEXT.xs).text_color(k.mutedFg).child(tokensWords(m.n)))
+          .child(div().w(40).text_right().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.mutedFg).child(`${Math.round((m.n / msum) * 100)}%`)),
+      ),
+    ]);
+    const columns = wide ? [h_flex().gap(24).items_start().child(projectCol).child(sessionCol).child(modelCol)] : [projectCol, sessionCol, modelCol];
+    return [
+      h_flex()
+        .gap(12)
+        .items_center()
+        .child(Tabs("usage-range", { items: [{ value: "today", label: "Today" }, { value: "week", label: "7 days" }], value: this.range ?? "week", onChange: (r, cx) => ((this.range = r), cx.notify()) }))
+        .child(div().flex_1())
+        .child(div().text_size(TEXT.base).font_semibold().child(tokensWords(total?.total)))
+        .child(Badge(price(total), "outline")),
+      ...columns,
+    ];
+  }
+
   render(_cx) {
     const k = tokens();
     const v = this.value;
@@ -413,11 +584,17 @@ export default class Usage {
             : h_flex().h(160).justify_center().items_center().gap(8).text_color(k.mutedFg).child(Spinner({ size: 14 })).child(subtitle),
         ]
       : [
+          this.section(k, "Will it last", null, this.forecast(k, v)),
+          this.section(k, "Where it went", Badge("estimated", "outline"), this.where(k, v.loading ? null : v.tokens, (this.width ?? 960) >= 760)),
           this.section(k, "Limits and accounts, by agent", null, this.providers(k, v.providers ?? [])),
           this.section(k, "Tokens, last 7 days", Badge("estimated", "outline"), this.days(k, v.loading ? null : v.tokens)),
         ];
     return v_flex()
       .id("usage")
+      .on_size_change((size, cx) => {
+        const w = size.width / (settings().zoom ?? 1);
+        if (Math.abs(w - (this.width ?? 0)) > 4) (this.width = w), cx.notify();
+      })
       .track_focus(this.handle)
       .size_full()
       .bg(k.popover)
@@ -441,7 +618,7 @@ export default class Usage {
         }),
       )
       .child(v_flex().id("usage-body").flex_1().min_h(0).px(24).py(16).gap(22).overflow_y_scrollbar().children(body))
-      .child(KeyHints([["esc", "close"], ["⇧R", "read again"]]))
+      .child(KeyHints([["esc", "close"], ["1 2", "today or 7 days"], ["⇧R", "read again"]]))
       .when(Boolean(this.toasts.items.length), (e) => e.child(this.toasts.render()));
   }
 }

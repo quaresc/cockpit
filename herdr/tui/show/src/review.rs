@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::gui::diff_model_with;
-use crate::patch::{File, git_diff, git_diff_range};
+use crate::patch::{File, git_diff, git_diff_part, git_diff_range};
 use crate::walkthrough;
 
 /// How long a pull request's facts and diff are kept before `gh` is asked again.
@@ -123,6 +123,17 @@ fn place_of(scope: &str, about: &Value) -> String {
 /// The scope's patch and what the header says about it, on the branch checked out or on `branch`: a branch that is
 /// not checked out shows its committed changes (branch) or its pull request, never a working tree.
 pub fn patch_of(repo: &str, scope: &str, branch: Option<&str>) -> Result<(String, Value), String> {
+    patch_with(repo, scope, branch, None, &[])
+}
+
+/// `patch_of`, with the Git panel's scopes too: `staged`, `unstaged` and `commit` (the commit `sha`), limited to `paths`
+/// when some are named.
+fn patch_with(repo: &str, scope: &str, branch: Option<&str>, sha: Option<&str>, paths: &[String]) -> Result<(String, Value), String> {
+    if matches!(scope, "staged" | "unstaged" | "commit") {
+        let mut about = heads(repo, None);
+        about["base"] = json!(if scope == "commit" { sha.unwrap_or_default() } else { "HEAD" });
+        return git_diff_part(repo, scope, sha, paths).map(|patch| (patch, about));
+    }
     let mut about = heads(repo, branch);
     let on = about["branch"].as_str().unwrap_or_default().to_string();
     let checked_out = about["checked_out"] == true;
@@ -225,9 +236,12 @@ pub fn view(args: &Value, _doc: &dyn Fn(&str) -> Value) -> Value {
     }
     let Some(asked) = args["repo"].as_str().filter(|r| r.starts_with('/')) else { return json!({"error": "no repository: focus an agent working in one"}) };
     let Some(repo) = toplevel(asked) else { return json!({"error": format!("{asked} is not in a git repository")}) };
-    let scope = args["scope"].as_str().filter(|s| matches!(*s, "branch" | "pr")).unwrap_or("uncommitted");
+    let scope = args["scope"].as_str().filter(|s| matches!(*s, "branch" | "pr" | "staged" | "unstaged" | "commit")).unwrap_or("uncommitted");
     let branch = args["branch"].as_str().filter(|b| !b.is_empty());
-    let (patch, about) = match patch_of(&repo, scope, branch) {
+    let sha = args["commit"].as_str().filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_hexdigit()));
+    let paths: Vec<String> =
+        args["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|p| !p.starts_with('-')).map(str::to_string).collect();
+    let (patch, about) = match patch_with(&repo, scope, branch, sha, &paths) {
         Ok(found) => found,
         Err(error) => return json!({"repo": repo, "scope": scope, "about": heads(&repo, branch), "error": error}),
     };
@@ -240,7 +254,9 @@ pub fn view(args: &Value, _doc: &dyn Fn(&str) -> Value) -> Value {
     out["repo"] = json!(repo);
     out["name"] = json!(name);
     out["scope"] = json!(scope);
-    out["walkthrough"] = walkthrough::state(&repo, &place_of(scope, &about), &patch);
+    if !matches!(scope, "staged" | "unstaged" | "commit") {
+        out["walkthrough"] = walkthrough::state(&repo, &place_of(scope, &about), &patch);
+    }
     out["about"] = about;
     out
 }
@@ -399,6 +415,41 @@ mod tests {
         assert_eq!(here["about"]["branch"], "main");
         assert_eq!(place_of("branch", &v["about"]), "branch@feat");
         assert_eq!(place_of("branch", &here["about"]), "branch");
+    }
+
+    #[test]
+    fn the_git_panel_reads_the_index_the_working_tree_and_a_commit_one_file_at_a_time() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().to_string_lossy().into_owned();
+        let run = |args: &[&str]| {
+            assert!(Command::new("git").args(["-C", &repo, "-c", "user.email=a@b", "-c", "user.name=a"]).args(args).output().unwrap().status.success())
+        };
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.path().join("quota.ex"), "a\n").unwrap();
+        std::fs::write(root.path().join("plans.ex"), "p\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "start"]);
+        let first = git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(root.path().join("quota.ex"), "b\n").unwrap();
+        run(&["add", "quota.ex"]);
+        std::fs::write(root.path().join("quota.ex"), "c\n").unwrap();
+        std::fs::write(root.path().join("plans.ex"), "q\n").unwrap();
+        std::fs::write(root.path().join("new.ex"), "n\n").unwrap();
+        let lines = |v: &Value, f: usize| {
+            v["files"][f]["lines"].as_array().unwrap().iter().map(|l| format!("{}{}", l[0].as_str().unwrap(), l[3][0][0].as_str().unwrap())).collect::<Vec<_>>()
+        };
+        let staged = view(&json!({"repo": repo, "scope": "staged"}), &|_| Value::Null);
+        assert_eq!(staged["files"].as_array().unwrap().len(), 1);
+        assert_eq!(lines(&staged, 0)[1..], ["-a", "+b"]);
+        let unstaged = view(&json!({"repo": repo, "scope": "unstaged", "paths": ["quota.ex"]}), &|_| Value::Null);
+        assert_eq!(unstaged["files"].as_array().unwrap().len(), 1, "only the file asked for");
+        assert_eq!(lines(&unstaged, 0)[1..], ["-b", "+c"]);
+        let new = view(&json!({"repo": repo, "scope": "unstaged", "paths": ["new.ex"]}), &|_| Value::Null);
+        assert_eq!(new["files"][0]["path"], "new.ex", "an untracked file as a new one");
+        let root_commit = view(&json!({"repo": repo, "scope": "commit", "commit": first}), &|_| Value::Null);
+        assert_eq!(root_commit["files"].as_array().unwrap().len(), 2, "a root commit against nothing");
+        assert_eq!(root_commit["about"]["base"], json!(first));
+        assert!(view(&json!({"repo": repo, "scope": "commit"}), &|_| Value::Null)["error"].is_string());
     }
 
     #[test]
