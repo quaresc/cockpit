@@ -5,7 +5,7 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
-## Unreleased
+## 1.9.0 (2026-11-30)
 
 - New: the editor opens files in tabs, a single click in a temporary one, with find and replace, :line to go to a line, and a strip of what changed since the last commit (#138)
 - New: Go to file (⌘P) finds any file of the project as you type; name:12 goes to a line, ⌘⏎ puts @path in the chat (#138)
