@@ -1268,7 +1268,10 @@ export function Ring(value, { size = 48, stroke = 5, color, label } = {}) {
   let el = div().relative().size(size).flex_none().child(window.paint_path(track.build(), k.muted).absolute().inset_0());
   if (v > 0) {
     const a = Math.min(v, 0.9999) * 2 * Math.PI;
-    const arc = PathBuilder.stroke(stroke * z).move_to(c, c - r).arc_to(r, r, 0, a > Math.PI, true, c + r * Math.sin(a), c - r * Math.cos(a));
+    // One arc past half the circle draws wrong: such an arc goes as a half to the bottom, then the rest.
+    let arc = PathBuilder.stroke(stroke * z).move_to(c, c - r);
+    if (a > Math.PI) arc = arc.arc_to(r, r, 0, false, true, c, c + r);
+    arc = arc.arc_to(r, r, 0, false, true, c + r * Math.sin(a), c - r * Math.cos(a));
     el = el.child(window.paint_path(arc.build(), color ?? k.ring).absolute().inset_0());
   }
   return el.child(h_flex().absolute().inset_0().items_center().justify_center().text_size(TEXT.xs).font_semibold().text_color(k.foreground).child(label ?? `${Math.round(v * 100)}%`));
