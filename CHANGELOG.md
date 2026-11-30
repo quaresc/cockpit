@@ -5,6 +5,11 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.7.3 (2026-11-30)
+
+- Fix: on Linux, the Herdr app's clicks work again: saving a setting, Start work and answering an agent no longer fail on "cockpit cannot tell whether a person sent this" (#128, thanks @qiisandi and @WelshProgrammer)
+- Fix: the hub no longer resends a whole view when only its sources' build time moved, which kept the Herdr app busy on every refresh, a core at 100% on Linux (#130, thanks @WelshProgrammer)
+
 ## 1.7.2 (2026-11-30)
 
 - Fix: the update dialog opens on the notes and Install at once instead of waiting on "Reading what is published…"; opened from the notification, Install no longer waits for the notes (#126)
