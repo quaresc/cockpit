@@ -831,3 +831,11 @@ test("⏎ in the multi-line box sends without the new line it put in, ⇧⏎ kee
   await f.settled();
   assert.equal(f.acts.length, 1, "an empty box sends nothing");
 });
+
+test("an agent on another machine says where it runs, a remote desk's and this machine's do not", async () => {
+  const { chat } = await fixture();
+  assert.equal(chat.elsewhere({ terminal: "app:runner/t12" }), "runner");
+  assert.equal(chat.elsewhere({ terminal: "app:runner/t12", remote: "runner" }), null, "a remote desk reads its own hub");
+  assert.equal(chat.elsewhere({ terminal: "app:t7" }), null);
+  assert.equal(chat.elsewhere(null), null);
+});

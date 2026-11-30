@@ -243,6 +243,13 @@ export function runningWord(row) {
   return `${n} ${what}${n > 1 ? "s" : ""} running`;
 }
 
+/** The machine an agent runs on when its terminal is another machine's (`runner/t7`) and this hub reads it from here, so
+ * its transcript is not on this one; null otherwise, a remote desk's rows included since their own hub reads them. */
+export function elsewhere(row) {
+  const address = String(row?.terminal ?? "").replace(/^app:/, "");
+  return !row?.remote && address.includes("/") ? address.slice(0, address.indexOf("/")) : null;
+}
+
 /** Seconds between two RFC 3339 stamps, or null when either is missing or unreadable. */
 function secondsBetween(from, to) {
   const a = Date.parse(from ?? "");
@@ -2990,7 +2997,11 @@ export default class Chat {
       : !row
         ? nobody()
         : rows.length === 0
-          ? v_flex().flex_1().min_h(0).items_center().justify_center().child(Empty({ icon: "message-square", title: "Nothing said yet", description: "Its transcript is empty, or it has only just started." }))
+          ? v_flex().flex_1().min_h(0).items_center().justify_center().child(
+              elsewhere(row)
+                ? Empty({ icon: "message-square", title: `Runs on ${elsewhere(row)}`, description: "Its transcript is on that machine, not this one." })
+                : Empty({ icon: "message-square", title: "Nothing said yet", description: "Its transcript is empty, or it has only just started." }),
+            )
           : div()
               .id("chat-body")
               .relative()
