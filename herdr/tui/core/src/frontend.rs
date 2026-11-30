@@ -143,6 +143,10 @@ pub fn program(name: &str, env: &str) -> String {
         return path;
     }
     let local = files::home().join(".local/bin").join(name);
+    #[cfg(windows)]
+    if local.with_extension("exe").is_file() {
+        return local.with_extension("exe").to_string_lossy().into_owned();
+    }
     if local.exists() { local.to_string_lossy().into_owned() } else { name.to_string() }
 }
 

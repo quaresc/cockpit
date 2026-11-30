@@ -395,6 +395,19 @@ fn quote(arg: &str) -> String {
     out
 }
 
+/// One word for a PowerShell line, single-quoted: PowerShell reads the curly quotes as quotes too, so each is doubled as `'` is.
+pub fn ps_quote(word: &str) -> String {
+    let mut out = String::from("'");
+    for c in word.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
 pub fn new_group(cmd: &mut Command) -> &mut Command {
     #[cfg(unix)]
     {
@@ -1100,6 +1113,16 @@ mod tests {
         assert_eq!(quote(r#"a"b"#), r#""a\"b""#);
         assert_eq!(quote(r#"a\"b"#), r#""a\\\"b""#);
         assert_eq!(quote(r#"{"k":["v"]}"#), r#""{\"k\":[\"v\"]}""#);
+    }
+
+    #[test]
+    fn a_powershell_word_doubles_every_quote_character_powershell_reads() {
+        assert_eq!(ps_quote("a b"), "'a b'");
+        assert_eq!(ps_quote("it's"), "'it''s'");
+        assert_eq!(ps_quote("C:\\acme\\$x & 100%"), "'C:\\acme\\$x & 100%'");
+        for quote in ['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'] {
+            assert_eq!(ps_quote(&format!("a{quote}b")), format!("'a{quote}{quote}b'"));
+        }
     }
 
     #[test]

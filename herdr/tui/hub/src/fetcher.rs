@@ -88,11 +88,15 @@ enum Via {
 
 /// Whether `hc`, the Herdr app's command line, can be run: `HC_BIN`, `~/.local/bin/hc` or one on the PATH.
 fn hc_installed() -> bool {
-    let program = frontend::program("hc", "HC_BIN");
-    if program.contains('/') {
-        return std::path::Path::new(&program).exists();
+    runs(&frontend::program("hc", "HC_BIN"))
+}
+
+/// Whether a program can be run: a path must be a file, a bare name must be on the PATH, not in the working directory.
+fn runs(program: &str) -> bool {
+    if program.contains(['/', '\\']) {
+        return std::path::Path::new(program).is_file();
     }
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&program).is_file()))
+    cockpit_core::platform::which(program).is_some()
 }
 
 /// The way to run the fetcher here: `hc` when it is there, else herdr when its server answers, else none.
@@ -198,9 +202,18 @@ fn launch(via: Via, claude: &str) {
 /// The shell line that starts the fetcher in a herdr pane: an ordinary session at its prompt, not a job's.
 fn herdr_line(claude: &str) -> String {
     let quoted = format!("'{}'", claude.replace('\'', "'\\''"));
-    format!(
+    let line = format!(
         "env -u CLAUDE_JOB_DIR -u CLAUDE_CODE_SESSION_KIND -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT COCKPIT_FETCHER=1 {quoted} --name 'cockpit fetcher' --model haiku"
-    )
+    );
+    // shortcut: assumes the herdr pane's shell is PowerShell, upgrade when herdr reports the pane's shell.
+    #[cfg(windows)]
+    return format!(
+        "& {} -lc {}",
+        cockpit_core::platform::ps_quote(&cockpit_core::platform::shell().to_string_lossy()),
+        cockpit_core::platform::ps_quote(&line)
+    );
+    #[cfg(unix)]
+    line
 }
 
 /// Starts the fetcher in a new herdr space kept out of view, after the old one, which a crashed run leaves behind.
@@ -271,6 +284,14 @@ mod tests {
     }
 
     #[test]
+    fn a_bare_program_name_is_not_found_in_the_working_directory() {
+        // Cargo runs tests from the crate directory, where Cargo.toml is a file but not on the PATH.
+        assert!(!runs("Cargo.toml"));
+        assert!(runs(&format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"))));
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn the_herdr_line_starts_an_ordinary_session_and_quotes_the_path() {
         let line = herdr_line("/home/me/.local/bin/claude");
         assert!(
@@ -282,6 +303,25 @@ mod tests {
         assert!(line.ends_with("--name 'cockpit fetcher' --model haiku"));
         assert!(herdr_line("/odd path/it's").contains("'/odd path/it'\\''s'"), "a quote in the path is closed, escaped and reopened");
         assert!(!frontend::switch_like(&line), "herdr would not read the line as one of its switches");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_fetcher_line_uses_git_sh_through_powershell() {
+        let line = herdr_line(r"C:\acme\claude.exe");
+        assert!(line.starts_with("& '") && line.contains(" -lc 'env -u CLAUDE_JOB_DIR"), "{line}");
+        assert!(line.contains("''C:\\acme\\claude.exe''"), "{line}");
+        assert!(!frontend::switch_like(&line));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn the_fetcher_line_keeps_spaces_quotes_ampersands_and_percents_inside_one_quoted_argument() {
+        let line = herdr_line(r"C:\acme corp\it's & 100%\claude.exe");
+        // PowerShell sees one single-quoted string for the shell script: every quote in it is doubled.
+        assert!(line.contains(r"''C:\acme corp\it''\''''s & 100%\claude.exe''"), "{line}");
+        assert_eq!(line.matches(" -lc '").count(), 1, "{line}");
+        assert!(line.ends_with("--model haiku'"), "{line}");
     }
 
     #[test]
