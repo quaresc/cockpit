@@ -41,15 +41,21 @@ pub(crate) fn newer_binary(dir: &Path) -> Option<std::path::PathBuf> {
 /// Stops the space apps run from `dir`'s bin/cockpit (`cockpit space` starts them by its full path); their supervisors
 /// start them again on the binary now there.
 pub fn restart_apps(dir: &Path) {
-    let Ok(ours) = dir.join("bin").join(platform::exe_name("cockpit")).canonicalize() else { return };
-    // the space apps are run by the herdr TUI's supervisors, which Windows does not have yet; with no ps this stops nothing.
-    let Ok(listed) = Command::new("ps").args(["-axo", "pid=,command="]).stderr(Stdio::null()).output() else { return };
-    for pid in space_apps(&String::from_utf8_lossy(&listed.stdout), &ours) {
-        platform::terminate(pid as u64);
+    // The space apps are run by the herdr TUI's supervisors, which Windows does not have yet; MSYS ps lists no Windows pids.
+    #[cfg(unix)]
+    {
+        let Ok(ours) = dir.join("bin").join(platform::exe_name("cockpit")).canonicalize() else { return };
+        let Ok(listed) = Command::new("ps").args(["-axo", "pid=,command="]).stderr(Stdio::null()).output() else { return };
+        for pid in space_apps(&String::from_utf8_lossy(&listed.stdout), &ours) {
+            platform::terminate(pid as u64);
+        }
     }
+    #[cfg(windows)]
+    let _ = dir;
 }
 
 /// The pids of the `<binary> <app> cockpit-space` lines of `ps -o pid=,command=` whose binary is `ours`.
+#[cfg(unix)]
 pub(crate) fn space_apps(listed: &str, ours: &Path) -> Vec<i32> {
     listed
         .lines()
