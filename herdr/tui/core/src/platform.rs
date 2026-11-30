@@ -769,11 +769,12 @@ pub fn process_args(pid: u32) -> Option<Vec<String>> {
     }
 }
 
-/// Whether an executable is a terminal in a system or account installation folder.
+/// Whether an executable is a terminal in a system or account installation folder. Shells are never terminals: an orphaned
+/// one would let an agent's tool pass as the person.
 #[cfg(windows)]
 pub fn terminal(exe: &Path, home: Option<&Path>) -> bool {
     let name = exe.file_stem().and_then(|n| n.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if !["herdr", "herdr-app", "herdr-core", "windowsterminal", "openconsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui", "alacritty"]
+    if !["herdr", "herdr-app", "herdr-core", "windowsterminal", "openconsole", "wezterm-gui", "alacritty"]
         .contains(&name.as_str())
     {
         return false;
@@ -797,7 +798,8 @@ pub fn terminal(exe: &Path, home: Option<&Path>) -> bool {
         return false;
     }
     let windows = PathBuf::from(normalize(Path::new(&String::from_utf16_lossy(&buffer[..len]))));
-    let system = exe.starts_with(windows.join("system32"));
+    // Direct children only: System32 has writable subfolders such as spool\drivers\color.
+    let system = exe.parent() == Some(windows.join("system32").as_path());
     let managed = windows.parent().is_some_and(|root| ["program files", "program files (x86)"].iter().any(|dir| exe.starts_with(root.join(dir))));
     own || system || managed
 }

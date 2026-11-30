@@ -110,6 +110,7 @@ fn a_front_named_executable_in_a_writable_folder_is_no_front() {
         r"C:\Users\acme\AppData\Local\Temp\Program Files\herdr.exe",
         r"C:\Program Files Evil\herdr.exe",
         r"C:\Windows\System32.evil\cmd.exe",
+        r"C:\Windows\System32\spool\drivers\color\WindowsTerminal.exe",
         r"D:\work\repo\target\debug\alacritty.exe",
     ];
     for path in fakes {
@@ -117,6 +118,17 @@ fn a_front_named_executable_in_a_writable_folder_is_no_front() {
         let t = table(&[(40, 10, "client.exe"), (10, 1, "herdr-app.exe")]);
         let look = Fake::default().with_exe(10, path);
         assert_eq!(walk(40, &t, &[], &programs(), 99, &look), Walk::Detached, "{path}");
+    }
+}
+
+#[test]
+fn an_orphaned_shell_is_detached_not_the_person() {
+    for shell in ["cmd", "powershell", "pwsh", "conhost"] {
+        let path = format!(r"C:\Windows\System32\{shell}.exe");
+        let t = table(&[(40, 10, "client.exe"), (10, 0, &format!("{shell}.exe"))]);
+        let look = Fake::default().with_exe(10, &path);
+        assert_eq!(walk(40, &t, &[], &programs(), 99, &look), Walk::Detached, "{shell}");
+        assert!(!platform::terminal(std::path::Path::new(&path), None), "{shell}");
     }
 }
 
@@ -131,7 +143,7 @@ fn a_dotdot_path_out_of_program_files_is_no_front() {
 #[test]
 fn the_installed_fronts_are_still_fronts() {
     let home = Some(std::path::Path::new(HOME));
-    for path in [TERMINAL, r"C:\Windows\System32\cmd.exe", r"C:\Users\acme\.local\bin\herdr.exe", r"c:\program files\herdr\HERDR-APP.EXE"] {
+    for path in [TERMINAL, r"C:\Users\acme\.local\bin\herdr.exe", r"c:\program files\herdr\HERDR-APP.EXE"] {
         assert!(platform::terminal(std::path::Path::new(path), home), "{path}");
     }
 }
