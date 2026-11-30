@@ -5,6 +5,12 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.7.4 (2026-11-30)
+
+- Fix: hiding a show view in the Herdr app closes only its own pane, never the one that has focus (#132)
+- Fix: the search and changes tools find the cockpit binary the same way the other hooks do (#132)
+- Fix: the plugin falls back to USERPROFILE when HOME is not set (#132)
+
 ## 1.7.3 (2026-11-30)
 
 - Fix: on Linux, the Herdr app's clicks work again: saving a setting, Start work and answering an agent no longer fail on "cockpit cannot tell whether a person sent this" (#128, thanks @qiisandi and @WelshProgrammer)
