@@ -493,13 +493,14 @@ fn free_folder(path: &Path) -> PathBuf {
     (2..100).map(|n| path.with_file_name(format!("{name}-{n}"))).find(|p| !p.exists()).unwrap_or_else(|| path.with_file_name(format!("{name}-{}", now_ms())))
 }
 
-/// The repo's checkouts in the repos folder, by name.
+/// The repo's checkouts in the repos folder, by name. A linked worktree beside its checkout has a `.git` file, not a
+/// folder, so it is not one.
 fn checkouts(cfg: &Config) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(cfg.repos())
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().join(".git").exists())
+        .filter(|e| e.path().join(".git").is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| !n.starts_with('.'))
         .collect();

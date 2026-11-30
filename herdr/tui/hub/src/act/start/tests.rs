@@ -283,6 +283,15 @@ fn a_prompt_plans_a_new_worktree_from_its_remote() {
 }
 
 #[test]
+fn a_linked_worktree_beside_its_checkout_is_not_a_repo() {
+    let f = Fixture::new();
+    sh(&f.api(), &["git", "worktree", "add", "-q", "../api.feature-quotas", "-b", "feature-quotas"]);
+    let desk = Fake::default();
+    let w = world(&f, f.cfg(json!({})), &desk);
+    assert_eq!(plan_in(&w, &request(json!({"text": "Fix it"}))).repos, ["api"]);
+}
+
+#[test]
 fn a_start_nobody_watches_never_guesses_the_repo() {
     let f = Fixture::new();
     sh(f.root(), &["git", "clone", "-q", "remote.git", "repos/web"]);
