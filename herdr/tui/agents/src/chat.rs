@@ -347,14 +347,14 @@ const REPOS: usize = 8;
 /// The git repositories the agent works in, the latest touched first, as `[{path, name}]`: its folder's own, and those its
 /// calls changed or went into (a file written, a `cd`, a path under its folder in a command), never one it only read.
 fn repos(cwd: &str, messages: &[Value]) -> Value {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = cockpit_core::files::home().to_string_lossy().into_owned();
     let full = |p: &str| -> Option<PathBuf> {
         let p = p.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | ')' | '('));
         let p = match p.strip_prefix("~/") {
             Some(rest) if !home.is_empty() => format!("{home}/{rest}"),
             _ => p.to_string(),
         };
-        p.starts_with('/').then(|| PathBuf::from(p))
+        Path::new(&p).is_absolute().then(|| PathBuf::from(p))
     };
     let mut found: Vec<PathBuf> = Vec::new();
     let mut note = |top: Option<PathBuf>| {
