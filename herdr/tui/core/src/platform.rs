@@ -315,7 +315,6 @@ pub fn processes() -> Vec<Process> {
         }
         CloseHandle(snapshot);
     }
-    sever_stale_parents(&mut found);
     found.retain(|p| p.command_line.is_some());
     found
 }
