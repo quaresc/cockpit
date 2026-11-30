@@ -54,7 +54,7 @@ fn kernel_table() -> HashMap<u32, (u32, String)> {
 }
 
 /// The process table from /proc, with no process started: each process's parent and short name.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn kernel_table() -> HashMap<u32, (u32, String)> {
     let Ok(entries) = std::fs::read_dir("/proc") else { return HashMap::new() };
     entries
