@@ -162,10 +162,12 @@ fn read(agent: &Agent) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     const CLAUDE_HELP: &str = include_str!("../tests/fixtures/claude-help.txt");
 
+    #[cfg(unix)]
     fn nobody() {}
 
     #[test]
@@ -189,6 +191,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_help_is_read_once_and_again_only_when_the_agent_s_version_changed() {
         let dir = tempfile::tempdir().unwrap();
         let (version, count) = (dir.path().join("version"), dir.path().join("read"));
