@@ -233,7 +233,7 @@ pub fn cockpit_layout(shown: &str) -> Option<(&'static str, &'static str)> {
 fn cockpit_layout_in(shown: &str, layouts: &Path) -> Option<(&'static str, &'static str)> {
     let by_name =
         COCKPIT_LAYOUTS.iter().copied().filter(|(name, _)| shown == *name || shown.starts_with(&format!("{name}-"))).max_by_key(|(name, _)| name.len());
-    if by_name.is_some() || shown.is_empty() || shown.contains(['/', '\\']) || shown.starts_with('.') {
+    if by_name.is_some() || shown.is_empty() || shown.contains(['/', '\\']) || shown.starts_with('.') || !plain_file_name(shown) {
         return by_name;
     }
     let tree = files::load(&layouts.join(format!("{shown}.json")))?;
@@ -243,6 +243,18 @@ fn cockpit_layout_in(shown: &str, layouts: &Path) -> Option<(&'static str, &'sta
         .copied()
         .find(|(name, _)| from == Some(*name))
         .or_else(|| COCKPIT_LAYOUTS.iter().copied().find(|(_, stack)| holds_stack(&tree, stack)))
+}
+
+/// Whether `name` is a file in the folder it is joined to. On Windows a drive (`C:x` names a file of that drive's current
+/// folder) and a device (`con`, `aux.x`, `com1`: reading one waits on the console or a port) are not.
+fn plain_file_name(name: &str) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let device = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered =
+        |prefix: &str| device.strip_prefix(prefix).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    !name.contains(':') && !["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&device.as_str()) && !numbered("COM") && !numbered("LPT")
 }
 
 /// Whether a layout node, or a node under it, is the stack `id`.
@@ -649,6 +661,34 @@ mod tests {
         assert_eq!(plan(None, "inbox"), [go("inbox")], "no window answers: nothing to switch");
         assert_eq!(cockpit_layout_in("cockpit-chat-mine", none.path()), Some(("cockpit-chat", "screen")));
         assert_eq!(cockpit_layout_in("cockpits", none.path()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_layout_name_that_is_a_drive_or_a_device_is_no_layout_file() {
+        let layouts = tempfile::tempdir().unwrap();
+        let tree = json!({"id": STACK, "type": "stack"}).to_string();
+        // `F:name` is a file of drive F's current folder, which `join` would take in place of the layouts folder.
+        let here = std::env::current_dir().unwrap();
+        let decoy = here.join(format!("layout-decoy-{}.json", std::process::id()));
+        std::fs::write(&decoy, &tree).unwrap();
+        let drive = here.to_string_lossy().chars().next().unwrap();
+        let stem = decoy.file_stem().unwrap().to_string_lossy().into_owned();
+        let found = cockpit_layout_in(&format!("{drive}:{stem}"), layouts.path());
+        std::fs::remove_file(&decoy).unwrap();
+        assert_eq!(found, None, "a drive-relative name read a file outside the layouts");
+        // A device reads from the console or a port: asked in a thread, so a wait fails the test and does not hang it.
+        for name in ["con", "CON", "aux", "prn", "nul", "com1", "LPT9", "con.x", "aux ", "com¹", "lpt².x", "COM³"] {
+            let (tx, rx) = channel();
+            let (name_in, dir) = (name.to_string(), layouts.path().to_path_buf());
+            std::thread::spawn(move || tx.send(cockpit_layout_in(&name_in, &dir)));
+            assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("{name:?} waited on a device")), None, "{name:?}");
+        }
+        for name in ["com¹", "lpt².x", "COM³ "] {
+            assert!(!plain_file_name(name), "{name:?}: Windows reads superscript digits as device numbers too");
+        }
+        std::fs::write(layouts.path().join("com10.json"), &tree).unwrap();
+        assert_eq!(cockpit_layout_in("com10", layouts.path()), Some(("cockpit", STACK)), "COM10 is no reserved name here: an ordinary layout");
     }
 
     #[test]
