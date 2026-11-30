@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { claudeDir, limitsFile, writeAtomic } from '../hooks/config'
+import { claudeDir, home, limitsFile, writeAtomic } from '../hooks/config'
 import type { Writer } from '../hooks/config'
 import { branchFacts, fitWork, fitWords } from '../hooks/sidebar'
 
@@ -73,7 +73,16 @@ test('a move that fails leaves the last good limits.json and no stray file', asy
 test("each config folder's limits go to a file of their own", async () => {
   const env = (vars: Record<string, string>) => ({ env: { get: async (name: string) => vars[name] } }) as unknown as Parameters<typeof claudeDir>[0]
   expect(await claudeDir(env({ HOME: '/home/me' }))).toBe('/home/me/.claude')
+  expect(await claudeDir(env({ USERPROFILE: '/users/me' }))).toBe('/users/me/.claude')
   expect(await claudeDir(env({ HOME: '/home/me', CLAUDE_CONFIG_DIR: '/home/me/.claude-work/' }))).toBe('/home/me/.claude-work')
   expect(limitsFile('/home/me/.claude-work')).toBe('limits/-home-me--claude-work.json')
   expect(limitsFile('/home/me/.claude')).not.toBe(limitsFile('/home/me/.claude-work'))
+})
+
+test('the home is HOME, else USERPROFILE, else an error', async () => {
+  const envOf = (vars: Record<string, string>) => ({ env: { get: async (name: string) => vars[name] } }) as unknown as Parameters<typeof home>[0]
+  expect(await home(envOf({ HOME: '/home/me', USERPROFILE: '/users/me' }))).toBe('/home/me')
+  expect(await home(envOf({ USERPROFILE: '/users/me' }))).toBe('/users/me')
+  expect(await home(envOf({ HOME: '', USERPROFILE: '/users/me' }))).toBe('/users/me')
+  await expect(home(envOf({}))).rejects.toThrow('no home folder')
 })

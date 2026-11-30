@@ -362,8 +362,11 @@ export function forgetConfig() {
   cached = undefined
 }
 
-export async function home($: $) {
-  return (await $.env.get('HOME')) ?? ''
+// The home folder: HOME, else USERPROFILE. Throws without one, so nothing writes below `/`.
+export async function home($: Pick<$, 'env'>) {
+  const found = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+  if (!found) throw new Error('no home folder: HOME and USERPROFILE are not set')
+  return found
 }
 
 export async function cacheDir($: $) {
@@ -373,7 +376,7 @@ export async function cacheDir($: $) {
 // The Claude Code config folder this session runs on: CLAUDE_CONFIG_DIR, else ~/.claude, with no trailing slash.
 export async function claudeDir($: Pick<$, 'env'>) {
   const set = ((await $.env.get('CLAUDE_CONFIG_DIR')) ?? '').trim()
-  const dir = set || `${(await $.env.get('HOME')) ?? ''}/.claude`
+  const dir = set || `${await home($)}/.claude`
   return dir.length > 1 ? dir.replace(/\/+$/, '') : dir
 }
 

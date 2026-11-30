@@ -21,7 +21,7 @@ async function fixture({ layout = "cockpit", shown = "home", sandbox = false, fo
       const inner = now === "chat" || now === "tab";
       return { id: "root", children: [{ id: "screen", type: "stack", active: inner ? "work" : now, children: [{ id: "work", children: [{ id: "view", type: "stack", active: inner ? now : "chat", children: [] }] }] }] };
     }
-    return { id: "root", children: [{ id: "center", type: "stack", active: now, children: [{ id: "home" }] }] };
+    return { id: "root", children: [{ id: "center", type: "stack", active: now, children: [{ id: "home" }] }, { id: "home-agent", hidden: true }] };
   };
   const context = createContext({ console, setTimeout });
   const env = sandbox ? "COCKPIT_SANDBOX=/tmp/cc-x\nCOCKPIT_TEST_KEYS=1\nHOME=/h\n" : "COCKPIT_TEST_KEYS=1\nHOME=/h\n";
@@ -366,6 +366,36 @@ test("monitor, routines, inbox, mail, meetings and to-do do nothing on a bare wi
   mt.command("meetings:prepare:e1", cx, mod.unkey(mod.keyed("meetings:prepare:e1")).key);
   await settled();
   assert.deepEqual(plain(requests.map((r) => [r.app, r.action])), [["monitor", "fix"], ["mail", "mail_reply"], ["meetings", "prepare"]]);
+});
+
+test("a key typed into a show view's text box is typed, never taken as a shortcut", async () => {
+  const { mod, acts } = await fixture();
+  const s = Object.create(mod.Show.prototype);
+  const view = { name: "ask", url: "https://example.com/view", blocks: [{ n: 0, type: "choice", prompt: "Which one?", options: [{ label: "Maya" }, { label: "Sam" }] }] };
+  Object.assign(s, { name: null, panel: false, handle: focus(), ui: new Map(), toasts: toasts(), view: () => view, first: 0, focus: 0, pointed: false, typing: new Set(["other"]) });
+  const { cx, settled } = context();
+  for (const keystroke of ["j", "k", "o", "r", "n", "space", "1", "enter", "a", "e"]) assert.equal(s.key({ keystroke }, cx), false, keystroke);
+  await settled();
+  assert.equal(acts.length, 0, "no answer from a digit or ⏎ typed in the box");
+  s.typing.clear();
+  assert.equal(s.key({ keystroke: "j" }, cx), true, "with no box in focus, j moves through the options");
+});
+
+test("each question of a show view has its own Something else box", async () => {
+  const { mod } = await fixture();
+  const s = Object.create(mod.Show.prototype);
+  Object.assign(s, { typing: new Set() });
+  const [first, second] = [s.otherBox(1), s.otherBox(2)];
+  assert.notEqual(first, second);
+  assert.equal(s.otherBox(1), first, "a box is drawn again as the same one");
+  first.set_value("Maya first");
+  assert.equal(second.value(), "", "words typed in one question stay out of the others");
+  // They are made when the hub's view arrives, never while a block is drawn (Herdr refuses state made in a render).
+  const t = Object.create(mod.Show.prototype);
+  Object.assign(t, { typing: new Set(), panel: false, focus: null, toasts: toasts(), ensure() {} });
+  const { cx } = context();
+  t.take({ view: { name: "ask", at: 1, blocks: [{ n: 0, type: "choice" }, { n: 1, type: "markdown" }, { n: 2, type: "choice" }] } }, cx);
+  assert.deepEqual([...t.others.keys()], [0, 2]);
 });
 
 test("show:go puts a confirm block in view, but only a click or a move to it answers it", async () => {

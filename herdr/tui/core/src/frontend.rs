@@ -6,7 +6,7 @@
 //! Handles for things already open carry their frontend: an app terminal is `app:t3`, anything else a herdr pane id.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -214,16 +214,44 @@ pub fn app_space_named(name: &str) -> Option<String> {
 /// The cockpit layouts: each name, and the stack that holds its screens.
 const COCKPIT_LAYOUTS: [(&str, &str); 2] = [("cockpit", STACK), ("cockpit-chat", "screen")];
 
-/// The cockpit layout a shown layout is, or is a copy of (`cockpit-chat-copy`): its name and its screens' stack.
+/// The cockpit layout a shown layout is, or is a copy of: its name and its screens' stack. A copy is found by its name
+/// (`cockpit-chat-copy`), else by its file in the Herdr app's layouts.
 pub fn cockpit_layout(shown: &str) -> Option<(&'static str, &'static str)> {
-    COCKPIT_LAYOUTS.iter().copied().filter(|(name, _)| shown == *name || shown.starts_with(&format!("{name}-"))).max_by_key(|(name, _)| name.len())
+    cockpit_layout_in(shown, &app_home().join("layouts"))
+}
+
+/// `cockpit_layout` with the layouts' files in `layouts`: a copy under another name says what it was cloned from, or
+/// holds the stack of the layout it copies.
+fn cockpit_layout_in(shown: &str, layouts: &Path) -> Option<(&'static str, &'static str)> {
+    let by_name =
+        COCKPIT_LAYOUTS.iter().copied().filter(|(name, _)| shown == *name || shown.starts_with(&format!("{name}-"))).max_by_key(|(name, _)| name.len());
+    if by_name.is_some() || shown.is_empty() || shown.contains(['/', '\\']) || shown.starts_with('.') {
+        return by_name;
+    }
+    let tree = files::load(&layouts.join(format!("{shown}.json")))?;
+    let from = tree["cloned_from"]["name"].as_str();
+    COCKPIT_LAYOUTS
+        .iter()
+        .copied()
+        .find(|(name, _)| from == Some(*name))
+        .or_else(|| COCKPIT_LAYOUTS.iter().copied().find(|(_, stack)| holds_stack(&tree, stack)))
+}
+
+/// Whether a layout node, or a node under it, is the stack `id`.
+fn holds_stack(node: &Value, id: &str) -> bool {
+    (node["id"] == id && node["type"] == "stack")
+        || ["children", "floating"].iter().any(|key| node[key].as_array().is_some_and(|nodes| nodes.iter().any(|n| holds_stack(n, id))))
 }
 
 /// The commands that show an app's screen, in order: a cockpit layout shows it in its own stacks, any other switches to
 /// the cockpit layout first. `shown` is the layout in front, None when no window answers.
 pub fn show_plan(shown: Option<&str>, child: &str) -> Vec<(String, Value)> {
+    show_plan_in(shown, child, &app_home().join("layouts"))
+}
+
+fn show_plan_in(shown: Option<&str>, child: &str, layouts: &Path) -> Vec<(String, Value)> {
     let mut plan = Vec::new();
-    if shown.is_some_and(|s| cockpit_layout(s).is_none()) {
+    if shown.is_some_and(|s| cockpit_layout_in(s, layouts).is_none()) {
         plan.push(("layout.switch".to_string(), json!({"name": "cockpit"})));
     }
     plan.push((format!("cockpit.go:{child}"), json!({})));
@@ -603,14 +631,31 @@ mod tests {
 
     #[test]
     fn showing_an_app_keeps_the_cockpit_layout_in_front() {
+        let none = tempfile::tempdir().unwrap();
+        let plan = |shown: Option<&str>, child: &str| show_plan_in(shown, child, none.path());
         let go = |child: &str| (format!("cockpit.go:{child}"), json!({}));
-        assert_eq!(show_plan(Some("cockpit-chat"), "inbox"), [go("inbox")], "the reading layout shows it in its own stack");
-        assert_eq!(show_plan(Some("cockpit"), "todo"), [go("todo")]);
-        assert_eq!(show_plan(Some("cockpit-chat-copy"), "mail"), [go("mail")], "a copy of a cockpit layout is one");
-        assert_eq!(show_plan(Some("main"), "inbox"), [("layout.switch".to_string(), json!({"name": "cockpit"})), go("inbox")]);
-        assert_eq!(show_plan(None, "inbox"), [go("inbox")], "no window answers: nothing to switch");
-        assert_eq!(cockpit_layout("cockpit-chat-mine"), Some(("cockpit-chat", "screen")));
-        assert_eq!(cockpit_layout("cockpits"), None);
+        assert_eq!(plan(Some("cockpit-chat"), "inbox"), [go("inbox")], "the reading layout shows it in its own stack");
+        assert_eq!(plan(Some("cockpit"), "todo"), [go("todo")]);
+        assert_eq!(plan(Some("cockpit-chat-copy"), "mail"), [go("mail")], "a copy of a cockpit layout is one");
+        assert_eq!(plan(Some("main"), "inbox"), [("layout.switch".to_string(), json!({"name": "cockpit"})), go("inbox")]);
+        assert_eq!(plan(None, "inbox"), [go("inbox")], "no window answers: nothing to switch");
+        assert_eq!(cockpit_layout_in("cockpit-chat-mine", none.path()), Some(("cockpit-chat", "screen")));
+        assert_eq!(cockpit_layout_in("cockpits", none.path()), None);
+    }
+
+    #[test]
+    fn a_copy_of_a_cockpit_layout_under_another_name_is_found_by_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, tree: Value| std::fs::write(dir.path().join(format!("{name}.json")), tree.to_string()).unwrap();
+        write("reading", json!({"id": "root", "type": "row", "cloned_from": {"name": "cockpit-chat"}}));
+        let stack = json!({"id": STACK, "type": "stack", "children": [{"id": "inbox", "type": "block"}]});
+        write("acme", json!({"id": "root", "type": "row", "children": [{"id": "main-area", "type": "column", "children": [stack]}]}));
+        write("main", json!({"id": "root", "type": "row", "children": [{"id": STACK, "type": "block"}]}));
+        assert_eq!(cockpit_layout_in("reading", dir.path()), Some(("cockpit-chat", "screen")), "its file says what it was cloned from");
+        assert_eq!(cockpit_layout_in("acme", dir.path()), Some(("cockpit", STACK)), "it holds the cockpit layout's stack");
+        assert_eq!(cockpit_layout_in("main", dir.path()), None);
+        assert_eq!(cockpit_layout_in("gone", dir.path()), None);
+        assert_eq!(cockpit_layout_in("../acme", dir.path()), None);
     }
 
     #[test]
