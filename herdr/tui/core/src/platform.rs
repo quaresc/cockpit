@@ -790,6 +790,42 @@ pub fn account_home() -> Option<PathBuf> {
     }
 }
 
+/// The account's own environment (user and system variables from the registry), not the one this process inherited.
+#[cfg(windows)]
+pub fn account_environment() -> Option<Vec<(String, String)>> {
+    use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE, TOKEN_QUERY};
+    use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    let mut token = std::ptr::null_mut();
+    let mut block = std::ptr::null_mut();
+    // SAFETY: the token is checked and closed once; the block is read up to its double NUL and destroyed once.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, &mut token) == 0 {
+            return None;
+        }
+        let ok = CreateEnvironmentBlock(&mut block, token, 0) != 0;
+        CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let mut vars = Vec::new();
+        let mut at = block.cast::<u16>();
+        while *at != 0 {
+            let mut len = 0;
+            while *at.add(len) != 0 {
+                len += 1;
+            }
+            let entry = String::from_utf16_lossy(std::slice::from_raw_parts(at, len));
+            // An entry such as `=C:=C:\` holds a drive's current folder, not a variable.
+            if let Some((key, value)) = entry.split_once('=').filter(|(key, _)| !key.is_empty()) {
+                vars.push((key.to_string(), value.to_string()));
+            }
+            at = at.add(len + 1);
+        }
+        DestroyEnvironmentBlock(block);
+        Some(vars)
+    }
+}
+
 /// The argument words of a running process, parsed with the Windows command-line rules.
 #[cfg(windows)]
 pub fn process_args(pid: u32) -> Option<Vec<String>> {
