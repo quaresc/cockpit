@@ -7,8 +7,8 @@ must be here first.
 
 ## 1.7.1 (2026-11-30)
 
-- Start work: list main checkouts only, not linked worktrees beside them (#122)
-- Chat: an agent on another machine says where it runs (#123)
+- New: Cockpit Chat says "Runs on <machine>" for an agent on another machine, whose transcript is not on this one, instead of "Nothing said yet" (#123)
+- Fix: Start work lists only the repos folder's checkouts, not the linked worktrees made beside them (#122)
 
 ## 1.7.0 (2026-11-30)
 
