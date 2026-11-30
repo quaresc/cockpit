@@ -5,6 +5,11 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.7.3 (2026-11-30)
+
+- fix(settings): take the Herdr app's clicks on Linux (#128)
+- fix(hub): don't resend a view when only its sources' build time moved (#130)
+
 ## 1.7.2 (2026-11-30)
 
 - Fix: the update dialog opens on the notes and Install at once instead of waiting on "Reading what is published…"; opened from the notification, Install no longer waits for the notes (#126)
