@@ -5,6 +5,12 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.8.0 (2026-11-30)
+
+- Plugin: forks' fixes for the brief, artifact requests and session start (#134)
+- herdr: reload.sh flags, run logs in the reader, and forks' script and hub fixes (#135)
+- Herdr app: forks' fixes for show views, the sidebar, layout copies, Linux and background shells (#136)
+
 ## 1.7.4 (2026-11-30)
 
 - Fix: hiding a show view in the Herdr app closes only its own pane, never the one that has focus (#132)
