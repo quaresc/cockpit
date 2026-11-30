@@ -5,6 +5,10 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.7.4 (2026-11-30)
+
+- Cross-platform plugin fixes: `show hide`, `cockpitCommand()` in the search tools, `USERPROFILE` fallback (#132)
+
 ## 1.7.3 (2026-11-30)
 
 - Fix: on Linux, the Herdr app's clicks work again: saving a setting, Start work and answering an agent no longer fail on "cockpit cannot tell whether a person sent this" (#128, thanks @qiisandi and @WelshProgrammer)
