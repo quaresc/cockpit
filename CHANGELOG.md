@@ -5,6 +5,11 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.7.1 (2026-11-30)
+
+- New: Cockpit Chat says "Runs on <machine>" for an agent on another machine, whose transcript is not on this one, instead of "Nothing said yet" (#123)
+- Fix: Start work lists only the repos folder's checkouts, not the linked worktrees made beside them (#122)
+
 ## 1.7.0 (2026-11-30)
 
 - New: several Claude Code accounts on one machine, one per config folder (CLAUDE_CONFIG_DIR): Cockpit settings shows each account's limits, Home shows those of the account in front, and a new setting picks the default account (#118)
