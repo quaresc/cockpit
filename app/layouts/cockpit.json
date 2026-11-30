@@ -127,6 +127,9 @@
                         { "id": "runbook-panel", "type": "block", "content": { "mod": "cockpit", "props": { "app": "runbook", "scope": "focused" } } },
                         { "id": "files", "type": "block", "content": { "mod": "files" } },
                         { "id": "changes", "type": "block", "content": { "mod": "changes" } },
+                        { "id": "project-files", "type": "block", "content": { "mod": "cockpit", "props": { "app": "files" } } },
+                        { "id": "project-changes", "type": "block", "content": { "mod": "cockpit", "props": { "app": "changes" } } },
+                        { "id": "search", "type": "block", "content": { "mod": "cockpit", "props": { "app": "search" } } },
                         { "id": "web", "type": "block", "content": { "mod": "cockpit", "props": { "app": "web" } } }
                       ]
                     },

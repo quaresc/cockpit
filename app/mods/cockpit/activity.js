@@ -17,7 +17,8 @@ const ITEMS = [
   { name: "review", icon: "message-square", label: "Review", key: "⌃⌘2" },
   { name: "runbook", icon: "book", label: "Runbook", key: "⌃⌘3" },
   { name: "files", icon: "folder", label: "Files", key: "⌃⌘4" },
-  { name: "changes", icon: "git-commit", label: "Changes", key: "⌃⌘5" },
+  { name: "changes", icon: "git-commit", label: "Git", key: "⌃⌘5" },
+  { name: "search", icon: "search", label: "Search", key: "⌃⌘6" },
   { name: BROWSER, icon: "globe", label: "The browser beside the agent" },
   { name: WEB, icon: "globe", label: "The browser" },
 ];

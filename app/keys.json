@@ -1,6 +1,7 @@
 {
   "layout:cockpit": {
     "cmd-shift-p": "cockpit.palette",
+    "cmd-p": "cockpit.goto",
     "cmd-alt-0": "cockpit.home",
     "cmd-alt-1": "cockpit.go:inbox",
     "cmd-alt-2": "cockpit.go:runbook",
@@ -16,6 +17,8 @@
     "ctrl-cmd-3": "cockpit.panel:runbook",
     "ctrl-cmd-4": "cockpit.panel:files",
     "ctrl-cmd-5": "cockpit.panel:changes",
+    "ctrl-cmd-6": "cockpit.panel:search",
+    "cmd-shift-f": "cockpit.search",
     "cmd-j": "cockpit.next-waiting",
     "cmd-shift-j": "cockpit.next:blocked",
     "cmd-shift-u": "cockpit.next:done",
@@ -33,6 +36,7 @@
   "layout:cockpit-chat": {
     "cmd-b": "cockpit.sidebar",
     "cmd-shift-p": "cockpit.palette",
+    "cmd-p": "cockpit.goto",
     "ctrl-`": "cockpit.terminal",
     "cmd-alt-0": "cockpit.go:chat",
     "cmd-alt-9": "cockpit.go:needs",
@@ -56,6 +60,8 @@
     "ctrl-cmd-3": "cockpit.panel:runbook",
     "ctrl-cmd-4": "cockpit.panel:files",
     "ctrl-cmd-5": "cockpit.panel:changes",
+    "ctrl-cmd-6": "cockpit.panel:search",
+    "cmd-shift-f": "cockpit.search",
     "cmd-t": "cockpit.new",
     "cmd-shift-a": "cockpit.tabs",
     "cmd-alt-n": "cockpit.session",

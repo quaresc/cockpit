@@ -40,7 +40,7 @@ async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cock
       home: () => "/home",
       theme: () => ({ foreground: "#ededed", background: "#1e1e1e", hover: "#2a2a2a", muted: "#a0a0a0", dim: "#707070", border: "#333333" }),
     },
-    "gpui-base": { InputState: { new: () => ({ value: () => "", set_value() {}, focus() {} }) }, h_flex: element, v_flex: element },
+    "gpui-base": { InputState: { new: () => ({ value: () => "", set_value() {}, focus() {}, on() {} }) }, h_flex: element, v_flex: element },
     "gpui-kit": { div: element },
     "./hub.js": {
       act: async (...a) => (acts.push(a), agents ? { note: "review sent to Fix the login redirect (1 comment)" } : (() => { throw new Error("no hub action expected"); })()),
@@ -266,10 +266,16 @@ test("in Cockpit Chat a file opens in the side panel beside the chat, and Close 
   const view = new f.code.default();
   view.init({ app: "code", panel: true });
   view.follow();
-  eq([view.file, view.line, view.loaded], ["/repo/lib/a.ex", 12, false]);
-  view.loaded = true;
+  eq([view.active, view.doc("/repo/lib/a.ex").goto, view.doc("/repo/lib/a.ex").loaded], ["/repo/lib/a.ex", { line: 12, col: 1 }, false]);
+  view.doc("/repo/lib/a.ex").loaded = true;
   view.follow();
-  assert.equal(view.loaded, true, "the same file is taken up once");
+  assert.equal(view.doc("/repo/lib/a.ex").loaded, true, "the same file is taken up once");
+  assert.equal(view.tabs.length, 1);
+  await f.code.openCode("/repo/lib/b.ex", { temporary: true });
+  view.follow();
+  await f.code.openCode("/repo/lib/c.ex", { temporary: true });
+  view.follow();
+  eq(view.tabs.map((t) => [t.file, t.temporary]), [["/repo/lib/a.ex", false], ["/repo/lib/c.ex", true]], "a temporary open takes the temporary tab");
   f.calls.length = 0;
   view.closePane();
   eq(f.calls.filter((c) => c[0] === "layout.select"), [["layout.select", { stack: "panel-body", child: "review" }]]);
@@ -310,7 +316,8 @@ test("Ask the agent in Cockpit Chat goes to the chat's subject, a driven session
   const f = await fixture({ agents: [{ terminal: key, address: key, driven: true, title: "Fix the login redirect" }, { terminal: "app:t7", address: "t7", title: "Quota banner" }] });
   f.state.set("cockpit.chat.subject", key);
   const view = Object.create(f.code.default.prototype);
-  Object.assign(view, { file: "/home/acme/api/src/auth.ts", terminal: "t7", line: 3, code: { value: () => "a\nb\nc" }, ask: { value: () => "fix this", set_value() {} }, toasts: { msgs: [], push(_cx, m) { this.msgs.push(m); } } });
+  const file = "/home/acme/api/src/auth.ts";
+  Object.assign(view, { active: file, docs: new Map([[file, { file, code: { value: () => "a\nb\nc" } }]]), terminal: "t7", ask: { value: () => "fix this", set_value() {} }, toasts: { msgs: [], push(_cx, m) { this.msgs.push(m); } } });
   assert.deepEqual({ ...(await view.askTarget()) }, { handle: key, name: "Fix the login redirect" });
   const work = [];
   view.sendAsk({ spawn: (fn) => work.push(fn({ notify() {} })), notify() {} });

@@ -293,6 +293,33 @@ pub fn git_diff_range(repo: &str, from: &str, to: &str) -> Result<String, String
     diff(repo, &[from, to])
 }
 
+/// The patch of one side of the working tree, or of a commit, limited to `paths` when some are named: `staged` the
+/// index against HEAD, `unstaged` the working tree against the index (untracked files among `paths` as new ones), and a
+/// commit against its first parent (a root commit against nothing).
+pub fn git_diff_part(repo: &str, part: &str, commit: Option<&str>, paths: &[String]) -> Result<String, String> {
+    let mut args: Vec<String> = match (part, commit) {
+        ("staged", _) => vec!["diff".into(), "--cached".into()],
+        ("commit", Some(sha)) => ["diff-tree", "-p", "--root", "-m", "--first-parent", "--no-commit-id", sha].map(str::to_string).to_vec(),
+        ("commit", None) => return Err("no commit named".into()),
+        _ => vec!["diff".into()],
+    };
+    args.extend(["--no-color", "--no-ext-diff", "--"].map(str::to_string));
+    args.extend(paths.iter().cloned());
+    let out = Command::new("git").arg("-C").arg(repo).args(&args).output().map_err(|err| format!("git did not answer: {err}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { format!("git {} failed", args[0]) } else { err });
+    }
+    let mut patch = String::from_utf8_lossy(&out.stdout).into_owned();
+    if part == "unstaged" {
+        let mut ls = Command::new("git");
+        ls.arg("-C").arg(repo).args(["ls-files", "--others", "--exclude-standard", "--"]).args(paths);
+        let untracked = ls.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        patch.extend(untracked.lines().filter(|f| !f.is_empty()).take(30).map(|f| new_file(repo, f)));
+    }
+    Ok(patch)
+}
+
 /// About 1 MB of diff: 30 files of 10 hunks, then one file of 1500 small hunks.
 #[cfg(test)]
 pub(crate) fn large_patch() -> String {

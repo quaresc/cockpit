@@ -5,6 +5,15 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## Unreleased
+
+- New: the editor opens files in tabs, a single click in a temporary one, with find and replace, :line to go to a line, and a strip of what changed since the last commit (#138)
+- New: Go to file (⌘P) finds any file of the project as you type; name:12 goes to a line, ⌘⏎ puts @path in the chat (#138)
+- New: Search (⌃⌘6, ⌘⇧F) searches the project with ripgrep; Replace all shows every change as a diff first and can be undone (#138)
+- New: the Git panel replaces Changes: stage files or single hunks, commit, browse History as a branch graph and Refs, fetch, pull and push (#138)
+- New: Files filters the whole project, dims what git ignores, and makes, renames, duplicates and trashes files (#138)
+- New: Usage says whether each limit will last at the pace it is used, and where the tokens went by project, session and model (#138)
+
 ## 1.8.0 (2026-11-30)
 
 - New: reload.sh takes --idle and --force in any order; --force reloads every Claude session, whatever cockpit it runs (#135)
