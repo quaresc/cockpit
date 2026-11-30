@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { cockpitCommand, loadConfig } from './config'
+import { cockpitCommand, home, loadConfig } from './config'
 
 type $ = EngineInterface
 
@@ -125,7 +125,7 @@ export async function exportAppPane($: $) {
   if (!(await isInApp($))) return
   const here = await appHere($)
   if (!here?.paneId) return
-  const appHome = (await $.env.get('HERDR_APP_HOME')) || `${(await $.env.get('HOME')) ?? ''}/.config/herdr-app`
+  const appHome = (await $.env.get('HERDR_APP_HOME')) || `${await home($)}/.config/herdr-app`
   if ((await $.env.get('HERDR_PANE_ID')) !== here.paneId) await $.env.set('HERDR_PANE_ID', here.paneId)
   await $.env.set('HERDR_SOCKET_PATH', `${appHome}/herdr-app.sock`)
 }
