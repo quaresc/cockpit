@@ -5,6 +5,10 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.7.2 (2026-11-30)
+
+- Update dialog: show the notes and Install at once (#126)
+
 ## 1.7.1 (2026-11-30)
 
 - New: Cockpit Chat says "Runs on <machine>" for an agent on another machine, whose transcript is not on this one, instead of "Nothing said yet" (#123)
