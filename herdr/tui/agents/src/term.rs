@@ -57,7 +57,7 @@ pub fn output(argv: &[String], secs: u64) -> Option<String> {
         let _ = tx.send(child.wait_with_output());
     });
     let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(secs)) else {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).stderr(Stdio::null()).status();
+        cockpit_core::platform::kill(u64::from(pid));
         return None;
     };
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
