@@ -7,7 +7,7 @@ must be here first.
 
 ## 1.7.2 (2026-11-30)
 
-- Update dialog: show the notes and Install at once (#126)
+- Fix: the update dialog opens on the notes and Install at once instead of waiting on "Reading what is published…"; opened from the notification, Install no longer waits for the notes (#126)
 
 ## 1.7.1 (2026-11-30)
 
