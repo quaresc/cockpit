@@ -19,11 +19,12 @@ test('the changes take a duration or epoch milliseconds, and inbox or monitor', 
   expect(changesArgs({ app: 'todo' })).toContain('app:')
 })
 
-test('the CLI runs through cockpit.sh and its JSON comes back as is', async () => {
+test('the CLI runs through cockpitCommand and its JSON comes back as is', async () => {
   const runs: string[][] = []
   const fake = (answer: ReturnType<typeof ran>) =>
     ({
       env: { get: async (name: string) => (name === 'HOME' ? '/home/me' : undefined) },
+      fs: { stat: async (path: string) => (path === '/home/me/.config/cockpit/herdr/cockpit.sh' ? {} : Promise.reject(new Error('missing'))), read: async () => '{}' },
       process: {
         run: async (argv: string[]) => {
           runs.push(argv)
@@ -40,4 +41,36 @@ test('the CLI runs through cockpit.sh and its JSON comes back as is', async () =
   expect(await find(fake(ran(0)), {}, changesArgs)).toEqual({ deny: 'cockpit events: no cockpit binary; run /cockpit:doctor' })
   expect(await find(fake(ran(0)), { app: 'todo' }, changesArgs)).toEqual({ deny: 'app: one of inbox, monitor, got "todo"' })
   expect(runs.length).toBe(3)
+})
+
+test('a cockpit binary the Herdr app noted runs when the herdr plugin is not linked', async () => {
+  const bin = '/home/me/.local/bin/cockpit'
+  const files: Record<string, string> = { '/home/me/.config/herdr-app/cockpit.json': JSON.stringify({ bin }), [bin]: '' }
+  const runs: string[][] = []
+  const fake = {
+    env: { get: async (name: string) => (name === 'HOME' ? '/home/me' : undefined) },
+    fs: {
+      stat: async (path: string) => (path in files ? {} : Promise.reject(new Error('missing'))),
+      read: async (path: string) => (path in files ? files[path] : Promise.reject(new Error('missing'))),
+    },
+    process: {
+      run: async (argv: string[]) => {
+        runs.push(argv)
+        return ran(0, '{"entries":[]}')
+      },
+    },
+  } as unknown as Parameters<typeof find>[0]
+  expect(await find(fake, { query: 'quota' }, searchArgs)).toEqual({ result: '{"entries":[]}' })
+  expect(runs[0]).toEqual([bin, 'search', 'quota'])
+})
+
+test('without a cockpit command the search says so and runs nothing', async () => {
+  const runs: string[][] = []
+  const fake = {
+    env: { get: async (name: string) => (name === 'HOME' ? '/home/me' : undefined) },
+    fs: { stat: async () => Promise.reject(new Error('missing')), read: async () => Promise.reject(new Error('missing')) },
+    process: { run: async (argv: string[]) => void runs.push(argv) },
+  } as unknown as Parameters<typeof find>[0]
+  expect(await find(fake, { query: 'quota' }, searchArgs)).toEqual({ deny: 'cockpit search: no cockpit binary; run /cockpit:doctor' })
+  expect(runs).toEqual([])
 })
