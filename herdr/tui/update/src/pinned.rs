@@ -53,8 +53,7 @@ pub fn untar_member(archive: &[u8], member: &str, to: &Path) -> Result<(), Strin
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             std::fs::write(to, bytes).map_err(|e| e.to_string())?;
-            use std::os::unix::fs::PermissionsExt;
-            return std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string());
+            return cockpit_core::platform::set_mode(to, 0o755).map_err(|e| e.to_string());
         }
     }
     Err(format!("the archive holds no {member}"))
@@ -84,8 +83,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let to = dir.path().join("deep/tool");
         untar_member(&archive, "package/bin/tool-darwin-arm64", &to).unwrap();
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::read(&to).unwrap(), b"#!/bin/sh\n");
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(&to).unwrap().permissions().mode() & 0o111, 0o111);
         assert_eq!(untar_member(&archive, "package/bin/nope", &to), Err("the archive holds no package/bin/nope".into()));
     }
