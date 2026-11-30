@@ -7,7 +7,9 @@ must be here first.
 
 ## 1.7.4 (2026-11-30)
 
-- Cross-platform plugin fixes: `show hide`, `cockpitCommand()` in the search tools, `USERPROFILE` fallback (#132)
+- Fix: hiding a show view in the Herdr app closes only its own pane, never the one that has focus (#132)
+- Fix: the search and changes tools find the cockpit binary the same way the other hooks do (#132)
+- Fix: the plugin falls back to USERPROFILE when HOME is not set (#132)
 
 ## 1.7.3 (2026-11-30)
 
