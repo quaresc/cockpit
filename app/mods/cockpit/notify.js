@@ -58,7 +58,7 @@ export function rowOf(target) {
  */
 export function follow(target, cx) {
   if (/^https?:\/\//.test(target)) cx.spawn(async () => hub.openUrl(target));
-  else if (target === "update") openUpdate();
+  else if (target === "update") openUpdate({ out: true });
   // A remote desk refuses what needs its own terminals: the click says so instead of going nowhere.
   else cx.spawn(async () => hub.cockpit(["focus", rowOf(target)]).catch((e) => notify({ title: "Could not follow it", body: String(e?.message ?? e), level: "warning", timeout: 5000 })));
 }

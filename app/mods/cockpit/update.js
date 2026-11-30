@@ -17,6 +17,9 @@ const RELEASES = "https://github.com/quaresc/cockpit/releases/tag/v";
 /** An install this window started, followed again by the dialog the mod's reload in the middle of it makes anew. */
 const FLOW = "cockpit.update.flow";
 
+/** How long the dialog waits on update.json before it shows what it was handed, or offers Install without notes. */
+const READ_MS = 4000;
+
 /** How long an install is followed before its output is pointed to instead. */
 const INSTALL_MS = 10 * 60 * 1000;
 
@@ -32,6 +35,12 @@ export function isNewer(a, b) {
   const [x, y] = [parts(a), parts(b)];
   for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
   return false;
+}
+
+/** Whether the install `flow` followed is in: the version it went for, else any newer than the one it left. */
+export function installed(flow, version) {
+  if (flow.to) return !isNewer(flow.to, version);
+  return Boolean(flow.from) && isNewer(version, flow.from);
 }
 
 /** The published version worth installing: {current, latest, notes, cache}, or null when this install is current,
@@ -92,10 +101,12 @@ export function versionLine(v, { checking = false, now = Date.now() } = {}) {
 
 /**
  * The dialog; `after` opens it on what the last update brought, `person` when the person's click, key or palette pick
- * opened it, so what it shows counts as seen at once.
+ * opened it, so what it shows counts as seen at once. `known` is the update its opener already read ({current, latest,
+ * notes}), drawn at once; `out` says one is published, so Install is offered before anything is read.
  */
-export function openUpdate({ after = false, person = false } = {}) {
-  openOverlay({ mod: "cockpit", props: { app: "update", after, person: Boolean(person) }, kind: "dialog", width: 620, height: 580 });
+export function openUpdate({ after = false, person = false, known = null, out = false } = {}) {
+  const update = known?.latest && (!known.current || isNewer(known.latest, known.current)) ? { current: known.current ?? null, latest: known.latest, notes: known.notes } : null;
+  openOverlay({ mod: "cockpit", props: { app: "update", after, person: Boolean(person), known: update, out: Boolean(out || update) }, kind: "dialog", width: 620, height: 580 });
 }
 
 /** Whether the update the hub noted has something to say in this window: notes, options it brought, a layout to try. */
@@ -191,7 +202,7 @@ export function UpdateTag(id, u, { rail = false, mono = false } = {}) {
     .bg(mono ? k.accent : alpha(k.done, 0.14))
     .cursor_pointer()
     .hover((s) => s.bg(mono ? k.selected : alpha(k.done, 0.24)))
-    .on_click(() => openUpdate({ person: true }))
+    .on_click(() => openUpdate({ person: true, known: u }))
     .child(Icon("arrow-up", { size: 14, color: mono ? k.foreground : k.done }));
   if (rail) return row.h(28).justify_center().tooltip(`Cockpit ${u.latest} is out — you run ${u.current}`);
   return row
@@ -207,8 +218,10 @@ export default class Update {
   init(p, cx) {
     this.p = p ?? props() ?? {};
     /** loading | notes | installing | reading | after | latest */
-    this.phase = "loading";
-    this.state = null;
+    this.phase = this.p.known ? "notes" : "loading";
+    this.state = this.p.known ?? null;
+    /** Whether update.json is still being read: notes the opener did not hand show once it is. */
+    this.reading = true;
     this.after = null;
     this.steps = [];
     this.at = 0;
@@ -248,7 +261,23 @@ export default class Update {
     try {
       if (this.p.after) return await this.showAfter(cx, null);
       const flow = followed();
-      this.state = await pending();
+      // A read the window is slow to answer gives way to what the opener handed, or to Install without notes.
+      const read = await hub.within(cx, pending(), READ_MS, "the update state").then(
+        (found) => ({ found }),
+        (e) => ({ failed: String(e?.message ?? e) }),
+      );
+      this.reading = false;
+      // Install, clicked on what the opener handed, follows on by itself.
+      if (this.phase === "installing") return;
+      if (read.failed && (this.state || this.p.out)) {
+        if (flow) return await this.follow(cx, flow);
+        this.phase = "notes";
+        cx.notify();
+        return;
+      }
+      if (read.failed) throw new Error(read.failed);
+      this.state = read.found;
+      if (!this.state) this.phase = "loading";
       // An install this window started before the mod reloaded: followed on, never started again.
       if (flow) return await this.follow(cx, flow);
       if (this.state) {
@@ -282,14 +311,17 @@ export default class Update {
 
   /** update.sh in the background, its output followed until cockpit.json names the published version. */
   start(cx) {
-    if (this.phase !== "notes" || !this.state) return;
-    const flow = { from: this.state.current, to: this.state.latest, notes: this.state.notes, at: Date.now() };
+    if (!this.installable()) return;
+    const s = this.state;
+    const flow = { from: s?.current ?? null, to: s?.latest ?? null, notes: s?.notes ?? [], at: Date.now() };
     setShared(FLOW, flow);
     this.phase = "installing";
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
+        // Started before update.json was read: the version it leaves tells when the new one is in.
+        if (!flow.from) setShared(FLOW, Object.assign(flow, { from: (await hub.within(cx, hub.install(), READ_MS, "cockpit.json").catch(() => null))?.version ?? null }));
         const r = await hub.cockpit(["focus", "update"]);
         if (r.code !== 0) throw new Error(r.stderr.trim() || "the update did not start");
       } catch (e) {
@@ -311,7 +343,7 @@ export default class Update {
         const install = await hub.install();
         const log = (await readTextFile(`${install.cache}/update.log`)) ?? "";
         this.step = log.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? null;
-        if (install.version && !isNewer(flow.to, install.version)) {
+        if (install.version && installed(flow, install.version)) {
           setShared(FLOW, null);
           return await this.showAfter(cx, flow);
         }
@@ -324,6 +356,11 @@ export default class Update {
       cx.notify();
       await hub.sleep(cx, 1500);
     }
+  }
+
+  /** Whether Install is offered: on the notes, or before they are read when an update is known to be out. */
+  installable() {
+    return this.phase === "notes" || (this.phase === "loading" && Boolean(this.state || this.p.out));
   }
 
   /** What the update brought, from the hub (asked again while it restarts with the update); noted as shown at once. */
@@ -567,11 +604,14 @@ export default class Update {
       if (!a.notes.length) return [div().text_size(TEXT.base).text_color(k.mutedFg).child("No notes were published for this version: Release notes has them all.")];
       return a.notes.map((n) => this.section(k, n));
     }
-    if (s && (this.phase === "notes" || this.phase === "installing")) {
+    if (s?.notes && (this.phase === "notes" || this.phase === "installing")) {
       return s.notes.length ? s.notes.map((n) => this.section(k, n)) : [div().text_size(TEXT.base).text_color(k.mutedFg).child("No notes were published for this version.")];
     }
-    const busy = !this.error && (this.phase === "loading" || this.phase === "reading");
-    const said = this.error ?? (this.phase === "latest" ? "You are on the latest cockpit." : this.phase === "reading" ? "Reading what the update brought…" : "Reading what is published…");
+    const unread = !this.reading && (this.phase === "notes" || this.phase === "installing");
+    const busy = !this.error && !unread && this.phase !== "latest";
+    const said =
+      this.error ??
+      (this.phase === "latest" ? "You are on the latest cockpit." : this.phase === "reading" ? "Reading what the update brought…" : unread ? "Its notes could not be read here: Release notes has them." : "Reading what is published…");
     return [
       h_flex()
         .h(160)
@@ -612,14 +652,15 @@ export default class Update {
         .child(Button("update-notes-open", { label: "Release notes", icon: "external", variant: "ghost", size: "sm", onClick: () => hub.openUrl(`${RELEASES}${a.to}`) }))
         .child(Button("update-next", { label: last ? "Done" : "Next", iconRight: last ? undefined : "chevron-right", size: "sm", kbd: "⏎", onClick: (_e, cx) => this.next(cx) }));
     }
-    const said = this.error ?? this.step ?? (this.phase === "notes" ? "Updates the Herdr app and TUI, then restarts them." : "");
+    const said = this.error ?? this.step ?? (this.installable() ? "Updates the Herdr app and TUI, then restarts them." : "");
+    const releases = s?.latest ? `${RELEASES}${s.latest}` : "https://github.com/quaresc/cockpit/releases/latest";
     return row
       .child(words(said, this.error ? k.destructive : k.mutedFg))
       .when(this.phase === "installing", (e) => e.child(h_flex().gap(8).items_center().text_size(TEXT.sm).text_color(k.mutedFg).child(Spinner({ size: 13 })).child("Updating…")))
-      .when(Boolean(s) && this.phase === "notes", (e) =>
+      .when(this.installable(), (e) =>
         e
-          .child(Button("update-notes-open", { label: "Release notes", icon: "external", variant: "ghost", size: "sm", onClick: () => hub.openUrl(`${RELEASES}${s.latest}`) }))
-          .child(Button("update-install", { label: `Install ${s.latest}`, icon: "arrow-up", size: "sm", onClick: (_e, cx) => this.start(cx) })),
+          .child(Button("update-notes-open", { label: "Release notes", icon: "external", variant: "ghost", size: "sm", onClick: () => hub.openUrl(releases) }))
+          .child(Button("update-install", { label: s?.latest ? `Install ${s.latest}` : "Install the update", icon: "arrow-up", size: "sm", onClick: (_e, cx) => this.start(cx) })),
       )
       .when(this.phase === "latest", (e) => e.child(Button("update-done", { label: "Close", variant: "outline", size: "sm", onClick: () => this.dismiss() })));
   }
