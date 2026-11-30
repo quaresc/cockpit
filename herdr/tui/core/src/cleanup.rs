@@ -551,7 +551,8 @@ fn locked(repo: &Path, path: &Path) -> Option<Option<String>> {
     let mut here = false;
     for line in list.lines() {
         if let Some(p) = line.strip_prefix("worktree ") {
-            here = Path::new(p) == real || Path::new(p) == path;
+            // git prints the long path; ours may be an 8.3 short name (C:\Users\RUNNER~1), so compare both resolved.
+            here = Path::new(p) == real || Path::new(p) == path || std::fs::canonicalize(p).is_ok_and(|c| c == real);
         } else if here && let Some(rest) = line.strip_prefix("locked") {
             return Some(Some(rest.trim().to_string()));
         }
