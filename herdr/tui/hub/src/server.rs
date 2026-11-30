@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,6 +30,7 @@ pub trait Conn: Read + Write + Send + Sized + 'static {
     fn abort(&self);
 }
 
+#[cfg(unix)]
 impl Conn for UnixStream {
     fn dup(&self) -> std::io::Result<Self> {
         self.try_clone()

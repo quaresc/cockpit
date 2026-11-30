@@ -76,12 +76,10 @@ fn kept(address: &str, ask: impl FnOnce() -> Option<u32>) -> Option<u32> {
 
 /// Whether the process `pid` still runs.
 fn alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
-    // SAFETY: signal 0 only checks that the process exists.
-    let there = unsafe { libc::kill(pid, 0) } == 0;
-    there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    cockpit_core::platform::alive(u64::from(pid))
 }
 
+#[cfg(unix)]
 pub(crate) fn ps() -> HashMap<u32, (u32, f64, u64)> {
     let text = term::output(&["ps".into(), "-A".into(), "-o".into(), "pid=,ppid=,%cpu=,rss=".into()], 5).unwrap_or_default();
     text.lines()
@@ -90,6 +88,11 @@ pub(crate) fn ps() -> HashMap<u32, (u32, f64, u64)> {
             Some((w.next()?.parse().ok()?, (w.next()?.parse().ok()?, w.next()?.replace(',', ".").parse().ok()?, w.next()?.parse().ok()?)))
         })
         .collect()
+}
+
+#[cfg(windows)]
+pub(crate) fn ps() -> HashMap<u32, (u32, f64, u64)> {
+    cockpit_core::platform::processes().into_iter().map(|p| (p.pid, (p.ppid, p.cpu, p.rss_kb))).collect()
 }
 
 /// `{cpu, mem, history}` for an agent (CPU in percent of one core, memory in MB), or null when its process is unknown.
