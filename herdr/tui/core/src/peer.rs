@@ -161,7 +161,11 @@ fn tcp_pid(port: u16, hub: u16) -> Option<u32> {
     {
         linux_tcp_pid(port, hub)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        crate::platform::tcp_pid(port, hub)
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         // Every connection to the hub's port, whatever loopback address it took; the client's own side is the one
         // whose local port is the source port.

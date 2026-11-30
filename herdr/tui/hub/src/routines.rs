@@ -164,7 +164,14 @@ const SHELL_WORDS: [&str; 32] = [
 fn run_path() -> String {
     let path = std::env::var("PATH").unwrap_or_default();
     let home = files::home().to_string_lossy().into_owned();
-    format!("{path}:/opt/homebrew/bin:/usr/local/bin:{home}/.local/bin:{home}/.claude/local")
+    #[cfg(unix)]
+    {
+        format!("{path}:/opt/homebrew/bin:/usr/local/bin:{home}/.local/bin:{home}/.claude/local")
+    }
+    #[cfg(windows)]
+    {
+        format!("{path};{home}\\.local\\bin;{home}\\.claude\\local")
+    }
 }
 
 /// The program a precheck starts with, when no such program is installed; a relative path is read from `folder`, where
@@ -177,7 +184,19 @@ fn missing_program(command: &str, path: &str, folder: &str) -> Option<String> {
     let found = match word.strip_prefix("~/") {
         Some(rest) => files::home().join(rest).exists(),
         None if word.contains('/') => Path::new(folder).join(word).exists(),
-        None => path.split(':').filter(|d| !d.is_empty()).any(|dir| Path::new(dir).join(word).is_file()),
+        None => {
+            #[cfg(unix)]
+            {
+                path.split(':').filter(|d| !d.is_empty()).any(|dir| Path::new(dir).join(word).is_file())
+            }
+            #[cfg(windows)]
+            {
+                std::env::split_paths(path).any(|dir| {
+                    let file = dir.join(word);
+                    platform::executable(&file) || platform::executable(&file.with_extension("exe"))
+                })
+            }
+        }
     };
     (!found).then(|| format!("its precheck runs {word}, which is not installed"))
 }
@@ -779,7 +798,8 @@ fn start(setup: &Setup, r: &Routine, why: &str, event: &Value, now: u64, cap: Op
     let worktree = if r.worktree { Some(worktree(&setup.worktrees, &cwd, &r.slug, &id).map_err(Outcome::Worktree)?) } else { None };
     let cwd = worktree.as_ref().and_then(|w| w["cwd"].as_str()).map_or(cwd.clone(), str::to_string);
     let exit = setup.run_file(&r.slug, &id, "exit");
-    let mut argv = vec![platform::shell().to_string_lossy().into_owned(), "-c".into(), "\"$@\"; echo \"$?\" > \"$0\"".into(), exit.to_string_lossy().into_owned()];
+    let mut argv =
+        vec![platform::shell().to_string_lossy().into_owned(), "-c".into(), "\"$@\"; echo \"$?\" > \"$0\"".into(), exit.to_string_lossy().into_owned()];
     argv.extend(command_line);
     // The command as run, to replay a run that went wrong.
     let _ = files::write(&setup.run_file(&r.slug, &id, "cmd"), &json!({"argv": argv, "cwd": cwd}));
@@ -952,12 +972,12 @@ fn checked(doc: &mut Value, setup: &Setup, all: &[Routine], slug: &str, run: &Va
     let slow = code.is_none() && running && stopping.is_none() && now > started + run["slept"].as_u64().unwrap_or(0) + PRECHECK_MS;
     if code.is_none() && running && !slow {
         if stopping.is_some_and(|at| now > at + KILL_AFTER_MS) {
-            signal(pid, libc::SIGKILL);
+            signal(pid, true);
         }
         return;
     }
     if slow {
-        signal(pid, libc::SIGKILL);
+        signal(pid, true);
     }
     if let Some(running) = doc["running"].as_object_mut() {
         running.remove(slug);
@@ -1858,7 +1878,7 @@ mod tests {
     fn a_precheck_that_exits_non_zero_skips_the_run_quietly_and_skips_in_a_row_are_one_record() {
         let mut w = World::new();
         let marker = w._dir.path().join("ran");
-        let text = format!("---\nrun: shell\nprecheck: echo nothing waits for review; exit 1\n---\ntouch {}", marker.display());
+        let text = format!("---\nrun: shell\nprecheck: echo nothing waits for review; exit 1\n---\ntouch {}", marker.to_string_lossy().replace('\\', "/"));
         w.write("reviews", &text);
         w.round(1_000);
         assert_eq!(run_now(&mut w.store, &w.setup, "reviews", 2_000, &mut |_, _, _, _| {}), HandRun::Started);
@@ -2182,7 +2202,7 @@ mod tests {
     fn a_stretch_of_skips_shows_the_last_ones_words_and_one_that_cannot_check_is_no_skip() {
         let mut w = World::new();
         let marker = w._dir.path().join("say");
-        let text = format!("---\nrun: shell\nnotify: always\nprecheck: cat {} 2>/dev/null; exit 1\n---\necho ran", marker.display());
+        let text = format!("---\nrun: shell\nnotify: always\nprecheck: cat {} 2>/dev/null; exit 1\n---\necho ran", marker.to_string_lossy().replace('\\', "/"));
         w.write("digest", &text);
         w.round(1_000);
         std::fs::write(&marker, "nothing waits\n").unwrap();

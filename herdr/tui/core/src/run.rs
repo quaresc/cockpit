@@ -1,8 +1,8 @@
 //! Commands cockpit runs on its own (an agent asked headless, a model listing, a usage command): apart from the terminal
 //! and agent session they were started from, their input empty, in a process group of their own that stops whole.
 
+use crate::platform;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -77,12 +77,7 @@ impl PartialEq for Group {
 }
 
 fn signal(pid: u32) {
-    if let Ok(pid) = i32::try_from(pid)
-        && pid > 0
-    {
-        // SAFETY: the group's leader is not reaped yet, so its id is still this run's group.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-    }
+    platform::signal_group(u64::from(pid), true);
 }
 
 /// Ends the process group led by `pid` at once, before its leader is reaped.
@@ -93,8 +88,8 @@ pub fn kill_group(pid: u32) {
 /// Runs `cmd` apart from any terminal or agent session (`untie`), its input empty, in a process group `group` can stop,
 /// and gives its output once it ends, each stream cut at `cap` bytes. Past `limit` the whole group is stopped.
 pub fn output(cmd: &mut Command, limit: Duration, cap: usize, group: &Group) -> Result<Output, String> {
-    untie(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    platform::new_group(untie(cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()));
+    let mut child = platform::spawn_in_job(cmd).map_err(|e| e.to_string())?;
     {
         let mut held = group.held();
         held.pid = Some(child.id());
@@ -141,18 +136,12 @@ fn drain(stream: Option<impl Read>, cap: usize) -> Vec<u8> {
 /// Waits for the leader to end without reaping it, its id staying its own meanwhile; then forgets that id, so no `stop`
 /// can reach it, and reaps it.
 fn reap(child: &mut Child, group: &Group) -> std::io::Result<ExitStatus> {
-    let pid = child.id();
-    loop {
-        // SAFETY: waitid only writes the siginfo it is handed; WNOWAIT leaves the child to be reaped below.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
-        if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            break;
-        }
-    }
+    platform::wait_exit(child)?;
     let mut held = group.held();
     held.pid = None;
-    child.wait()
+    let status = child.wait();
+    platform::release(u64::from(child.id()));
+    status
 }
 
 #[cfg(test)]

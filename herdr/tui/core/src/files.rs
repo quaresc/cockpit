@@ -162,6 +162,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    #[cfg(unix)]
     fn a_lock_that_cannot_be_made_runs_the_write_unlocked_at_once() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();

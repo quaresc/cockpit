@@ -76,7 +76,17 @@ fn kept(address: &str, ask: impl FnOnce() -> Option<u32>) -> Option<u32> {
 
 /// Whether the process `pid` still runs.
 fn alive(pid: u32) -> bool {
-    cockpit_core::platform::alive(u64::from(pid))
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+        // SAFETY: signal 0 only checks that the process exists.
+        let there = unsafe { libc::kill(pid, 0) } == 0;
+        there || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        cockpit_core::platform::alive(u64::from(pid))
+    }
 }
 
 #[cfg(unix)]
@@ -147,7 +157,7 @@ mod tests {
         assert_eq!(kept("app:t-load-1", || ask(Some(own))), Some(own));
         assert_eq!(kept("app:t-load-1", || ask(Some(1))), Some(own), "kept while it runs");
         assert_eq!(asked.get(), 1);
-        let mut gone = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let mut gone = cockpit_core::platform::command("sh", ["-c", "true"]).spawn().unwrap();
         let pid = gone.id();
         gone.wait().unwrap();
         assert_eq!(kept("app:t-load-2", || ask(Some(pid))), Some(pid));

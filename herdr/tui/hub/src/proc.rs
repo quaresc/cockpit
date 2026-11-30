@@ -34,8 +34,7 @@ pub fn run_grouped(argv: &[String], timeout: Duration, cwd: Option<&Path>, start
 
 /// Ends a process group `run_grouped` started.
 pub fn end_group(pgid: u32) {
-    // SAFETY: a negative pid sends the signal to that group alone, one this process started.
-    unsafe { libc::kill(-(pgid as i32), libc::SIGKILL) };
+    platform::signal_group(u64::from(pgid), true);
 }
 
 fn run_as(argv: &[String], timeout: Duration, cwd: Option<&Path>, grouped: bool, started: impl FnOnce(u32)) -> Out {
@@ -50,7 +49,7 @@ fn run_as(argv: &[String], timeout: Duration, cwd: Option<&Path>, grouped: bool,
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    let child = match command.spawn() {
+    let child = match if grouped { platform::spawn_in_job(&mut command) } else { command.spawn() } {
         Ok(child) => child,
         Err(err) => {
             return Out { started: false, code: 1, stdout: String::new(), stderr: err.to_string() };
@@ -61,6 +60,7 @@ fn run_as(argv: &[String], timeout: Duration, cwd: Option<&Path>, grouped: bool,
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let _ = tx.send(child.wait_with_output());
+        platform::release(u64::from(pid));
     });
     match rx.recv_timeout(timeout) {
         Ok(Ok(out)) => Out {
@@ -73,9 +73,15 @@ fn run_as(argv: &[String], timeout: Duration, cwd: Option<&Path>, grouped: bool,
         Err(_) => {
             #[cfg(unix)]
             // SAFETY: kill only sends a signal to the child this function started and still owns, or to its group.
-            unsafe { libc::kill(if grouped { -(pid as i32) } else { pid as i32 }, libc::SIGKILL) };
+            unsafe {
+                libc::kill(if grouped { -(pid as i32) } else { pid as i32 }, libc::SIGKILL)
+            };
             #[cfg(windows)]
-            platform::kill(u64::from(pid));
+            if grouped {
+                platform::signal_group(u64::from(pid), true);
+            } else {
+                platform::kill(u64::from(pid));
+            }
             Out { started: false, code: 1, stdout: String::new(), stderr: format!("Command '{program}' timed out after {} seconds", timeout.as_secs()) }
         }
     }

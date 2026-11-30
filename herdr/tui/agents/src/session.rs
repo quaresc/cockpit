@@ -3,9 +3,9 @@
 //! back the same way. A permission is a `can_use_tool` control request on that pipe, answered by a `control_response`
 //! that names it.
 
+use cockpit_core::platform;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -291,16 +291,17 @@ fn launch(found: &Agent, key: &str, session: &Arc<Session>, resume: bool) -> Res
     let argv = found.stream_argv(&session_id, &mode, resume, &picked).ok_or_else(|| format!("{} cannot run in chat in mode {mode}", found.name))?;
     prune_logs();
     let mut command = Command::new(found.path());
-    command.args(&argv).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    platform::new_group(platform::args(&mut command, &argv).current_dir(&cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()));
     // A hub started from inside an agent's terminal must not make the session think it is nested in it or that terminal's;
     // its key says whose the views it shows are.
     cockpit_core::run::untie(&mut command).env(cockpit_core::run::DRIVEN_KEY, key);
-    let mut child = command.spawn().map_err(|e| format!("{}: {e}", found.path()))?;
+    let mut child = platform::spawn_in_job(&mut command).map_err(|e| format!("{}: {e}", found.path()))?;
     let pid = child.id();
     // An End while it started wins: the session is gone, and so is this process.
     if !live().contains_key(key) {
         end_group(pid, false);
         let _ = child.wait();
+        platform::release(u64::from(child.id()));
         return Err(GONE.into());
     }
     let stdout = child.stdout.take().ok_or("no stdout")?;
@@ -351,6 +352,7 @@ fn launch(found: &Agent, key: &str, session: &Arc<Session>, resume: bool) -> Res
         let Some(mut child) = reaped(&session, pid, &named) else { return };
         // Reaped, so an ended session leaves no process behind; taken out first, so nothing waits on its lock meanwhile.
         let _ = child.wait();
+        platform::release(u64::from(child.id()));
         moved();
         // Its process ended on its own: an End or a hand-over took the session out of the live ones first.
         if live().get(&named).is_some_and(|now| Arc::ptr_eq(now, &session)) {
@@ -380,10 +382,12 @@ fn reaped(session: &Session, pid: u32, named: &str) -> Option<Child> {
 }
 
 /// How long an End or an orphan's end waits after SIGTERM before SIGKILL, in ms.
+#[cfg(unix)]
 const GRACE_MS: u64 = 3_000;
 
 /// Tells the process group `pgid` leads (a driven session's agent, which always leads its own, and what it runs) to
 /// stop, and kills it after GRACE_MS; `wait` holds the caller until it is gone.
+#[cfg(unix)]
 fn end_group(pgid: u32, wait: bool) {
     let Ok(pgid) = libc::pid_t::try_from(pgid) else { return };
     // SAFETY: killpg only signals the group; a group that is gone answers ESRCH.
@@ -392,6 +396,7 @@ fn end_group(pgid: u32, wait: bool) {
 }
 
 /// SIGTERM through `signal`, then signal 0 until it fails for GRACE_MS, then SIGKILL; on a thread of its own unless `wait`.
+#[cfg(unix)]
 fn stop_then_kill(signal: impl Fn(libc::c_int) -> bool + Send + 'static, wait: bool) {
     signal(libc::SIGTERM);
     let finish = move || {
@@ -410,6 +415,11 @@ fn stop_then_kill(signal: impl Fn(libc::c_int) -> bool + Send + 'static, wait: b
             std::thread::spawn(finish);
         }
     }
+}
+
+#[cfg(windows)]
+fn end_group(pgid: u32, _wait: bool) {
+    platform::signal_group(u64::from(pgid), true);
 }
 
 /// A new ask is told the way a terminal's is: one notification a minute per session, from the hub only.
@@ -1183,6 +1193,7 @@ fn relaunch(key: &str, session: &Arc<Session>) -> Result<(), String> {
     if let Some(mut child) = child {
         end_group(child.id(), true);
         let _ = child.wait();
+        platform::release(u64::from(child.id()));
     }
     {
         let mut s = session.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1376,9 +1387,10 @@ fn handover_script(key: &str, line: &str) -> Option<std::path::PathBuf> {
 fn handover_script_in(dir: &std::path::Path, key: &str, line: &str) -> Option<std::path::PathBuf> {
     use std::hash::{BuildHasher, Hasher};
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(dir).ok()?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+    platform::set_mode(dir, 0o700).ok()?;
     // A handover's script is done with once its terminal ran it: those of a week ago go.
     for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if old.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 7 * 86_400) {
@@ -1390,7 +1402,11 @@ fn handover_script_in(dir: &std::path::Path, key: &str, line: &str) -> Option<st
     random.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
     let path = dir.join(format!("{name}-{:016x}.sh", random.finish()));
     (!path.to_string_lossy().contains('\'')).then_some(())?;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&path).ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    platform::private_file(options.write(true).create_new(true));
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(&path).ok()?;
     file.write_all(format!("#!/bin/sh\n{line}\n").as_bytes()).ok()?;
     Some(path)
 }
@@ -1755,6 +1771,7 @@ pub fn written_by_another(written: u64, exited: u64, now: u64) -> bool {
 }
 
 /// The processes on this machine and their command lines.
+#[cfg(unix)]
 fn processes() -> Vec<(u32, u32, String)> {
     let out =
         Command::new("/bin/ps").args(["-axo", "pid=,ppid=,command="]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
@@ -1795,12 +1812,23 @@ pub fn continues(command: &str, agent: &Agent) -> bool {
 }
 
 /// A process's working folder, when the system says.
+#[cfg(unix)]
 fn cwd_of(pid: u32) -> Option<String> {
     if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
         return Some(path.to_string_lossy().into_owned());
     }
     let out = Command::new("/usr/sbin/lsof").args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]).stderr(Stdio::null()).output().ok()?;
     String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix('n').map(str::to_string))
+}
+
+#[cfg(windows)]
+fn processes() -> Vec<(u32, u32, String)> {
+    platform::processes().into_iter().filter_map(|p| Some((p.pid, p.ppid, p.command_line?))).collect()
+}
+
+#[cfg(windows)]
+fn cwd_of(_pid: u32) -> Option<String> {
+    None
 }
 
 /// Whether two paths name one folder, through links (/tmp and /private/tmp on macOS).
@@ -1829,18 +1857,23 @@ fn end_orphan(pid: u32, id: &str, hub: Option<u32>, agent: &Agent) -> bool {
     if !orphan(&command, parent, hub, id, &stream) {
         return false;
     }
-    // Gone before the session is picked up, so two never write one transcript.
-    let Ok(raw) = libc::pid_t::try_from(pid) else { return false };
-    // SAFETY: getpgid only reads the process's group.
-    match unsafe { libc::getpgid(raw) } == raw {
-        true => end_group(pid, true),
-        false => {
-            let id = id.to_string();
-            let still = move || processes().into_iter().find(|(p, _, _)| *p == pid).is_some_and(|(_, parent, c)| orphan(&c, parent, hub, &id, &stream));
-            // SAFETY: kill signals this one process, after its command line was looked at again.
-            stop_then_kill(move |sig| still() && unsafe { libc::kill(raw, sig) } == 0, true);
+    #[cfg(unix)]
+    {
+        // Gone before the session is picked up, so two never write one transcript.
+        let Ok(raw) = libc::pid_t::try_from(pid) else { return false };
+        // SAFETY: getpgid only reads the process's group.
+        match unsafe { libc::getpgid(raw) } == raw {
+            true => end_group(pid, true),
+            false => {
+                let id = id.to_string();
+                let still = move || processes().into_iter().find(|(p, _, _)| *p == pid).is_some_and(|(_, parent, c)| orphan(&c, parent, hub, &id, &stream));
+                // SAFETY: kill signals this one process, after its command line was looked at again.
+                stop_then_kill(move |sig| still() && unsafe { libc::kill(raw, sig) } == 0, true);
+            }
         }
     }
+    #[cfg(windows)]
+    platform::terminate(u64::from(pid));
     true
 }
 
@@ -2003,7 +2036,7 @@ mod tests {
     #[test]
     fn an_old_process_ending_leaves_the_state_of_the_one_that_took_its_place() {
         let fresh = State { working: true, pending: vec![json!({"id": "toolu_acme_1"})], ..Default::default() };
-        let newer = Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        let newer = platform::command("sh", ["-c", "sleep 5"]).spawn().unwrap();
         let newer_pid = newer.id();
         let session = Session { state: Arc::new(Mutex::new(fresh)), stdin: Arc::new(Mutex::new(None)), child: Mutex::new(Some(newer)), demo: false };
         assert!(reaped(&session, newer_pid + 1, "claude:reap-test").is_none(), "not its process");
@@ -2521,6 +2554,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_handover_script_is_a_new_file_no_other_process_made_first() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();

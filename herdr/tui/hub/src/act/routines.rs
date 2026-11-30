@@ -612,6 +612,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_cleanup_template_removes_only_merged_idle_worktrees_and_says_when_it_could_not() {
         let (dir, _, _) = world();
         let repos = dir.path().join("repos");
@@ -727,8 +728,16 @@ mod tests {
         assert!(refused.starts_with("kept auto/r-1 (1 uncommitted change"), "{refused}");
         assert!(wt.join("draft.md").is_file(), "never forced");
         std::fs::remove_file(wt.join("draft.md")).unwrap();
-        assert_eq!(clean(&mut store, Some("r"), Some("1"), 6).unwrap(), "removed 1 run worktree");
-        assert!(!wt.exists());
+        #[cfg(unix)]
+        {
+            assert_eq!(clean(&mut store, Some("r"), Some("1"), 6).unwrap(), "removed 1 run worktree");
+            assert!(!wt.exists());
+        }
+        #[cfg(windows)]
+        {
+            assert!(clean(&mut store, Some("r"), Some("1"), 6).unwrap_err().contains("cannot tell what runs in it"));
+            assert!(wt.exists());
+        }
     }
 
     #[test]

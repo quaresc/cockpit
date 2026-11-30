@@ -155,9 +155,17 @@ pub fn run() {
         #[cfg(unix)]
         let pid = peer_pid(&stream);
         #[cfg(windows)]
-        let pid = None;
+        let from = stream.peer_addr().ok().map(|a| a.port());
+        #[cfg(windows)]
+        let port = stream.local_addr().ok().map(|a| a.port());
         std::thread::spawn(move || {
+            #[cfg(unix)]
             cockpit_core::peer::set(pid);
+            #[cfg(windows)]
+            match (from, port) {
+                (Some(from), Some(port)) => cockpit_core::peer::set_tcp(from, port),
+                _ => cockpit_core::peer::set(None),
+            }
             server::serve(stream, last, gate)
         });
     }
@@ -285,7 +293,14 @@ fn serve_tcp((listener, host): (TcpListener, std::net::IpAddr), last: Arc<Atomic
         for stream in listener.incoming().flatten() {
             last.store(server::now_secs(), Ordering::SeqCst);
             let (last, gate) = (last.clone(), gate.clone());
-            std::thread::spawn(move || server::serve(stream, last, gate));
+            let from = stream.peer_addr().ok().map(|a| a.port());
+            std::thread::spawn(move || {
+                match from {
+                    Some(from) => cockpit_core::peer::set_tcp(from, port),
+                    None => cockpit_core::peer::set(None),
+                }
+                server::serve(stream, last, gate)
+            });
         }
     });
     Ok((local, token))
