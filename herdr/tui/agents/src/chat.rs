@@ -761,4 +761,59 @@ mod tests {
         let none = view(&json!({"frontend": "nothing"}), &|_| Value::Null);
         assert_eq!(none["agent"], Value::Null, "no subject: no one else's conversation in its place");
     }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_repository_discovery_accepts_native_absolute_paths_and_rejects_relative_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("acme work").join("api");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let native = root.join("lib").join("quota.ex").to_string_lossy().into_owned();
+        let slash = native.replace('\\', "/");
+        let lower = format!("{}{}", slash[..1].to_lowercase(), &slash[1..]);
+        let mixed = format!("{}\\lib/quota.ex", root.display());
+        for path in [native, slash, lower, mixed, format!("{}\\", root.display())] {
+            let messages = [json!({"tool": {"name": "Write", "summary": path}})];
+            let got = repos("", &messages);
+            assert_eq!(got.as_array().unwrap().len(), 1, "{path}: {got}");
+            assert_eq!(got[0]["name"], "api");
+        }
+        for path in ["src/chat.rs", "../agents/src/chat.rs", "C:relative\\quota.ex", "\\rooted\\quota.ex"] {
+            assert_eq!(repos("", &[json!({"tool": {"name": "Edit", "summary": path}})]), json!([]), "{path}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_repository_discovery_expands_userprofile_without_home() {
+        const CHILD: &str = "COCKPIT_TEST_PROFILE_REPOS";
+        if std::env::var_os(CHILD).is_some() {
+            let messages = [json!({"tool": {"name": "Write", "summary": "~/acme/api/lib/quota.ex"}})];
+            let got = repos("", &messages);
+            assert_eq!(got.as_array().unwrap().len(), 1, "{got}");
+            assert_eq!(got[0]["name"], "api");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("acme/api/.git")).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "chat::tests::windows_repository_discovery_expands_userprofile_without_home", "--nocapture"])
+            .env(CHILD, "1")
+            .env_remove("HOME")
+            .env("USERPROFILE", dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn repository_discovery_follows_quoted_cd_paths_with_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("acme work").join("api");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let messages = [json!({"tool": {"name": "Bash", "summary": format!("cd \"{}\" && git status", root.display())}})];
+        let got = repos("", &messages);
+        assert_eq!(got.as_array().unwrap().len(), 1, "a quoted cd names one folder: {got}");
+        assert_eq!(got[0]["name"], "api");
+    }
 }

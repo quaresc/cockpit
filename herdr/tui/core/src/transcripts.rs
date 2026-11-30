@@ -2985,4 +2985,25 @@ mod tests {
         std::fs::write(&path, format!("{big}\n{small}")).unwrap();
         assert_eq!(read(Transcripts::Claude, &path).unwrap().text(1000), "after the picture");
     }
+
+    #[test]
+    fn terminal_focus_commands_update_crlf_transcripts_in_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        for (word, focus) in [("enabled", true), ("disabled", false)] {
+            let path = write(
+                dir.path(),
+                &format!("acme/api/{word}.jsonl"),
+                &[
+                    json!({"type": "user", "cwd": "C:\\acme\\api", "sessionId": "c-2", "permissionMode": "plan", "timestamp": "2026-11-03T10:00:00Z", "message": {"role": "user", "content": "Fix ENG-412"}}),
+                    json!({"type": "system", "subtype": "local_command", "content": format!("<local-command-stdout>Focus view {word}</local-command-stdout>")}),
+                ],
+            );
+            let text = std::fs::read_to_string(&path).unwrap().replace('\n', "\r\n");
+            std::fs::write(&path, format!("{text}\r\n")).unwrap();
+            let t = read_detail(Transcripts::Claude, &path, Detail::Tools).unwrap();
+            assert_eq!(t.focus, Some(focus), "{word}");
+            assert_eq!(t.mode.as_deref(), Some("plan"));
+            assert_eq!(t.cwd, "C:\\acme\\api");
+        }
+    }
 }
