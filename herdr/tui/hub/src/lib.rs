@@ -364,7 +364,20 @@ fn socket_is_ours(socket: &Path, inode: u64) -> bool {
 
 #[cfg(windows)]
 fn socket_is_ours(_socket: &Path, pid: u64) -> bool {
-    files::load(&tcp_file()).is_some_and(|v| v["pid"].as_u64() == Some(pid))
+    static MISSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    names_us(std::fs::read_to_string(tcp_file()), pid, &MISSED)
+}
+
+/// Whether hub.json still leaves this hub (`pid`) in place: only a file that reads and names another pid, or one gone on two
+/// checks in a row, says it is not. A sharing violation, a virus scan or a half-written file says nothing.
+#[cfg(windows)]
+fn names_us(read: std::io::Result<String>, pid: u64, missed: &std::sync::atomic::AtomicBool) -> bool {
+    let gone = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let was_gone = missed.swap(gone, Ordering::SeqCst);
+    match read {
+        Ok(text) => serde_json::from_str::<serde_json::Value>(&text).map_or(true, |v| v["pid"].as_u64().is_none_or(|named| named == pid)),
+        Err(_) => !(gone && was_gone),
+    }
 }
 
 /// What runs once this process is the hub, registered from outside the hub crate: driven sessions coming back.
@@ -479,5 +492,25 @@ mod tests {
         assert!(socket_is_ours(&socket, inode));
         drop(dir);
         assert!(!socket_is_ours(&socket, inode), "its folder removed, as a test sandbox's is");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn hub_json_unread_or_missing_once_does_not_end_the_hub() {
+        let missed = std::sync::atomic::AtomicBool::new(false);
+        let ok = |text: &str| Ok(text.to_string());
+        let err = |kind| Err(std::io::Error::from(kind));
+        assert!(names_us(ok(r#"{"pid":7}"#), 7, &missed));
+        assert!(names_us(err(std::io::ErrorKind::PermissionDenied), 7, &missed), "a sharing violation");
+        assert!(names_us(ok(r#"{"po"#), 7, &missed), "a half-written file");
+        assert!(names_us(err(std::io::ErrorKind::NotFound), 7, &missed), "gone once");
+        assert!(names_us(ok(r#"{"pid":7}"#), 7, &missed), "back");
+        assert!(names_us(err(std::io::ErrorKind::NotFound), 7, &missed), "gone once again, not twice in a row");
+        assert!(!names_us(err(std::io::ErrorKind::NotFound), 7, &missed), "gone twice in a row");
+        assert!(!names_us(ok(r#"{"pid":8}"#), 7, &missed), "another hub's pid");
     }
 }
