@@ -1,7 +1,8 @@
 //! The plugin's shell scripts that start the binary: app.sh and cockpit.sh find it, fetch-apps.sh installs it from a
 //! release (served here by a small HTTP server) or has a binary do it, update.sh stops the spaces' supervisors, their
 //! apps and the hub, pin-spaces.sh orders the spaces, browse.sh and shots.sh hand their arguments to the cockpit command,
-//! palette.sh opens the palette popup over the pane in view, and whats-new.sh the popup after an update.
+//! palette.sh opens the palette popup over the pane in view, whats-new.sh the popup after an update, and reload.sh hands
+//! /reload-plugins to the sessions that need it.
 
 mod common;
 
@@ -249,6 +250,49 @@ fn the_herdr_app_s_socket_never_reaches_the_herdr_cli() {
     sandbox.sh("pin-spaces.sh", &[], &[("HERDR_SOCKET_PATH", "/s/herdr-app/herdr-app.sock")]);
     sandbox.sh("pin-spaces.sh", &[], &[("HERDR_SOCKET_PATH", "/s/herdr.sock")]);
     assert_eq!(sandbox.calls(), ["herdr [] workspace list", "herdr [/s/herdr.sock] workspace list"]);
+}
+
+// ---------------------------------------------------------------------------
+// reload.sh
+
+/// The panes reload.sh hands /reload-plugins to with these arguments: p1 is behind and done, p2 current and idle, p3
+/// idle with no heartbeat, p4 runs another agent, p5 is behind and busy.
+fn reloaded(args: &[&str]) -> (Option<i32>, Vec<String>) {
+    let sandbox = Sandbox::new();
+    sandbox.copy_script("reload.sh");
+    sandbox.write("herdr/herdr-plugin.toml", "version = \"1.8.0\"\n");
+    for (name, version, pane) in [("a", "1.7.0", "p1"), ("b", "1.8.0", "p2"), ("e", "1.7.0", "p5")] {
+        sandbox.write(&format!("home/.cache/cockpit/sessions/{name}.json"), &format!(r#"{{"version": "{version}", "pane": "{pane}"}}"#));
+    }
+    let panes = [("p1", "claude", "done"), ("p2", "claude", "idle"), ("p3", "claude", "idle"), ("p4", "codex", "idle"), ("p5", "claude", "working")];
+    let listed = panes.map(|(id, agent, status)| format!(r#"{{"pane_id": "{id}", "agent": "{agent}", "agent_status": "{status}"}}"#)).join(", ");
+    sandbox.herdr(&[("pane list", &format!(r#"{{"result": {{"panes": [{listed}]}}}}"#))]);
+    let out = sandbox.sh("reload.sh", args, &[]);
+    let prompted = sandbox.calls().into_iter().filter_map(|c| c.strip_prefix("herdr agent prompt ").map(|p| p.replace(" /reload-plugins", ""))).collect();
+    (out.status.code(), prompted)
+}
+
+#[test]
+fn reload_hands_the_command_to_the_sessions_behind_and_those_without_a_heartbeat() {
+    assert_eq!(reloaded(&[]), (Some(0), vec!["p1".to_string(), "p3".into(), "p5".into()]));
+}
+
+#[test]
+fn reload_idle_takes_only_sessions_at_their_prompt_that_are_known_to_be_behind() {
+    assert_eq!(reloaded(&["--idle"]), (Some(0), vec!["p1".to_string()]));
+}
+
+#[test]
+fn reload_force_takes_every_claude_session_and_its_flags_go_in_any_order() {
+    assert_eq!(reloaded(&["--force"]), (Some(0), vec!["p1".to_string(), "p2".into(), "p3".into(), "p5".into()]));
+    let idle = (Some(0), vec!["p1".to_string(), "p2".into(), "p3".into()]);
+    assert_eq!(reloaded(&["--force", "--idle"]), idle);
+    assert_eq!(reloaded(&["--idle", "--force"]), idle);
+}
+
+#[test]
+fn reload_refuses_an_argument_it_does_not_know() {
+    assert_eq!(reloaded(&["--idel"]), (Some(2), vec![]));
 }
 
 // ---------------------------------------------------------------------------
