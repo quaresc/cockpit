@@ -149,6 +149,15 @@ fn the_installed_fronts_are_still_fronts() {
 }
 
 #[test]
+fn the_installed_herdr_app_is_a_front_in_the_windows_walk() {
+    let t = table(&[(40, 10, "client.exe"), (10, 1, "herdr-app.exe")]);
+    for path in [r"C:\Program Files\Herdr\herdr-app.exe", r"C:\Users\acme\AppData\Local\Programs\herdr-app\herdr-app.exe"] {
+        let look = Fake::default().with_exe(10, path);
+        assert_eq!(walk(40, &t, &[], &programs(), 99, &look), Walk::Front, "{path}");
+    }
+}
+
+#[test]
 fn a_name_in_the_process_table_alone_makes_no_front() {
     let t = table(&[(40, 10, "client.exe"), (10, 1, "WindowsTerminal.exe")]);
     // The system would not say the executable (a protected process): never taken for a front.
