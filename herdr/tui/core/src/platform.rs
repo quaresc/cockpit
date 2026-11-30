@@ -73,7 +73,12 @@ pub fn terminate(pid: u64) {
 /// Windowless processes have no graceful signal, so stopping one always kills its tree.
 #[cfg(windows)]
 fn taskkill_tree(pid: u64) {
-    let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(std::process::Stdio::null()).creation_flags(CREATE_NO_WINDOW).status();
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
 }
 
 pub fn kill(pid: u64) {
@@ -202,6 +207,20 @@ pub struct Process {
     pub cpu: f64,
     pub rss_kb: u64,
     pub command_line: Option<String>,
+    /// When it started, in FILETIME ticks; 0 when the system would not say.
+    pub created: u64,
+}
+
+/// Zeroes the parent of every process whose parent is not provably older: Windows keeps a dead parent's pid, and reuses it.
+#[cfg(windows)]
+pub fn sever_stale_parents(rows: &mut [Process]) {
+    let created: std::collections::HashMap<u32, u64> = rows.iter().map(|p| (p.pid, p.created)).collect();
+    for row in rows {
+        let parent = created.get(&row.ppid).copied().unwrap_or(0);
+        if parent == 0 || row.created == 0 || parent >= row.created {
+            row.ppid = 0;
+        }
+    }
 }
 
 /// Every process, with the CPU and memory of those this one may query; the others read 0.
@@ -225,12 +244,13 @@ pub fn processes() -> Vec<Process> {
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
         let mut more = Process32FirstW(snapshot, &mut entry) != 0;
         while more {
-            let mut process = Process { pid: entry.th32ProcessID, ppid: entry.th32ParentProcessID, cpu: 0.0, rss_kb: 0, command_line: None };
+            let mut process = Process { pid: entry.th32ProcessID, ppid: entry.th32ParentProcessID, cpu: 0.0, rss_kb: 0, command_line: None, created: 0 };
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process.pid);
             if !handle.is_null() {
                 process.command_line = command_line_handle(handle);
                 let (mut created, mut exited, mut kernel, mut user): (FILETIME, FILETIME, FILETIME, FILETIME) = std::mem::zeroed();
                 if GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
+                    process.created = ticks(created);
                     let lived = ticks(now).saturating_sub(ticks(created));
                     if lived > 0 {
                         process.cpu = (ticks(kernel) + ticks(user)) as f64 / lived as f64 * 100.0;
@@ -243,13 +263,13 @@ pub fn processes() -> Vec<Process> {
                 }
                 CloseHandle(handle);
             }
-            if process.command_line.is_some() {
-                found.push(process);
-            }
+            found.push(process);
             more = Process32NextW(snapshot, &mut entry) != 0;
         }
         CloseHandle(snapshot);
     }
+    sever_stale_parents(&mut found);
+    found.retain(|p| p.command_line.is_some());
     found
 }
 
@@ -762,6 +782,10 @@ pub fn terminal(exe: &Path, home: Option<&Path>) -> bool {
         let text = p.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
         text.strip_prefix("\\\\?\\").unwrap_or(&text).to_string()
     };
+    // A `..` could climb out of an installation folder the comparison below trusts.
+    if exe.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
     let exe = PathBuf::from(normalize(exe));
     let own = home.is_some_and(|h| {
         [".local/bin", ".cargo/bin", "AppData/Local/Programs", "AppData/Local/Microsoft/WindowsApps"].iter().any(|dir| exe.starts_with(normalize(&h.join(dir))))

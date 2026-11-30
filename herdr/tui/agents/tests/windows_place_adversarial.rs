@@ -123,7 +123,6 @@ fn a_front_named_executable_in_a_writable_folder_is_no_front() {
 /// Known gap, not reachable today: `terminal` compares path text and does not resolve `..`; the image paths Windows
 /// reports are already canonical.
 #[test]
-#[ignore = "known gap: a path with .. under Program Files is taken for an installed front"]
 fn a_dotdot_path_out_of_program_files_is_no_front() {
     let path = r"C:\Program Files\..\Users\acme\AppData\Local\Temp\herdr-app.exe";
     assert!(!platform::terminal(std::path::Path::new(path), Some(std::path::Path::new(HOME))));
@@ -154,11 +153,14 @@ fn a_sender_missing_from_the_table_is_unlisted() {
 /// Known gap: Windows keeps the parent pid a process had at creation, and pids are reused, so an orphan whose parent
 /// (an agent, say) is gone appears to sit under whatever process took that pid. The table lists no start times to tell.
 #[test]
-#[ignore = "known gap: a stale parent pid reused by a terminal places an orphan as the person"]
 fn an_orphan_whose_parent_pid_was_reused_by_a_terminal_is_not_the_person() {
-    let t = table(&[(40, 10, "client.exe"), (10, 1, "WindowsTerminal.exe")]);
+    // The child started first; pid 10 was handed to the terminal later.
+    let row = |pid, ppid, created| platform::Process { pid, ppid, cpu: 0.0, rss_kb: 0, command_line: Some(String::new()), created };
+    let mut rows = vec![row(40, 10, 100), row(10, 1, 200)];
+    platform::sever_stale_parents(&mut rows);
+    let t: Table = rows.iter().map(|p| (p.pid, (p.ppid, if p.pid == 10 { "WindowsTerminal.exe" } else { "client.exe" }.to_string()))).collect();
     let look = Fake::default().with_exe(10, TERMINAL);
-    assert_ne!(walk(40, &t, &[], &programs(), 99, &look), Walk::Front);
+    assert_eq!(walk(40, &t, &[], &programs(), 99, &look), Walk::Detached);
 }
 
 #[test]
