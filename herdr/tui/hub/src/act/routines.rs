@@ -13,7 +13,7 @@ use super::{Ctx, arg, opt};
 use crate::routines::{self as runner, HandRun, Setup, now_ms};
 use crate::store::{self, Store};
 use crate::value::{Res, cut, quote, text, truthy};
-use cockpit_core::{agent, frontend};
+use cockpit_core::{agent, files, frontend};
 
 fn slug(args: &[Value]) -> Res<String> {
     let slug = text(arg(args, 0)?);
@@ -281,7 +281,8 @@ pub fn edit(ctx: &mut Ctx, args: &[Value]) -> Res {
     Ok(())
 }
 
-/// A run's whole output in the pager, in a tab of the actions space: the given run, else the last one.
+/// A run's whole output in cockpit's reader (`cockpit show`), in a tab of the actions space: the given run, else the
+/// last one.
 pub fn output(ctx: &mut Ctx, args: &[Value]) -> Res {
     let slug = slug(args)?;
     let setup = Setup::live();
@@ -291,10 +292,26 @@ pub fn output(ctx: &mut Ctx, args: &[Value]) -> Res {
     if !Path::new(&path).is_file() {
         return Err(format!("{slug}'s run left no output"));
     }
-    let shown = path.to_string_lossy().into_owned();
-    in_tab(ctx, &setup.runs.to_string_lossy(), &format!("⟳ {slug} output"), &format!("${{PAGER:-less}} {}", quote(&shown)))?;
+    let label = format!("⟳ {slug} output");
+    let name = format!("routine-{slug}-output");
+    let dir = files::cache().join("show");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // A tab still open on an earlier run redraws with this one.
+    files::write(&dir.join(format!("{name}.json")), &output_view(&label, &path, now_ms())).map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "cockpit".into());
+    in_tab(ctx, &setup.runs.to_string_lossy(), &label, &format!("exec {} show {}", quote(&exe), quote(&name)))?;
     Ok(())
 }
+
+/// The reader's view of a run's output: a log block over its file, read again every few seconds so a run that still
+/// writes keeps coming.
+fn output_view(title: &str, path: &Path, now: u64) -> Value {
+    let command = format!("cat {}", quote(&path.to_string_lossy()));
+    json!({"title": title, "blocks": [{"type": "log", "command": command, "every": 3, "lines": OUTPUT_LINES}], "at": now})
+}
+
+/// How many lines of a run's output the reader keeps.
+const OUTPUT_LINES: u64 = 20_000;
 
 /// The run of this id, else the last one.
 fn run_of(doc: &Value, slug: &str, id: &Value) -> Res<Value> {
@@ -742,5 +759,13 @@ mod tests {
         assert_eq!(run_of(&doc, "s", &Value::Null).unwrap()["id"], "2");
         assert_eq!(run_of(&doc, "s", &json!("1")).unwrap()["id"], "1");
         assert_eq!(run_of(&doc, "t", &Value::Null).unwrap_err(), "t has not run yet");
+    }
+
+    #[test]
+    fn a_run_s_output_opens_in_the_reader_as_a_log_that_follows_the_file() {
+        let view = output_view("⟳ nightly output", Path::new("/runs/nightly/1 b.log"), 7);
+        assert_eq!(view["title"], "⟳ nightly output");
+        assert_eq!(view["blocks"][0]["type"], "log");
+        assert_eq!(view["blocks"][0]["command"], "cat '/runs/nightly/1 b.log'");
     }
 }
