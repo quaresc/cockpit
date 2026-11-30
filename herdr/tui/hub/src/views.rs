@@ -354,7 +354,7 @@ fn keep(rx: Receiver<Dirty>) {
             for followed in sub.views.iter_mut() {
                 let Some((_, value)) = built.iter().find(|((n, a), _)| *n == followed.name && *a == followed.args) else { continue };
                 let value = picked(value, &followed.pick);
-                if value != followed.last {
+                if cockpit_core::header::moved(&value, &followed.last) {
                     followed.last = value.clone();
                     if sub.tx.send(json!({"view": followed.name, "args": followed.args, "value": value}).to_string()).is_err() {
                         return false;
@@ -435,6 +435,35 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         touch("noisy-view");
         assert_eq!(next(), Some(json!({"count": 1})), "a build that moved only `noise` sends nothing");
+    }
+
+    static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// A view whose `count` moves every second build and whose sources are built at a later time on each.
+    fn clocked(_: &Value, _: Doc) -> Value {
+        let n = CLOCK.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        json!({"count": n / 2, "sources": [{"source": "github", "state": "fresh", "now": 1_793_628_000_000 + n}]})
+    }
+
+    #[test]
+    fn a_build_that_moved_only_the_time_of_its_sources_sends_nothing() {
+        register(Def { name: "clocked-view", docs: &[], dirs: Vec::new, build: clocked, act: no_act });
+        let (tx, rx) = channel();
+        subscribe(&json!({"views": ["clocked-view"]}), tx);
+        let next = || -> Option<Value> {
+            let line = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(2)).ok()).find(|l| !l.is_empty())?;
+            Some(serde_json::from_str::<Value>(&line).unwrap()["value"].clone())
+        };
+        assert_eq!(next().map(|v| v["count"].clone()), Some(json!(0)));
+        touch("clocked-view");
+        std::thread::sleep(Duration::from_millis(500));
+        touch("clocked-view");
+        let second = next().expect("the build that moved `count`");
+        assert_eq!(
+            (second["count"].clone(), second["sources"][0]["now"].clone()),
+            (json!(1), json!(1_793_628_000_002u64)),
+            "sent with the time of its own build"
+        );
     }
 
     static TWICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
