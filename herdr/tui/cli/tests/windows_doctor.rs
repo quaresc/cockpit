@@ -47,3 +47,41 @@ fn app_install_fix_uses_the_real_scripts_directory() {
     assert!(fix.ends_with("/cockpit.sh app install"), "{fix}");
     assert!(!fix.contains(".config/cockpit/herdr"));
 }
+
+#[test]
+fn restore_screen_uses_the_roaming_config_directory() {
+    let home = fixture();
+    for name in ["herdr-app.exe", "hc.exe"] {
+        std::fs::copy(env!("CARGO_BIN_EXE_cockpit"), home.path().join("bin").join(name)).unwrap();
+    }
+    for rel in ["app/layouts/cockpit.json", "app/mods/cockpit/main.js"] {
+        let path = home.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{}").unwrap();
+    }
+    let core = home.path().join("roaming/herdr-core");
+    std::fs::create_dir_all(&core).unwrap();
+    std::fs::write(core.join("config.toml"), "restore_screen = true\n").unwrap();
+    let got = report(home.path());
+    let check = got["checks"].as_array().unwrap().iter().find(|c| c["id"] == "app.restoreScreen").unwrap();
+    assert_eq!(check["message"], "herdr-core shows each terminal's last screen after a reboot");
+}
+
+#[test]
+fn restore_screen_ignores_a_unix_style_config_under_home() {
+    let home = fixture();
+    for name in ["herdr-app.exe", "hc.exe"] {
+        std::fs::copy(env!("CARGO_BIN_EXE_cockpit"), home.path().join("bin").join(name)).unwrap();
+    }
+    for rel in ["app/layouts/cockpit.json", "app/mods/cockpit/main.js"] {
+        let path = home.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{}").unwrap();
+    }
+    let core = home.path().join(".config/herdr-core");
+    std::fs::create_dir_all(&core).unwrap();
+    std::fs::write(core.join("config.toml"), "restore_screen = true\n").unwrap();
+    let got = report(home.path());
+    let check = got["checks"].as_array().unwrap().iter().find(|c| c["id"] == "app.restoreScreen").unwrap();
+    assert_ne!(check["message"], "herdr-core shows each terminal's last screen after a reboot");
+}

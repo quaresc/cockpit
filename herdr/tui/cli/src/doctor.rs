@@ -731,7 +731,11 @@ impl Doctor {
         if !cockpit_core::options::is_newer(version, "0.1.20") {
             return;
         }
-        let dir = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| files::home().join(".config"));
+        #[cfg(windows)]
+        let dir = std::env::var_os("APPDATA").filter(|p| !p.is_empty()).map(PathBuf::from);
+        #[cfg(unix)]
+        let dir = Some(std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| files::home().join(".config")));
+        let Some(dir) = dir else { return };
         let path = dir.join("herdr-core/config.toml");
         if restores_screen(&std::fs::read_to_string(&path).unwrap_or_default()) {
             ok("app.restoreScreen", "herdr-core shows each terminal's last screen after a reboot");
