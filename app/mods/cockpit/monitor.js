@@ -14,6 +14,7 @@ import {
   Toaster, Flashes, Scroller, Hover, SidePanel, AlertDialog, Avatar, Chip, Mono, Metric, StageHeading, Meter, Strip, SegBar,
   Tabs, Spinner, openMenu, alpha, Overline, Tiles, sourceKey, HubDownBody,
 } from "./ui.js";
+import { MOD } from "./mod.js";
 
 const ICONS = {
   investigate: "scan-eye", open: "external", argocd: "rocket", pin: "pin", mute: "volume-x", refresh: "refresh-cw", fix: "wrench", bug: "bug",
@@ -62,7 +63,7 @@ async function send(toasts, cx, a, armed) {
 
 /** Opens the release (or any row) as a window that stays, and comes back after a restart until closed. */
 export function popOut(key, title) {
-  openOverlay({ mod: "cockpit", kind: "window", frame: "none", key: `monitor:${key}`, keep: true, width: 460, height: 620, props: { app: "monitor-window", key, title } });
+  openOverlay({ mod: MOD, kind: "window", frame: "none", key: `monitor:${key}`, keep: true, width: 460, height: 620, props: { app: "monitor-window", key, title } });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

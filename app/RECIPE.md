@@ -6,8 +6,8 @@ are one key away.
 
 ![Cockpit](preview.png)
 
-The preview shows the real window on demo data: an agent with its page in the Chromium side browser, the links of
-its session from the status bar, and the inbox, mail, runbook and meetings views.
+The preview shows the real window on demo data: an agent with its page in the Chromium side browser, the inbox, and
+the links of its session from the status bar.
 
 Works with Claude Code, Codex and the other agents Herdr runs. The layout needs the
 [cockpit](https://github.com/quaresc/cockpit) app for its data; without it, Home shows how to install it.
@@ -172,7 +172,9 @@ dark theme); type is the theme's UI font at 13px, monospace for branches, refs a
   server and Datadog's; without them it says what to set.
 - Answering in place parses the question screens cockpit knows (Claude Code's first): another agent's question may
   show as its status alone.
-- Herdr refuses imports outside a mod's folder, hence one mod for every place and every overlay. Don't split it.
+- Herdr refuses imports outside a mod's folder, hence one mod for every place and every overlay. Don't split it: the
+  views that stand on their own (links, browser, show, review, the hub's spaces) are published as mods of their own
+  in the repo's `packages/`, each a copy of the view with the modules it needs.
 - The hub serves every view's model (`view`, pushed on `subscribe`) and runs every action (`act`); the JS only draws.
   When `cockpit.json` names a binary that's gone, the mod tries `cockpit hub start` once per 30s for all views.
 - A window behind others does not repaint, so `herdr-app shot` returns its last frame: bring it to the front first.

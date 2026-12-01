@@ -11,6 +11,7 @@ import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
 import { fleet } from "./fleet.js";
 import { tokens, TEXT, RADIUS, Icon, Button, Kbd, TextField, Chip, CountPill, CornerCount, Mono, dur, AgentLogo } from "./ui.js";
+import { MOD } from "./mod.js";
 
 // The agents, Home and queue views, followed once per window whichever copies ask (feed.js).
 const following = sharing(hub.subscribe);
@@ -47,7 +48,7 @@ export default class Queue {
     if (c === "queue" && !this.dialog && placement()) {
       const f = focused();
       if (!shared("cockpit.queue.for") && f?.terminal) setShared("cockpit.queue.for", f.terminal);
-      openOverlay({ mod: "cockpit", props: { app: "queue", mode: "dialog", popup: true }, kind: "dialog", width: 460, height: 440 });
+      openOverlay({ mod: MOD, props: { app: "queue", mode: "dialog", popup: true }, kind: "dialog", width: 460, height: 440 });
     }
     cx.notify();
   }

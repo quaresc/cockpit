@@ -17,6 +17,7 @@ import { where } from "./projects.js";
 import { DiffView } from "./diff.js";
 import { CHOICES, SUBJECT, agentsIn, isRow, menuItems, nameOf, newAgentRequest, plainError, recipient, recipientLabel } from "./sendto.js";
 import { layoutName } from "./screens.js";
+import { MOD } from "./mod.js";
 
 /** The shared key of the repos whose review started a new agent once already: the first one asks first. */
 const NEW_OK = "review.new-ok";
@@ -43,7 +44,7 @@ const NOTE = { choice: ["Decision", "flag"], upkeep: ["Upkeep", "wrench"], gap: 
 function shown() {
   const walk = (node, ok) => {
     if (!node || typeof node !== "object") return null;
-    if (node.content?.mod === "cockpit" && node.content?.props?.app === "review") return ok && !node.hidden;
+    if (node.content?.mod === MOD && node.content?.props?.app === "review") return ok && !node.hidden;
     for (const child of node.children ?? []) {
       const visible = ok && !node.hidden && !child.hidden && (node.type !== "stack" || (node.active ?? node.children?.[0]?.id) === child.id);
       const found = walk(child, visible);

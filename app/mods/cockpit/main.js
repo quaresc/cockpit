@@ -1,58 +1,24 @@
 // cockpit in the Herdr app: one mod, one view per place it shows (`props.app`), so the views share the hub client
 // (hub.js) and the design kit (ui.js). A view is a class with init(props, cx), render(cx), and optionally
 // command(name, cx, key) for keys.json's `cockpit.<command>` (`key` names a person's pick, person.js) and close(cx);
-// add it to VIEWS.
+// add it to views.js. A copy in a package (mod.js names its view) draws the install panel while cockpit is missing.
 
-import { View } from "gpui-kit";
+import { View, div } from "gpui-kit";
 import { props, nextCommand } from "herdr";
-import Todo from "./todo.js";
-import Inbox from "./inbox.js";
-import Sidebar from "./sidebar.js";
-import Palette from "./palette.js";
-import Menu from "./menu.js";
-import Kit from "./kit.js";
-import Reader from "./reader.js";
-import Code from "./code.js";
-import Placeholder from "./placeholder.js";
-import PaneHeader from "./pane.js";
-import Runbook from "./runbook.js";
-import Meetings from "./meetings.js";
-import Home from "./home.js";
-import Status from "./status.js";
-import Bell from "./bell.js";
-import Activity from "./activity.js";
-import AgentHead from "./agent-head.js";
-import Queue from "./queue.js";
-import Recap from "./recap.js";
-import Show from "./show.js";
-import Review from "./review.js";
-import Files from "./files.js";
-import Git from "./git.js";
-import Monitor, { MonitorWindow } from "./monitor.js";
-import Routines from "./routines.js";
-import Mail from "./mail.js";
-import Update, { askAfterUpdate } from "./update.js";
-import Chat from "./chat.js";
-import ChatTop from "./chat-top.js";
-import SidePeek from "./side-peek.js";
-import PanelPeek from "./panel-peek.js";
-import Needs from "./needs.js";
-import Start from "./start.js";
+import { askAfterUpdate } from "./update.js";
 import { enter, leave, front } from "./front.js";
-import Settings from "./doctor.js";
-import Usage from "./usage.js";
-import Web from "./web.js";
-import Goto from "./goto.js";
-import Search from "./search.js";
 import { unkey, testKeys } from "./person.js";
-
-const VIEWS = { code: Code, reader: Reader, inbox: Inbox, monitor: Monitor, "monitor-window": MonitorWindow, routines: Routines, mail: Mail, show: Show, review: Review, files: Files, changes: Git, recap: Recap, home: Home, status: Status, bell: Bell, activity: Activity, "agent-head": AgentHead, queue: Queue, runbook: Runbook, meetings: Meetings, todo: Todo, sidebar: Sidebar, palette: Palette, menu: Menu, kit: Kit, pane: PaneHeader, update: Update, chat: Chat, "chat-top": ChatTop, "side-peek": SidePeek, "panel-peek": PanelPeek, needs: Needs, settings: Settings, diagnostics: Settings, usage: Usage, start: Start, web: Web, goto: Goto, search: Search };
+import { VIEWS } from "./views.js";
+import { APP } from "./mod.js";
+import Placeholder from "./placeholder.js";
+import * as hub from "./hub.js";
+import { tokens, installPanel } from "./ui.js";
 
 export default class Cockpit extends View {
   init(p, cx) {
     const given = p ?? props() ?? {};
     const app = given.app ?? props()?.app ?? "";
-    const Impl = VIEWS[app] ?? Placeholder;
+    const Impl = VIEWS[app] ?? (APP && VIEWS[APP]) ?? Placeholder;
     this.view = new Impl(app);
     this.view.init(given, cx);
     // A popup the mod opens says so with `popup: true`; `overlay` is the id Herdr gives any copy it opens over the window.
@@ -60,6 +26,9 @@ export default class Cockpit extends View {
     enter(this.copy);
     // After an update, the window's first copy asks about what it brought, once.
     if (!this.copy.overlay) askAfterUpdate(cx);
+    // A package's copy reads the install itself: its view would only wait on a hub that never comes.
+    if (APP) cx.timer.every(5000, (cx) => this.readInstall(cx));
+    if (APP) this.readInstall(cx);
     // A copy beats while it lives, so one a layout switch dropped without closing it stops counting as in front. The
     // same timer is the copy's only clock: its view's `tick(cx, now)` runs on it each second.
     cx.timer.every(1000, (cx) => {
@@ -87,7 +56,21 @@ export default class Cockpit extends View {
     });
   }
 
+  /** Whether this Herdr home has cockpit.json; a change redraws. */
+  readInstall(cx) {
+    cx.spawn(async (cx) => {
+      const missing = await hub.install().then(() => false, (e) => hub.isNotInstalled(e));
+      if (missing === this.notInstalled) return;
+      this.notInstalled = missing;
+      cx.notify();
+    });
+  }
+
   render(cx) {
+    if (this.notInstalled) {
+      const k = tokens();
+      return div().size_full().bg(k.background).child(installPanel(k, { what: "mod" }));
+    }
     return this.view.render(cx);
   }
 

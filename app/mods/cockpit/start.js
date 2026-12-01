@@ -11,6 +11,7 @@ import { readInChat } from "./screens.js";
 import { tokens, TEXT, RADIUS, Icon, Spinner, Button, Kbd, TextField, Pills, AlertDialog, HubDown, alpha, AgentLogo } from "./ui.js";
 import { emptyState, requestOf, applyFix, edited, phase, resolved, stepMark, shortPath, choicesOf, agentOf, takesModel } from "./startform.js";
 import { startPicks, keptPicks } from "./picks.js";
+import { MOD } from "./mod.js";
 
 const PLAN_AFTER_MS = 250;
 
@@ -26,7 +27,7 @@ export const START_KEYS = [
 /** Opens the Start work dialog on a ticket's key, a PR's URL or a prompt, or `{run}` on a start that runs or failed. */
 export function openStart(source = "") {
   const given = typeof source === "object" && source ? source : { source };
-  openOverlay({ mod: "cockpit", props: { app: "start", source: given.source ?? "", run: given.run ?? "" }, kind: "dialog", modal: true, width: 640, height: 0.86 });
+  openOverlay({ mod: MOD, props: { app: "start", source: given.source ?? "", run: given.run ?? "" }, kind: "dialog", modal: true, width: 640, height: 0.86 });
 }
 
 export default class Start {

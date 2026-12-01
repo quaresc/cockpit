@@ -17,6 +17,7 @@ import { keyed, take } from "./person.js";
 import { openMenu } from "./ui.js";
 import { undoToast } from "./agentsui.js";
 import { projectPanels } from "./projects.js";
+import { MOD } from "./mod.js";
 
 /** The view that runs the window's commands in each layout: always shown there, and only once. */
 export const RUNNER = { cockpit: "status", "cockpit-chat": "chat-top" };
@@ -288,7 +289,7 @@ export function togglePanel(name) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Overlays
 
-const PALETTE = { mod: "cockpit", kind: "popup", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 } };
+const PALETTE = { mod: MOD, kind: "popup", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 } };
 
 /** When an open palette last answered `cockpit.palette` or `cockpit.keys` itself, so the runner opens none then. */
 export const ANSWERED = "cockpit.palette.closed";
@@ -306,7 +307,7 @@ export function togglePalette(cx, sheet = null) {
 
 /** The recap of every agent, on one of its tabs. */
 export function openRecap(tab) {
-  openOverlay({ mod: "cockpit", props: { app: "recap", popup: true, ...(tab ? { tab } : {}) }, kind: "dialog", width: 0.8, height: 0.8 });
+  openOverlay({ mod: MOD, props: { app: "recap", popup: true, ...(tab ? { tab } : {}) }, kind: "dialog", width: 0.8, height: 0.8 });
 }
 
 /** Herdr's own new menu: a terminal, an agent, a space, a worktree. */
@@ -494,7 +495,7 @@ function windowFor(key) {
       border: { width: 1, color: "border" },
       shadow: "lg",
       children: [
-        { type: "block", size: { px: 34 }, content: { mod: "cockpit", props: { app: "agent-head", place: "overlay", agent: address } } },
+        { type: "block", size: { px: 34 }, content: { mod: MOD, props: { app: "agent-head", place: "overlay", agent: address } } },
         { type: "block", content: { terminal: address } },
       ],
     },
@@ -595,8 +596,8 @@ const WINDOW = {
   // Search and Files take turns: the key goes back to the tree from the search.
   search: () => openPanel(panelOpen() && (nodeOf("panel-body")?.active ?? shared(PANEL_CHILD)) === "search" ? "files" : "search"),
   start: () => openStart(),
-  kit: () => openOverlay({ mod: "cockpit", props: { app: "kit" }, kind: "window", key: "cockpit-kit", width: 0.85, height: 0.9 }),
-  "kit:": (tab) => openOverlay({ mod: "cockpit", props: { app: "kit", tab }, kind: "window", key: "cockpit-kit", width: 0.85, height: 0.9 }),
+  kit: () => openOverlay({ mod: MOD, props: { app: "kit" }, kind: "window", key: "cockpit-kit", width: 0.85, height: 0.9 }),
+  "kit:": (tab) => openOverlay({ mod: MOD, props: { app: "kit", tab }, kind: "window", key: "cockpit-kit", width: 0.85, height: 0.9 }),
   "code:open:": (path) => openCode(path),
 };
 

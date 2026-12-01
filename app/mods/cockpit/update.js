@@ -11,6 +11,7 @@ import { take } from "./person.js";
 import { layoutName } from "./screens.js";
 import { ago } from "./fresh.js";
 import { tokens, alpha, TEXT, RADIUS, Icon, Button, Spinner, Mono, Toggle, Badge } from "./ui.js";
+import { MOD } from "./mod.js";
 
 const RELEASES = "https://github.com/quaresc/cockpit/releases/tag/v";
 
@@ -106,7 +107,7 @@ export function versionLine(v, { checking = false, now = Date.now() } = {}) {
  */
 export function openUpdate({ after = false, person = false, known = null, out = false } = {}) {
   const update = known?.latest && (!known.current || isNewer(known.latest, known.current)) ? { current: known.current ?? null, latest: known.latest, notes: known.notes } : null;
-  openOverlay({ mod: "cockpit", props: { app: "update", after, person: Boolean(person), known: update, out: Boolean(out || update) }, kind: "dialog", width: 620, height: 580 });
+  openOverlay({ mod: MOD, props: { app: "update", after, person: Boolean(person), known: update, out: Boolean(out || update) }, kind: "dialog", width: 620, height: 580 });
 }
 
 /** Whether the update the hub noted has something to say in this window: notes, options it brought, a layout to try. */

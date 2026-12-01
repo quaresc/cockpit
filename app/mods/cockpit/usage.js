@@ -12,9 +12,10 @@ import * as hub from "./hub.js";
 import { ago } from "./fresh.js";
 import { tokens, alpha, TEXT, RADIUS, Icon, Button, Badge, Spinner, KeyHints, PageHeader, Toaster, HubDown, sourceKey, runSource, AgentLogo, iconOf, Sparkline, Tabs } from "./ui.js";
 import { paceOf, riskOf, forecastWords, overPace, sharesOf, costPerPercent, tokensWords } from "./pace.js";
+import { MOD } from "./mod.js";
 
 export function openUsage() {
-  openOverlay({ mod: "cockpit", props: { app: "usage" }, kind: "dialog", key: "cockpit-usage", width: 960, height: 0.9 });
+  openOverlay({ mod: MOD, props: { app: "usage" }, kind: "dialog", key: "cockpit-usage", width: 960, height: 0.9 });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

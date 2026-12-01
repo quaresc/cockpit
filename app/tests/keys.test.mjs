@@ -138,12 +138,12 @@ function handledBy(file, files) {
   return { exact, runner };
 }
 
-/** Each view of main.js's VIEWS, by name, as the source file that defines it. */
+/** Each view of views.js's VIEWS, by name, as the source file that defines it. */
 async function viewFiles() {
-  const main = await read(new URL("main.js", folder));
+  const main = await read(new URL("views.js", folder));
   const fileOf = new Map();
   for (const m of main.matchAll(/import\s+([\w\s,{}]+?)\s+from\s+"\.\/([\w-]+\.js)"/g)) for (const id of m[1].match(/\w+/g)) fileOf.set(id, m[2]);
-  const views = main.match(/const VIEWS = \{([^}]+)\}/)[1];
+  const views = main.match(/export const VIEWS = \{([^}]+)\}/)[1];
   return new Map([...views.matchAll(/"?([\w-]+)"?\s*:\s*(\w+)/g)].map(([, name, cls]) => [name, fileOf.get(cls)]));
 }
 

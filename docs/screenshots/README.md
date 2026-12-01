@@ -33,7 +33,9 @@ sh ~/.config/cockpit/herdr/shots.sh http://localhost:5173/branch/ ~/.cache/cockp
 
 `docs/compare.png` is the session's `show` compare page of the mobile pair, screenshotted.
 
-`app/preview.png`, the Herdr gallery's picture, is `preview.html` screenshotted at 1600 by 1000; it shows
-`docs/app/browser-dark.png`, `links-dark.png` and four of the views.
+The Herdr gallery's pictures, `app/preview.png` and each `packages/<name>/preview.png`, are cards: `cards/cards.json`
+names each one's label, title, caption and the crops of `docs/app/*.png` it shows, `cards/card.html` is the page, and
+`cd cards && node cards.mjs [name ...]` screenshots each at 1600 by 1000 in the Electron the side browser pins
+(`sh scripts/browser-smoke.sh` downloads it once). Shoot the views again first when they changed.
 
 Needs FiraCode Nerd Font Mono in `~/Library/Fonts`; a subset of it is embedded in each SVG.
