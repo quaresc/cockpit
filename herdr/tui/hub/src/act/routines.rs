@@ -276,9 +276,21 @@ fn in_tab(ctx: &mut Ctx, cwd: &str, label: &str, line: &str) -> Res {
 pub fn edit(ctx: &mut Ctx, args: &[Value]) -> Res {
     let r = routine(&Setup::live(), &slug(args)?)?;
     let path = r.path.to_string_lossy().into_owned();
-    in_tab(ctx, &routines::dir().to_string_lossy(), &format!("✎ {}", cut(&r.name, 28)), &format!("${{EDITOR:-vi}} {}", quote(&path)))?;
+    in_tab(ctx, &routines::dir().to_string_lossy(), &format!("✎ {}", cut(&r.name, 28)), &edit_line(&path))?;
     ctx.note(format!("editing {}", r.name));
     Ok(())
+}
+
+/// The editor command typed into the new tab's shell.
+fn edit_line(path: &str) -> String {
+    // shortcut: assumes the Windows tab uses PowerShell, upgrade when herdr reports its shell.
+    #[cfg(windows)]
+    return format!(
+        "& $(if ([string]::IsNullOrWhiteSpace($env:EDITOR)) {{ 'notepad.exe' }} else {{ $env:EDITOR }}) {}",
+        cockpit_core::platform::ps_quote(path)
+    );
+    #[cfg(unix)]
+    format!("${{EDITOR:-vi}} {}", quote(path))
 }
 
 /// A run's whole output in cockpit's reader (`cockpit show`), in a tab of the actions space: the given run, else the
@@ -778,6 +790,42 @@ mod tests {
         assert_eq!(run_of(&doc, "s", &Value::Null).unwrap()["id"], "2");
         assert_eq!(run_of(&doc, "s", &json!("1")).unwrap()["id"], "1");
         assert_eq!(run_of(&doc, "t", &Value::Null).unwrap_err(), "t has not run yet");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_editor_line_keeps_the_shell_editor_and_literal_path() {
+        assert_eq!(edit_line("acme's routine.json"), format!("${{EDITOR:-vi}} {}", quote("acme's routine.json")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_editor_line_uses_the_powershell_editor_or_notepad_with_a_literal_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let editor = dir.path().join("acme editor's.ps1");
+        let fallback = dir.path().join("fallback.txt");
+        std::fs::write(&editor, "[IO.File]::WriteAllText($env:SEEN, ($args | ConvertTo-Json -Compress))").unwrap();
+        let path = "C:/acme’s routines/'; throw 'injected.json";
+        for chosen in [Some(editor.to_str().unwrap()), None, Some(" ")] {
+            let seen = dir.path().join("seen.json");
+            let fallback_seen = cockpit_core::platform::ps_quote(&fallback.to_string_lossy());
+            let line = format!(
+                "function notepad.exe {{ [IO.File]::WriteAllText({fallback_seen}, 'fallback'); [IO.File]::WriteAllText($env:SEEN, ($args | ConvertTo-Json -Compress)) }}; {}",
+                edit_line(path)
+            );
+            let mut command = std::process::Command::new("powershell.exe");
+            command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &line]).env("SEEN", &seen);
+            if let Some(editor) = chosen {
+                command.env("EDITOR", editor);
+            } else {
+                command.env_remove("EDITOR");
+            }
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(serde_json::from_str::<Value>(&std::fs::read_to_string(&seen).unwrap()).unwrap(), json!(path));
+            assert_eq!(fallback.exists(), chosen.is_none_or(|s| s.trim().is_empty()));
+            let _ = std::fs::remove_file(&fallback);
+        }
     }
 
     #[cfg(windows)]
