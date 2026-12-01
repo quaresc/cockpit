@@ -11,6 +11,13 @@ must be here first.
 - New: a mod copied without cockpit installed shows how to install it, in place
 - Changed: the gallery pictures, the layout's and each mod's, are cards drawn from the window's screenshots
 
+## 1.9.1 (2026-12-01)
+
+- Fix: the repositories a chat works in are found through quoted paths and chained commands (#140)
+- Fix: a chat session that starts without output is ended instead of left running (#140)
+- Fix: account folders show as they are stored, and a locked worktree is found through its real path (#140)
+- New: groundwork for Windows, the hub and the crates it uses build and pass their tests there; no Windows release yet (#140)
+
 ## 1.9.0 (2026-11-30)
 
 - New: the editor opens files in tabs, a single click in a temporary one, with find and replace, :line to go to a line, and a strip of what changed since the last commit (#138)
