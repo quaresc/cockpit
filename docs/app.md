@@ -701,7 +701,7 @@ cursor.from` and put that page in front.
 **Surviving a restart.** The command line comes from the agent table: its `stream` switches, the permission mode, the
 model, effort level (`effort`) and fast mode (`fast`) when set, then a new session under the id cockpit picks (`new_session`: `--session-id <id>`) or the table's
 `resume` (`--resume <id>`). `~/.cache/cockpit/driven/registry.json` (`{sessions: [{key, agent, session_id, cwd, mode,
-model, effort, fast, pid, hub, prompted, started}]}`, `hub` the pid of the hub its process hangs off, written atomically when one
+model, effort, fast, account, pid, hub, prompted, started}]}`, `hub` the pid of the hub its process hangs off, written atomically when one
 changes and never after the hub handed over) knows it from the start. A hub that starts (after a restart or an update's
 hand-over) reads it and puts every session back `paused` first, its history read from its transcript and a mode that
 runs tools or edits unasked set back to `default`; then a process its last hub left running is ended (its group, or
@@ -1047,7 +1047,9 @@ question, the herdr TUI runs or the events are not followed), when the `inbox`/`
     "context": 41,                           // the plugin's figure (percent), or null
     "cost": 1.84,                            // the session's estimate from its transcript (USD, view `usage`), or null
     "page": "https://…",                     // the page beside it, or null
-    "account": "/Users/me/.claude-work",     // the Claude Code config folder it runs on (facts' configDir), or null
+    "account": "/Users/me/.claude-work",     // the Claude Code config folder it runs on (facts' configDir; a driven session's
+                                             // is the one it started on, else the hub's), or null
+    "account_name": "Work",                  // that account's name when the machine has several, else null: a chip on the row
     "time": {"agent_today": 3120, "ticket_today": 4800, "ticket_week": 18000},             // seconds, from the ledger
     "snoozed": {"until": 1793640000000, "label": "until 18:00"},                          // or null ("till done": until null)
     "dismissed": null,                       // {"at": ms} once the person dismissed what it waits on: `stage` is then
@@ -1251,10 +1253,15 @@ folder named like Claude Code's (`.claude`, `.claude-work`, `.claude_lab`) whose
 else the hub's own folder): its `account` is `{dir, name, default}`, its identity reads "Claude Code in ~/.claude-work:
 …", and each of its windows (in `providers`, `windows` and the agents view's `quota`) carries `account` (the folder),
 `account_name` and `account_default`. Readings never mix across accounts: limits.json counts as `~/.claude`'s, a session
-cockpit drives as the hub's folder. The herdr sidebar's `$limits` is the default account's; Home's bars and the drawer
+cockpit drives as the folder it started on, else the hub's. The herdr sidebar's `$limits` is the default account's; Home's bars and the drawer
 show the account of the agent in front (the agents row's `account`), else the default's (`forAccount` in
 `mods/cockpit/usage.js`); its header chips are `usage-claude` and `usage-claude-<name>`. With one account nothing of
 this shows and every field above is absent.
+
+Past sessions are read from every account's folder: transcripts (`transcripts::roots`, which the session search, the
+token counts and the rows' lookups use), Claude Code's `sessions/<pid>.json` registry, and a palette terminal's latest
+session. `cockpit doctor` checks each account other than its own: signed in, and with the cockpit plugin on the
+installed version (`claude.account.<name>`, from `plugins/installed_plugins.json` in its folder).
 
 The hub alone writes the herdr TUI's `$limits` token, source `cockpit` on the inbox space's row: on its first pass
 whatever it is, then when it changes and every 5 minutes, each write lasting 11 minutes (`--ttl-ms`), so a hub that
@@ -1455,19 +1462,21 @@ effects, and only on this machine (refused off loopback):
  "repo": "api" /* a checkout of the repos folder */, "base": "main", "worktree": "new" /* or "here" */, "branch": "",
  "agent": "claude", "model": "", "effort": "high", "fast": true /* left out: the agent's own */, "mode": "plan",
  "existing": true, "dirty": true, "trust": "<setup hash>", "setup": false, "confirm": true, "path": "<folder>",
- "forkSetup": true, "driven": false, "lastRepo": false}             // set by fixes and options; lastRepo: no fallback repo
+ "forkSetup": true, "driven": false, "lastRepo": false,             // set by fixes and options; lastRepo: no fallback repo
+ "account": "~/.claude-work"}                                      // the config folder of the account it runs on; "" the default
 // → the plan
 {"ok": false, "kind": "ticket" /* prompt | pr */, "title": "ENG-412 Store and enforce daily quotas", "label": "eng-412",
  "place": "worktree" /* checkout | here | space | focus */, "repo": "api", "remote": "origin", "base": "main",
  "branch": "me/eng-412-…", "branchFrom": "template" /* typed | tracker | pr | current */, "path": "/…/.herdr/worktrees/api/me-eng-412-…",
  "cross": false, "setup": {"command": "npm ci", "hash": "…"}, "agent": "claude", "agentName": "Claude Code", "model": "",
  "effort": "high", "fast": true, "mode": "plan" /* "" for an agent whose table row takes none */, "prompt": "…",
+ "account": "/Users/me/.claude-work", "accountName": "Work" /* null with one account, or for an agent that picks none */,
  "steps": [{"id": "fetch" /* worktree | space | setup | agent | ticket, in the order they run */, "text": "fetch origin/main"}],
  "blockers": [{"step": "branch", "text": "The branch me/eng-412-… exists already",
                "fixes": [{"label": "Use it", "set": {"existing": true}}, {"label": "Rename", "set": {"branch": "me/eng-412-…-2"}}]}],
  "options": [{"label": "Use as a prompt", "set": {"source": "prompt"}}],
  "notes": ["Your checkout of api has 2 uncommitted changes: the worktree starts from origin without them"],
- "choices": {"repos": ["api", "web"], "agents": [{"id", "name", "icon", "installed", "models", "modes": [{"id", "label", "icon", "loud", "unasked", …}] /* the offered ones of `picks.modes`, for an agent whose row takes a mode */, "drives", "picks"}], "agent", "repo", "mode"}}
+ "choices": {"repos": ["api", "web"], "agents": [{"id", "name", "icon", "installed", "models", "modes": [{"id", "label", "icon", "loud", "unasked", …}] /* the offered ones of `picks.modes`, for an agent whose row takes a mode */, "drives", "picks", "accounts": [{"dir", "name", "default"}] /* with several accounts, for an agent whose row has `account_env` */}], "agent", "repo", "mode"}}
 ```
 
 - **Source.** A PR by its URL; a ticket the inbox or `tickets.keys` knows by its key or URL, or one the tracker
@@ -1477,7 +1486,12 @@ effects, and only on this machine (refused off loopback):
   `source` (a closed or merged PR or ticket, a ticket someone else holds), `repo`, `github`, `base` (unknown default
   branch, a typed base the remote lacks), `branch` (exists: Use it / Rename; not a branch name; nothing to name it
   after), `worktree` (a folder in the way: Use another folder; uncommitted changes when working in the checkout),
-  `setup` (new or changed: Run it / Skip it this time), `agent` (not installed; Full access not confirmed).
+  `setup` (new or changed: Run it / Skip it this time), `agent` (not installed; Full access not confirmed; an account
+  that is none of the machine's: Use the default account).
+- **Accounts.** An agent whose table row names an `account_env` (Claude Code's `CLAUDE_CONFIG_DIR`) starts, on a machine
+  with several accounts, on the one picked, else the default (`claude.default`): the start's script exports that
+  variable before the setup and the agent. A session cockpit drives gets the same variable (the session view's
+  `start` takes `account`, a folder of `accounts`), keeps it in its state and registry, and resumes on it.
 - **Forks.** A fork's PR is fetched into `<remote>/pr/<n>` and checked out as the branch `pr/<n>`, never onto a branch
   of yours; a local `pr/<n>` that is not its head blocks. Setup stays off for a fork's code unless asked
   ("Run setup from the fork's tree"), and your checkout's git hooks run on it when its worktree is added.
@@ -1528,7 +1542,8 @@ they are drawn, ↑/↓ move between them, ⏎ applies one and Esc goes back to 
 dialog the keyboard, never while a field types. None of these act while the plan is being checked, and a new plan keeps
 a lit choice on its label (the source takes the keyboard back when it is gone). ⌃R ⌃T ⌃G ⌃O turn the repo, worktree,
 agent and mode; ⏎ in a field starts, `r` retries, `c` cancels and Esc leaves. The TUI form numbers the same choices
-the same way, its digits working away from a text field. Cockpit Chat shows the keys in tooltips.
+the same way, its digits working away from a text field; its Account row, after Agent, shows on a machine with several
+accounts and turns with ←/→ like the other choices. Cockpit Chat shows the keys in tooltips.
 
 ## How fresh each source is (`hub.fresh`, `sources`, both halves)
 
