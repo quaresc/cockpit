@@ -180,6 +180,9 @@ fn space(name: &str) {
 
 /// cockpit updated by update.sh, left running in the background with its output in update.log.
 fn update() {
+    if cfg!(windows) {
+        proc::fail("Automatic update unavailable on the Windows build");
+    }
     let Ok(log) = std::fs::File::create(files::cache().join("update.log")) else { return };
     let Ok(err) = log.try_clone() else { return };
     let mut command = Command::new(platform::shell());

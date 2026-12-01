@@ -184,6 +184,9 @@ fn main() {
         "app" => gui::main(rest),
         "hub" if rest == ["ping"] => std::process::exit(if ping(Duration::from_secs(2)) { 0 } else { 1 }),
         "update" if rest.is_empty() => {
+            if cfg!(windows) {
+                proc::fail("Automatic update unavailable on the Windows build");
+            }
             let script = cockpit_core::files::herdr_dir().join("update.sh");
             let status = platform::args(&mut std::process::Command::new(platform::shell()), [&script]).env("PATH", proc::path()).status();
             std::process::exit(status.ok().and_then(|s| s.code()).unwrap_or(1));
