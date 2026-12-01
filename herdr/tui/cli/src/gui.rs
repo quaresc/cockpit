@@ -208,18 +208,21 @@ fn is_hub(pid: u64) -> bool {
     platform::image(pid).is_some_and(|image| ours.is_some() && name(&image) == ours)
 }
 
-/// SIGTERM to each, then waits a few seconds for them to go. On Windows only the hub itself ends: its runs live in jobs
-/// of their own and survive, for the next hub to finish.
+/// Stops each hub and waits for it to leave. Windows hubs read the stop marker before a forced fallback; their runs
+/// live in jobs of their own and survive for the next hub to finish.
 fn stop(pids: &[u64]) {
+    #[cfg(unix)]
     for &pid in pids {
-        #[cfg(unix)]
         platform::terminate(pid);
-        #[cfg(windows)]
-        platform::kill(pid);
     }
     let started = Instant::now();
-    while pids.iter().any(|&p| alive(p)) && started.elapsed() < Duration::from_secs(3) {
+    let wait = Duration::from_secs(if cfg!(windows) { 6 } else { 3 });
+    while pids.iter().any(|&p| alive(p)) && started.elapsed() < wait {
         std::thread::sleep(Duration::from_millis(50));
+    }
+    #[cfg(windows)]
+    for &pid in pids.iter().filter(|&&pid| alive(pid) && is_hub(pid)) {
+        platform::kill(pid);
     }
 }
 
