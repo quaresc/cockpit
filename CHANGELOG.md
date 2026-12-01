@@ -5,7 +5,7 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
-## Unreleased
+## 1.10.0 (2026-12-01)
 
 - New: five of cockpit's views are mods of their own for the Herdr gallery, to put in a layout of your own: links, browser, show, review and hub (inbox, monitor, runbook, routines, todo, mail, meetings)
 - New: a mod copied without cockpit installed shows how to install it, in place
