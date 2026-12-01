@@ -5,6 +5,13 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.9.1 (2026-12-01)
+
+- Fix: the repositories a chat works in are found through quoted paths and chained commands (#140)
+- Fix: a chat session that starts without output is ended instead of left running (#140)
+- Fix: account folders show as they are stored, and a locked worktree is found through its real path (#140)
+- New: groundwork for Windows, the hub and the crates it uses build and pass their tests there; no Windows release yet (#140)
+
 ## 1.9.0 (2026-11-30)
 
 - New: the editor opens files in tabs, a single click in a temporary one, with find and replace, :line to go to a line, and a strip of what changed since the last commit (#138)
