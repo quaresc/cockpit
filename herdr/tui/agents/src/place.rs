@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// Every process as `pid → (parent, name)`: `ps`'s, else the kernel's own when `ps` fails or runs out of time, as on a
 /// machine under heavy load.
+#[cfg(unix)]
 pub fn table() -> HashMap<u32, (u32, String)> {
     // By its own path: a PATH the hub was started with cannot hand it another `ps`, or none.
     let text = ps(&["-A", "-o", "pid=,ppid=,comm="]).unwrap_or_default();
@@ -53,7 +54,7 @@ fn kernel_table() -> HashMap<u32, (u32, String)> {
 }
 
 /// The process table from /proc, with no process started: each process's parent and short name.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn kernel_table() -> HashMap<u32, (u32, String)> {
     let Ok(entries) = std::fs::read_dir("/proc") else { return HashMap::new() };
     entries
@@ -70,6 +71,7 @@ fn kernel_table() -> HashMap<u32, (u32, String)> {
         .collect()
 }
 
+#[cfg(unix)]
 fn ps(args: &[&str]) -> Option<String> {
     let bin = ["/bin/ps", "/usr/bin/ps"].into_iter().find(|p| Path::new(p).exists())?;
     crate::term::output(&std::iter::once(bin).chain(args.iter().copied()).map(str::to_string).collect::<Vec<_>>(), 5)
@@ -111,16 +113,26 @@ impl Look for System {
     }
 
     fn prefetch(&self, pids: &[u32]) {
-        let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-        let text = ps(&["-o", "pid=,args=", "-p", &list]).unwrap_or_default();
-        let mut held = self.args.borrow_mut();
-        for pid in pids {
-            held.entry(*pid).or_default();
+        #[cfg(windows)]
+        {
+            let mut held = self.args.borrow_mut();
+            for pid in pids {
+                held.entry(*pid).or_insert_with(|| cockpit_core::platform::process_args(*pid).unwrap_or_default());
+            }
         }
-        for line in text.lines() {
-            let mut words = line.split_whitespace();
-            if let Some(pid) = words.next().and_then(|p| p.parse::<u32>().ok()) {
-                held.insert(pid, words.map(str::to_string).collect());
+        #[cfg(unix)]
+        {
+            let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+            let text = ps(&["-o", "pid=,args=", "-p", &list]).unwrap_or_default();
+            let mut held = self.args.borrow_mut();
+            for pid in pids {
+                held.entry(*pid).or_default();
+            }
+            for line in text.lines() {
+                let mut words = line.split_whitespace();
+                if let Some(pid) = words.next().and_then(|p| p.parse::<u32>().ok()) {
+                    held.insert(pid, words.map(str::to_string).collect());
+                }
             }
         }
     }
@@ -140,6 +152,7 @@ impl Look for System {
 }
 
 /// The account's home as the user database has it, its real path.
+#[cfg(unix)]
 fn account_home() -> Option<PathBuf> {
     // SAFETY: getpwuid returns null or a record in static storage; its home is copied out at once.
     let home = unsafe {
@@ -173,12 +186,12 @@ fn gone_from_disk(_pid: u32, listed: &str) -> bool {
 }
 
 /// Linux marks a binary replaced or removed since it started: its link reads "(deleted)".
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn gone_from_disk(pid: u32, _listed: &str) -> bool {
     std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn exe_of(pid: u32) -> Option<PathBuf> {
     // A binary replaced or removed since it started reads "(deleted)": no known path, so never a front.
     std::fs::read_link(format!("/proc/{pid}/exe")).ok().filter(|p| !p.to_string_lossy().ends_with(" (deleted)"))
@@ -246,6 +259,7 @@ const PROGRAMS: [&str; 17] = [
 ];
 
 /// Whether `exe`, a process's real executable path, is a window or terminal the person uses.
+#[cfg(unix)]
 fn front(exe: &Path, look: &dyn Look) -> bool {
     let parts: Vec<&str> = exe.iter().filter_map(|p| p.to_str()).collect();
     let bundled = match parts.as_slice() {
@@ -261,11 +275,13 @@ fn front(exe: &Path, look: &dyn Look) -> bool {
 }
 
 /// Package managers' folders, each executable at `<folder>/<package>/<version>/bin/<name>`: Homebrew's Cellars.
+#[cfg(unix)]
 const CELLARS: [&str; 3] = ["/opt/homebrew/Cellar", "/usr/local/Cellar", "/home/linuxbrew/.linuxbrew/Cellar"];
 
 /// Whether `exe`, a real path, is where a terminal program is installed: the system's own folders (`/usr` but
 /// `/usr/local`, `/bin`, `/sbin`), MacPorts, Nix, snaps, Homebrew's Cellars, and the account's `~/.local/bin` and
 /// `~/.cargo/bin`.
+#[cfg(unix)]
 fn installed(exe: &Path, home: Option<&Path>) -> bool {
     let system = (exe.starts_with("/usr/") && !exe.starts_with("/usr/local/")) || exe.starts_with("/bin/") || exe.starts_with("/sbin/");
     let managed = ["/opt/local/bin/", "/opt/local/sbin/", "/nix/store/", "/run/current-system/sw/", "/snap/"].iter().any(|d| exe.starts_with(d));
@@ -287,9 +303,18 @@ const INTERPRETERS: [&str; 6] = ["node", "bun", "deno", "python", "python3", "ru
 /// The agent program `pid` runs, when it runs one of `programs`: by the name it gives itself, its executable or, under
 /// an interpreter, its script. A tool cannot rename a parent, so these names only ever add refusals.
 fn agent_program(pid: u32, name: &str, programs: &[String], look: &dyn Look) -> Option<String> {
-    let stem = |w: &str| Path::new(w).file_stem().and_then(|s| s.to_str()).map(str::to_string).unwrap_or_default();
+    let stem = |w: &str| {
+        let stem = Path::new(w).file_stem().and_then(|s| s.to_str()).map(str::to_string).unwrap_or_default();
+        if cfg!(windows) { stem.to_ascii_lowercase() } else { stem }
+    };
+    #[cfg(unix)]
     let base = |w: &str| Path::new(w).file_name().and_then(|s| s.to_str()).map(str::to_string).unwrap_or_default();
+    #[cfg(windows)]
+    let base = stem;
+    #[cfg(unix)]
     let known = |w: &str| programs.iter().find(|p| p.as_str() == w).cloned();
+    #[cfg(windows)]
+    let known = |w: &str| programs.iter().find(|p| base(p).eq_ignore_ascii_case(w)).cloned();
     if let Some(found) = known(&base(name)) {
         return Some(found);
     }
@@ -318,12 +343,20 @@ fn cockpit_work(pid: u32, own: u32, sender: bool, look: &dyn Look) -> bool {
     if pid == own {
         return true;
     }
-    if !look.exe(pid).is_some_and(|p| p.file_name().is_some_and(|n| n == "cockpit")) {
+    if !look
+        .exe(pid)
+        .is_some_and(|p| p.file_name().is_some_and(|n| n == "cockpit" || (cfg!(windows) && n.to_string_lossy().eq_ignore_ascii_case("cockpit.exe"))))
+    {
         return false;
     }
     // The command line comes split on spaces: the word after the program's own, wherever a space in its path cut it.
     let args = look.args(pid);
-    let word = args.iter().position(|a| a.ends_with("cockpit")).and_then(|at| args.get(at + 1)).map(String::as_str).unwrap_or_default();
+    let word = args
+        .iter()
+        .position(|a| a.ends_with("cockpit") || (cfg!(windows) && a.to_ascii_lowercase().ends_with("cockpit.exe")))
+        .and_then(|at| args.get(at + 1))
+        .map(String::as_str)
+        .unwrap_or_default();
     COCKPIT_WORK.iter().any(|(w, itself)| *w == word && (*itself || !sender))
 }
 
@@ -378,7 +411,94 @@ pub fn walk(pid: u32, table: &HashMap<u32, (u32, String)>, roots: &[(String, u32
     replaced.map_or(Walk::Detached, Walk::Replaced)
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+fn account_home() -> Option<PathBuf> {
+    cockpit_core::platform::account_home().and_then(|home| std::fs::canonicalize(home).ok())
+}
+
+#[cfg(windows)]
+pub fn table() -> HashMap<u32, (u32, String)> {
+    // Only placement cuts the links of stale parents; load, cleanup and sessions keep the raw ppid.
+    let mut rows = cockpit_core::platform::processes();
+    cockpit_core::platform::sever_stale_parents(&mut rows);
+    rows.into_iter()
+        .filter_map(|p| {
+            let name = cockpit_core::platform::image(u64::from(p.pid))?.to_string_lossy().into_owned();
+            Some((p.pid, (p.ppid, name)))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn exe_of(pid: u32) -> Option<PathBuf> {
+    cockpit_core::platform::image(u64::from(pid))
+}
+
+#[cfg(windows)]
+fn gone_from_disk(pid: u32, _listed: &str) -> bool {
+    cockpit_core::platform::image(u64::from(pid)).is_some_and(|p| !p.exists())
+}
+
+#[cfg(windows)]
+fn front(exe: &Path, look: &dyn Look) -> bool {
+    cockpit_core::platform::terminal(exe, look.home().as_deref())
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    struct Fixture;
+
+    impl Look for Fixture {
+        fn exe(&self, pid: u32) -> Option<PathBuf> {
+            match pid {
+                10 => Some(r"C:\acme\.local\bin\herdr-core.exe".into()),
+                20 => Some(r"C:\acme\.local\bin\COCKPIT.EXE".into()),
+                30 => Some(r"C:\acme\.local\bin\CLAUDE.EXE".into()),
+                _ => None,
+            }
+        }
+        fn args(&self, pid: u32) -> Vec<String> {
+            match pid {
+                20 => vec![r"C:\acme\.local\bin\COCKPIT.EXE".into(), "setup-run".into()],
+                _ => Vec::new(),
+            }
+        }
+        fn ssh_from(&self, _pid: u32) -> Option<IpAddr> {
+            None
+        }
+        fn home(&self) -> Option<PathBuf> {
+            Some(r"C:\acme".into())
+        }
+        fn gone(&self, _pid: u32, _listed: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_windows_front_is_person_work_but_an_agent_or_setup_above_it_wins() {
+        let listed = |rows: &[(u32, u32, &str)]| rows.iter().map(|(pid, parent, name)| (*pid, (*parent, name.to_string()))).collect();
+        let front = listed(&[(40, 10, "client.exe"), (10, 1, "herdr-core.exe")]);
+        assert_eq!(walk(40, &front, &[], &["claude".into()], 99, &Fixture), Walk::Front);
+        let agent = listed(&[(40, 10, "client.exe"), (10, 30, "herdr-core.exe"), (30, 1, "claude.exe")]);
+        assert_eq!(walk(40, &agent, &[], &["claude".into()], 99, &Fixture), Walk::Unwatched("claude".into()));
+        let setup = listed(&[(40, 20, "client.exe"), (20, 10, "cockpit.exe"), (10, 1, "herdr-core.exe")]);
+        assert_eq!(walk(40, &setup, &[], &["claude".into()], 99, &Fixture), Walk::Cockpit);
+    }
+
+    #[test]
+    fn native_process_tree_keeps_a_watched_agent_and_an_unknown_sender_unplaced() {
+        let own = std::process::id();
+        let table = table();
+        assert!(table.contains_key(&own));
+        let roots = [("app:t-acme".to_string(), own)];
+        assert_eq!(walk(own, &table, &roots, &[], own.wrapping_add(1), &System::default()), Walk::Agent("app:t-acme".into()));
+        assert_eq!(walk(0, &table, &roots, &[], own, &System::default()), Walk::Unlisted);
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

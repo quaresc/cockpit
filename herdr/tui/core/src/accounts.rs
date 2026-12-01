@@ -31,11 +31,20 @@ impl Account {
 /// The home folder's `~` spelled out, with no trailing slash.
 pub fn key(dir: &str) -> String {
     let dir = dir.trim();
+    #[cfg(windows)]
+    let normalized = dir.replace('\\', "/");
+    #[cfg(windows)]
+    let dir = normalized.as_str();
     let full = match dir.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => files::home().join(rest.trim_start_matches('/')),
         _ => PathBuf::from(dir),
     };
     let text = full.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let text = text.replace('\\', "/");
+    if Path::new(&text).parent().is_none() {
+        return text;
+    }
     match text.trim_end_matches('/') {
         "" => text,
         trimmed => trimmed.to_string(),
@@ -49,7 +58,8 @@ pub fn home_dir() -> String {
 
 /// A folder as a person reads it: under the home folder from `~`.
 pub fn shown(dir: &str) -> String {
-    let home = files::home().to_string_lossy().into_owned();
+    let dir = key(dir);
+    let home = key(&files::home().to_string_lossy());
     match dir.strip_prefix(&home) {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
         _ => dir.to_string(),
@@ -165,11 +175,36 @@ mod tests {
 
     #[test]
     fn a_folder_is_keyed_with_its_home_spelled_out_and_no_trailing_slash() {
-        let home = files::home().to_string_lossy().into_owned();
+        let home = key(&files::home().to_string_lossy());
         assert_eq!(key("~/.claude-work/"), format!("{home}/.claude-work"));
         assert_eq!(key("/srv/claude"), "/srv/claude");
         assert_eq!(shown(&format!("{home}/.claude-work")), "~/.claude-work");
         assert_eq!(shown("/srv/claude"), "/srv/claude");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_account_paths_share_separators_and_keep_drive_roots() {
+        assert_eq!(key(r"C:\acme\.claude-work\"), "C:/acme/.claude-work");
+        assert_eq!(key("C:/"), "C:/");
+        let home = files::home();
+        assert_eq!(shown(&home.join(".claude-work").to_string_lossy()), "~/.claude-work");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_windows_folder_under_the_home_spelled_with_a_backslash_keys_like_the_slash_one() {
+        let home = key(&files::home().to_string_lossy());
+        assert_eq!(key(r"~\.claude-work\"), format!("{home}/.claude-work"));
+        assert_eq!(key(r"~\.claude-work"), key("~/.claude-work"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_account_folders_with_unc_or_mixed_separators_key_alike() {
+        assert_eq!(key(r"\\acme\share\.claude-work"), key("//acme/share/.claude-work/"));
+        assert_eq!(key(r"C:\acme\.claude-work"), key("C:/acme/.claude-work"));
+        assert_eq!(key(r"C:\acme\.claude-work"), "C:/acme/.claude-work");
     }
 
     #[test]
@@ -196,7 +231,7 @@ mod tests {
 
     #[test]
     fn the_config_names_accounts_and_picks_the_default() {
-        let home = files::home().to_string_lossy().into_owned();
+        let home = key(&files::home().to_string_lossy());
         let (claude, work, lab) = (format!("{home}/.claude"), format!("{home}/.claude-work"), format!("{home}/.claude-lab"));
         let config = json!({"claude": {"accounts": [{"dir": "~/.claude-work", "name": "Work"}, {"dir": "~/.claude-work/", "name": "Twice"}], "default": "~/.claude-work"}});
         assert_eq!(

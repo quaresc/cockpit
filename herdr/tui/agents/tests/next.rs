@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Next steps ask the followed agent once per finished turn, kept aside from its history: a fork of its session where
 //! its table row can fork, else a fresh run on the conversation; the chat gets what it answered, and nothing runs again.
 

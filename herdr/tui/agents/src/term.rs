@@ -57,7 +57,7 @@ pub fn output(argv: &[String], secs: u64) -> Option<String> {
         let _ = tx.send(child.wait_with_output());
     });
     let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(secs)) else {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).stderr(Stdio::null()).status();
+        cockpit_core::platform::kill(u64::from(pid));
         return None;
     };
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -150,7 +150,10 @@ pub fn list(only: Option<&str>) -> Vec<Live> {
         return demo_lives(&world);
     }
     // A socket file a closed Herdr window left behind refuses connections: herdr-core lists the agents then.
+    #[cfg(unix)]
     let app = only != Some("tui") && std::os::unix::net::UnixStream::connect(frontend::app_home().join("herdr-app.sock")).is_ok();
+    #[cfg(windows)]
+    let app = only != Some("tui") && frontend::app_home().join("herdr-app.sock").exists();
     let tui = only != Some("app") && tui_running();
     let mut out = Vec::new();
     if app {
@@ -167,6 +170,7 @@ pub fn list(only: Option<&str>) -> Vec<Live> {
 
 /// Whether the herdr TUI runs on this machine.
 pub fn tui_running() -> bool {
+    // pgrep finds the herdr TUI, which Windows has none of: failing to spawn reads as "not running", which is right.
     Command::new("pgrep").args(["-x", "herdr"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
@@ -656,7 +660,7 @@ mod tests {
 
     fn rollout(dir: &Path, id: &str, cwd: &str, done: bool) -> PathBuf {
         let day = chrono::Local::now().format("%Y/%m/%d").to_string();
-        let path = dir.join(format!("sessions/{day}/rollout-2026-11-03T10-00-00-{id}.jsonl"));
+        let path = day.split('/').fold(dir.join("sessions"), |path, part| path.join(part)).join(format!("rollout-2026-11-03T10-00-00-{id}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut lines = vec![
             json!({"timestamp": "2026-11-03T10:00:00Z", "type": "session_meta", "payload": {"id": id, "cwd": cwd, "source": "cli", "git": {"branch": "me/eng-412-daily-quotas"}}}),
@@ -704,6 +708,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_runner_without_a_window_lists_the_agents_herdr_core_knows() {
         let dir = tempfile::tempdir().unwrap();
         let ls = json!({"terminals": [
@@ -724,7 +729,7 @@ mod tests {
         script += "*) exit 1 ;;\nesac\n";
         let hc = dir.path().join("hc");
         std::fs::write(&hc, script).unwrap();
-        std::fs::set_permissions(&hc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        cockpit_core::platform::set_mode(&hc, 0o755).unwrap();
         // SAFETY: the only test of this crate that reads HC_BIN.
         unsafe { std::env::set_var("HC_BIN", &hc) };
         let lives = core_list();
@@ -742,6 +747,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_tui_tab_is_named_by_its_own_label_never_by_its_agent_s_terminal_title() {
         let dir = tempfile::tempdir().unwrap();
         let pane = |id: &str, tab: &str| {
@@ -757,7 +763,7 @@ mod tests {
         );
         let herdr = dir.path().join("herdr");
         std::fs::write(&herdr, script).unwrap();
-        std::fs::set_permissions(&herdr, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        cockpit_core::platform::set_mode(&herdr, 0o755).unwrap();
         // SAFETY: the only test of this crate that reads HERDR_BIN_PATH.
         unsafe { std::env::set_var("HERDR_BIN_PATH", &herdr) };
         let lives = tui_list();

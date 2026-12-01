@@ -92,7 +92,8 @@ pub fn detect() -> Frontend {
     let terminal = std::env::var("HC_TERMINAL_ID").ok().filter(|v| !v.is_empty());
     if std::env::var("HERDR_ENV").is_ok_and(|v| v == "1") {
         static UNDER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let under = *UNDER.get_or_init(|| terminal.is_some_and(|t| descends_from_terminal(&t)));
+        // with no herdr TUI there, herdr's variables only ever come from the app.
+        let under = cfg!(windows) || *UNDER.get_or_init(|| terminal.is_some_and(|t| descends_from_terminal(&t)));
         return if under { Frontend::App } else { Frontend::Tui };
     }
     if terminal.is_some() {
@@ -101,7 +102,8 @@ pub fn detect() -> Frontend {
     if let Some(found) = files::config()["frontend"].as_str().and_then(Frontend::parse) {
         return found;
     }
-    if app_home().join("herdr-app.sock").exists() && !tui_running() { Frontend::App } else { Frontend::Tui }
+    // the app has no socket file there; with no herdr TUI port it is the only frontend.
+    if (cfg!(windows) || app_home().join("herdr-app.sock").exists()) && !tui_running() { Frontend::App } else { Frontend::Tui }
 }
 
 /// Whether this process runs under the app terminal's shell. herdr's variables leak into app terminals when
@@ -114,6 +116,7 @@ fn descends_from_terminal(terminal: &str) -> bool {
         if pid == shell {
             return true;
         }
+        // not reached on Windows: detect() skips the walk, there being no herdr TUI.
         let out = Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).stderr(Stdio::null()).output();
         match out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()) {
             Some(parent) if parent > 1 => pid = parent,
@@ -124,7 +127,8 @@ fn descends_from_terminal(terminal: &str) -> bool {
 }
 
 fn tui_running() -> bool {
-    Command::new("pgrep").args(["-x", "herdr"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    // there is no herdr TUI to find (pgrep has no Windows form).
+    cfg!(not(windows)) && Command::new("pgrep").args(["-x", "herdr"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
 /// The Herdr app's home: HERDR_APP_HOME, else ~/.config/herdr-app.
@@ -139,6 +143,10 @@ pub fn program(name: &str, env: &str) -> String {
         return path;
     }
     let local = files::home().join(".local/bin").join(name);
+    #[cfg(windows)]
+    if local.with_extension("exe").is_file() {
+        return local.with_extension("exe").to_string_lossy().into_owned();
+    }
     if local.exists() { local.to_string_lossy().into_owned() } else { name.to_string() }
 }
 
@@ -156,7 +164,7 @@ fn json_of(argv: &[String]) -> Option<Value> {
         let _ = tx.send(child.wait_with_output());
     });
     let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(15)) else {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).stderr(Stdio::null()).status();
+        crate::platform::kill(u64::from(pid));
         return None;
     };
     let value: Value = serde_json::from_slice(&out.stdout).ok()?;
@@ -225,7 +233,7 @@ pub fn cockpit_layout(shown: &str) -> Option<(&'static str, &'static str)> {
 fn cockpit_layout_in(shown: &str, layouts: &Path) -> Option<(&'static str, &'static str)> {
     let by_name =
         COCKPIT_LAYOUTS.iter().copied().filter(|(name, _)| shown == *name || shown.starts_with(&format!("{name}-"))).max_by_key(|(name, _)| name.len());
-    if by_name.is_some() || shown.is_empty() || shown.contains(['/', '\\']) || shown.starts_with('.') {
+    if by_name.is_some() || shown.is_empty() || shown.contains(['/', '\\']) || shown.starts_with('.') || !plain_file_name(shown) {
         return by_name;
     }
     let tree = files::load(&layouts.join(format!("{shown}.json")))?;
@@ -235,6 +243,18 @@ fn cockpit_layout_in(shown: &str, layouts: &Path) -> Option<(&'static str, &'sta
         .copied()
         .find(|(name, _)| from == Some(*name))
         .or_else(|| COCKPIT_LAYOUTS.iter().copied().find(|(_, stack)| holds_stack(&tree, stack)))
+}
+
+/// Whether `name` is a file in the folder it is joined to. On Windows a drive (`C:x` names a file of that drive's current
+/// folder) and a device (`con`, `aux.x`, `com1`: reading one waits on the console or a port) are not.
+fn plain_file_name(name: &str) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let device = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered =
+        |prefix: &str| device.strip_prefix(prefix).is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    !name.contains(':') && !["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&device.as_str()) && !numbered("COM") && !numbered("LPT")
 }
 
 /// Whether a layout node, or a node under it, is the stack `id`.
@@ -298,7 +318,7 @@ pub fn herdr(args: &[&str]) -> Option<Value> {
         let _ = tx.send(child.wait_with_output());
     });
     let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(15)) else {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).stderr(Stdio::null()).status();
+        crate::platform::kill(u64::from(pid));
         return None;
     };
     if !out.status.success() {
@@ -641,6 +661,34 @@ mod tests {
         assert_eq!(plan(None, "inbox"), [go("inbox")], "no window answers: nothing to switch");
         assert_eq!(cockpit_layout_in("cockpit-chat-mine", none.path()), Some(("cockpit-chat", "screen")));
         assert_eq!(cockpit_layout_in("cockpits", none.path()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_layout_name_that_is_a_drive_or_a_device_is_no_layout_file() {
+        let layouts = tempfile::tempdir().unwrap();
+        let tree = json!({"id": STACK, "type": "stack"}).to_string();
+        // `F:name` is a file of drive F's current folder, which `join` would take in place of the layouts folder.
+        let here = std::env::current_dir().unwrap();
+        let decoy = here.join(format!("layout-decoy-{}.json", std::process::id()));
+        std::fs::write(&decoy, &tree).unwrap();
+        let drive = here.to_string_lossy().chars().next().unwrap();
+        let stem = decoy.file_stem().unwrap().to_string_lossy().into_owned();
+        let found = cockpit_layout_in(&format!("{drive}:{stem}"), layouts.path());
+        std::fs::remove_file(&decoy).unwrap();
+        assert_eq!(found, None, "a drive-relative name read a file outside the layouts");
+        // A device reads from the console or a port: asked in a thread, so a wait fails the test and does not hang it.
+        for name in ["con", "CON", "aux", "prn", "nul", "com1", "LPT9", "con.x", "aux ", "com¹", "lpt².x", "COM³"] {
+            let (tx, rx) = channel();
+            let (name_in, dir) = (name.to_string(), layouts.path().to_path_buf());
+            std::thread::spawn(move || tx.send(cockpit_layout_in(&name_in, &dir)));
+            assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| panic!("{name:?} waited on a device")), None, "{name:?}");
+        }
+        for name in ["com¹", "lpt².x", "COM³ "] {
+            assert!(!plain_file_name(name), "{name:?}: Windows reads superscript digits as device numbers too");
+        }
+        std::fs::write(layouts.path().join("com10.json"), &tree).unwrap();
+        assert_eq!(cockpit_layout_in("com10", layouts.path()), Some(("cockpit", STACK)), "COM10 is no reserved name here: an ordinary layout");
     }
 
     #[test]

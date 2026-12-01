@@ -120,9 +120,10 @@ pub(super) fn suffix() -> String {
 /// Writes `body` to `path` whole and the person's alone (0600): a file of its own first, then renamed over.
 pub(super) fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension(format!("{}.tmp", suffix()));
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(body.as_bytes()));
+    let written = cockpit_core::platform::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(body.as_bytes()));
     if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -133,9 +134,8 @@ pub(super) fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
 /// `sh <script>`: the prompt, made safe (`fetch::untrusted`), in `<dir>/<label>-<random>.prompt` and a script that
 /// starts the agent on it (`argv` holding `PROMPT_MARK`), in a folder only the person reads; old ones go after a week.
 fn prompt_script(dir: &Path, label: &str, prompt: &str, env: &[String], argv: &[String]) -> std::io::Result<String> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    cockpit_core::platform::set_mode(dir, 0o700)?;
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(7 * 86_400));
         if old {
@@ -1299,6 +1299,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_prompt_handed_over_by_file_is_private_unique_and_never_typed_into_a_shell() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();

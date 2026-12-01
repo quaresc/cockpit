@@ -11,7 +11,7 @@ use serde_json::Value;
 /// Fills the empty `description` of each `{name, description}` in `commands` from the files agent `id` reads in
 /// `cwd`; a command that no file describes keeps its empty description.
 pub fn describe(id: &str, cwd: &str, commands: &mut [Value]) {
-    describe_in(id, &std::env::var("HOME").unwrap_or_default(), cwd, commands)
+    describe_in(id, &crate::files::home().to_string_lossy(), cwd, commands)
 }
 
 /// `describe` with the home folder given.
@@ -42,8 +42,8 @@ pub fn describe_in(id: &str, home: &str, cwd: &str, commands: &mut [Value]) {
 
 /// The files a pattern names: `*` one name, `**` any folders, in a fixed prefix.
 fn matching(pattern: &str) -> Vec<PathBuf> {
-    let parts: Vec<&str> = pattern.split('/').collect();
-    let mut found = vec![PathBuf::from("/")];
+    let parts: Vec<String> = Path::new(pattern).components().map(|p| p.as_os_str().to_string_lossy().into_owned()).collect();
+    let mut found = vec![PathBuf::new()];
     for (i, part) in parts.iter().enumerate() {
         if part.is_empty() {
             continue;
@@ -51,7 +51,7 @@ fn matching(pattern: &str) -> Vec<PathBuf> {
         let last = i + 1 == parts.len();
         let mut next = Vec::new();
         for dir in &found {
-            match *part {
+            match part.as_str() {
                 "**" => next.extend(folders_under(dir, 4)),
                 p if p.contains('*') => {
                     let (prefix, suffix) = p.split_once('*').unwrap_or((p, ""));
@@ -127,8 +127,13 @@ fn name_of(path: &Path, pattern: &str) -> String {
         return stem;
     }
     // The folders between the pattern's fixed head and the file name it: `commands/frontend/deploy.md` is `frontend:deploy`.
+    let text = path.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let text = text.replace('\\', "/");
+    #[cfg(windows)]
+    let pattern = pattern.replace('\\', "/");
     let head = pattern.split("**").next().unwrap_or("").trim_end_matches('/');
-    let rest = path.to_string_lossy().strip_prefix(head).map(|r| r.trim_start_matches('/').to_string()).unwrap_or_default();
+    let rest = text.strip_prefix(head).map(|r| r.trim_start_matches('/').to_string()).unwrap_or_default();
     let dirs: Vec<&str> = rest.split('/').collect();
     let keep = dirs.len().saturating_sub(if skill { 2 } else { 1 });
     let between: Vec<&str> = dirs[..keep].iter().copied().filter(|d| !d.is_empty() && *d != "commands" && *d != "skills" && !d.contains('.')).collect();

@@ -347,14 +347,14 @@ const REPOS: usize = 8;
 /// The git repositories the agent works in, the latest touched first, as `[{path, name}]`: its folder's own, and those its
 /// calls changed or went into (a file written, a `cd`, a path under its folder in a command), never one it only read.
 fn repos(cwd: &str, messages: &[Value]) -> Value {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = cockpit_core::files::home().to_string_lossy().into_owned();
     let full = |p: &str| -> Option<PathBuf> {
         let p = p.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | ')' | '('));
         let p = match p.strip_prefix("~/") {
             Some(rest) if !home.is_empty() => format!("{home}/{rest}"),
             _ => p.to_string(),
         };
-        p.starts_with('/').then(|| PathBuf::from(p))
+        Path::new(&p).is_absolute().then(|| PathBuf::from(p))
     };
     let mut found: Vec<PathBuf> = Vec::new();
     let mut note = |top: Option<PathBuf>| {
@@ -375,7 +375,7 @@ fn repos(cwd: &str, messages: &[Value]) -> Value {
         if matches!(name, "Read" | "Grep" | "Glob" | "LS" | "NotebookRead" | "WebFetch" | "WebSearch") {
             continue;
         }
-        let words: Vec<&str> = summary.split_whitespace().collect();
+        let Some(words) = command_words(summary) else { continue };
         for (i, w) in words.iter().enumerate() {
             let Some(p) = full(w) else { continue };
             let went = i > 0 && words[i - 1] == "cd";
@@ -391,6 +391,48 @@ fn repos(cwd: &str, messages: &[Value]) -> Value {
         .map(|t| json!({"path": t.to_string_lossy(), "name": t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()}))
         .collect();
     Value::from(list)
+}
+
+/// Splits literal command words, preserving quoted spaces and native Windows backslashes.
+fn command_words(command: &str) -> Option<Vec<String>> {
+    // shortcut: shell expansions stay literal; add resolution when transcripts require expanded paths.
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut started = false;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && cfg!(unix) && quote != Some('\'') {
+            let Some(next) = chars.next() else { return Some(words) };
+            if quote == Some('"') && !matches!(next, '$' | '`' | '"' | '\\' | '\n') {
+                word.push(c);
+            }
+            if next != '\n' {
+                word.push(next);
+                started = true;
+            }
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+            started = true;
+        } else if quote.is_none() && (c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>')) {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+            if !c.is_whitespace() {
+                words.push(c.to_string());
+            }
+        } else {
+            word.push(c);
+            started = true;
+        }
+    }
+    if quote.is_none() && started {
+        words.push(word);
+    }
+    Some(words)
 }
 
 /// The top of the git repository `path` is in, found by its `.git` (a folder, or a worktree's file); None outside one.
@@ -760,5 +802,135 @@ mod tests {
         assert_eq!(chat["messages"].as_array().map(Vec::len), Some(0));
         let none = view(&json!({"frontend": "nothing"}), &|_| Value::Null);
         assert_eq!(none["agent"], Value::Null, "no subject: no one else's conversation in its place");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_repository_discovery_accepts_native_absolute_paths_and_rejects_relative_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("acme work").join("api");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let native = root.join("lib").join("quota.ex").to_string_lossy().into_owned();
+        let slash = native.replace('\\', "/");
+        let lower = format!("{}{}", slash[..1].to_lowercase(), &slash[1..]);
+        let mixed = format!("{}\\lib/quota.ex", root.display());
+        for path in [native, slash, lower, mixed, format!("{}\\", root.display())] {
+            let messages = [json!({"tool": {"name": "Write", "summary": path}})];
+            let got = repos("", &messages);
+            assert_eq!(got.as_array().unwrap().len(), 1, "{path}: {got}");
+            assert_eq!(got[0]["name"], "api");
+        }
+        for path in ["src/chat.rs", "../agents/src/chat.rs", "C:relative\\quota.ex", "\\rooted\\quota.ex"] {
+            assert_eq!(repos("", &[json!({"tool": {"name": "Edit", "summary": path}})]), json!([]), "{path}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_repository_discovery_expands_userprofile_without_home() {
+        const CHILD: &str = "COCKPIT_TEST_PROFILE_REPOS";
+        if std::env::var_os(CHILD).is_some() {
+            let messages = [json!({"tool": {"name": "Write", "summary": "~/acme/api/lib/quota.ex"}})];
+            let got = repos("", &messages);
+            assert_eq!(got.as_array().unwrap().len(), 1, "{got}");
+            assert_eq!(got[0]["name"], "api");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("acme/api/.git")).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "chat::tests::windows_repository_discovery_expands_userprofile_without_home", "--nocapture"])
+            .env(CHILD, "1")
+            .env_remove("HOME")
+            .env("USERPROFILE", dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn command_words_follow_shell_quotes_and_native_escapes() {
+        assert_eq!(
+            command_words("cd '/acme work/api'&&git status"),
+            Some(vec!["cd", "/acme work/api", "&", "&", "git", "status"].into_iter().map(str::to_string).collect())
+        );
+        assert_eq!(command_words("cd /acme\" work\"/api"), Some(vec!["cd".into(), "/acme work/api".into()]));
+        assert_eq!(command_words("cd ''"), Some(vec!["cd".into(), "".into()]));
+        assert_eq!(command_words("cd '/acme work/api"), Some(vec!["cd".into()]));
+        if cfg!(unix) {
+            assert_eq!(command_words(r"cd /acme\ work/api"), Some(vec!["cd".into(), "/acme work/api".into()]));
+            assert_eq!(command_words(r#"cd "/acme\q/api""#), Some(vec!["cd".into(), r"/acme\q/api".into()]));
+            assert_eq!(command_words(r"cd /acme\"), Some(vec!["cd".into()]));
+        } else {
+            assert_eq!(command_words(r#"cd "C:\acme work\api""#), Some(vec!["cd".into(), r"C:\acme work\api".into()]));
+        }
+    }
+
+    #[test]
+    fn command_words_keep_completed_words_before_incomplete_quotes() {
+        for command in ["cd /acme/api && git commit -m \"$(cat <<'EOF'", "cd \"/acme/api\" && echo \"abc…"] {
+            let words = command_words(command).unwrap();
+            assert_eq!(&words[..2], &["cd", "/acme/api"]);
+        }
+        assert_eq!(command_words("cd \"/acme/ap…"), Some(vec!["cd".into()]));
+    }
+
+    #[test]
+    fn command_words_keep_completed_words_before_incomplete_escapes() {
+        if cfg!(unix) {
+            assert_eq!(command_words("cd /acme/api && echo abc\\"), Some(vec!["cd", "/acme/api", "&", "&", "echo"].into_iter().map(str::to_string).collect()));
+            assert_eq!(command_words("cd /acme/api\\"), Some(vec!["cd".into()]));
+            assert_eq!(
+                command_words("cd /acme/api && echo \"abc\\"),
+                Some(vec!["cd", "/acme/api", "&", "&", "echo"].into_iter().map(str::to_string).collect())
+            );
+        }
+    }
+
+    #[test]
+    fn repository_discovery_keeps_completed_cd_before_truncated_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("acme/api");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let path = root.to_string_lossy().replace('\\', "/");
+        let mut commands = vec![format!("cd {path} && git commit -m \"$(cat <<'EOF'"), format!("cd \"{path}\" && echo \"abc…")];
+        if cfg!(unix) {
+            commands.push(format!("cd {path} && echo abc\\"));
+        }
+        for summary in commands {
+            let got = repos("", &[json!({"tool": {"name": "Bash", "summary": summary}})]);
+            assert_eq!(got.as_array().unwrap().len(), 1, "{summary}: {got}");
+            assert_eq!(got[0]["name"], "api");
+        }
+        let partial = format!("cd \"{path}");
+        assert_eq!(repos("", &[json!({"tool": {"name": "Bash", "summary": partial}})]), json!([]));
+    }
+
+    #[test]
+    fn repository_discovery_follows_single_quotes_and_unix_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("acme work").join("api");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let path = root.to_string_lossy();
+        let mut commands = vec![format!("cd '{path}'&&git status")];
+        if cfg!(unix) {
+            commands.push(format!("cd {} && git status", path.replace(' ', r"\ ")));
+        }
+        for summary in commands {
+            let got = repos("", &[json!({"tool": {"name": "Bash", "summary": summary}})]);
+            assert_eq!(got.as_array().unwrap().len(), 1, "{summary}: {got}");
+            assert_eq!(got[0]["name"], "api");
+        }
+    }
+
+    #[test]
+    fn repository_discovery_follows_quoted_cd_paths_with_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("acme work").join("api");
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        let messages = [json!({"tool": {"name": "Bash", "summary": format!("cd \"{}\" && git status", root.display())}})];
+        let got = repos("", &messages);
+        assert_eq!(got.as_array().unwrap().len(), 1, "a quoted cd names one folder: {got}");
+        assert_eq!(got[0]["name"], "api");
     }
 }

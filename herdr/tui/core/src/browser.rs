@@ -1,7 +1,9 @@
 //! The Chromium side browser: cockpit's own Electron shell, which the hub starts and every command reaches over a unix
 //! socket. One JSON request per line, one JSON answer per line; `subscribe` turns the connection into a stream of events.
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -68,17 +70,20 @@ pub fn socket() -> PathBuf {
 }
 
 /// A connection to the running shell; None when it is not running.
+#[cfg(unix)]
 pub fn connect() -> Option<UnixStream> {
     UnixStream::connect(socket()).ok()
 }
 
 /// One request and its answer; an error when the shell is not running or answers with `error`.
+#[cfg(unix)]
 pub fn request(req: &Value, timeout: Duration) -> Result<Value, String> {
     let stream = connect().ok_or("the Chromium side browser is not running")?;
     ask(stream, req, timeout)
 }
 
 /// One request on a connection and its answer.
+#[cfg(unix)]
 pub fn ask(mut stream: UnixStream, req: &Value, timeout: Duration) -> Result<Value, String> {
     stream.set_read_timeout(Some(timeout)).ok();
     stream.set_write_timeout(Some(timeout)).ok();
@@ -99,6 +104,16 @@ pub fn worktree_of(cwd: &Path) -> PathBuf {
         Ok(out) if out.status.success() => PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()),
         _ => cwd.to_path_buf(),
     }
+}
+
+#[cfg(windows)]
+pub fn connect() -> Option<std::net::TcpStream> {
+    None
+}
+
+#[cfg(windows)]
+pub fn request(_req: &Value, _timeout: Duration) -> Result<Value, String> {
+    Err(MAC_ONLY.into())
 }
 
 #[cfg(test)]

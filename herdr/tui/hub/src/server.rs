@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -28,6 +30,7 @@ pub trait Conn: Read + Write + Send + Sized + 'static {
     fn abort(&self);
 }
 
+#[cfg(unix)]
 impl Conn for UnixStream {
     fn dup(&self) -> std::io::Result<Self> {
         self.try_clone()
@@ -62,17 +65,22 @@ impl Conn for TcpStream {
     /// With a zero linger the close sends a reset: a FIN would wait behind the unsent lines of a peer that stopped
     /// reading, and that peer would keep the connection open forever.
     fn abort(&self) {
-        let linger = libc::linger { l_onoff: 1, l_linger: 0 };
-        // SAFETY: setsockopt only reads `linger`, whose size it is given, on this stream's own descriptor.
-        unsafe {
-            libc::setsockopt(
-                self.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_LINGER,
-                (&linger as *const libc::linger).cast(),
-                std::mem::size_of::<libc::linger>() as libc::socklen_t,
-            )
-        };
+        #[cfg(unix)]
+        {
+            let linger = libc::linger { l_onoff: 1, l_linger: 0 };
+            // SAFETY: setsockopt only reads `linger`, whose size it is given, on this stream's own descriptor.
+            unsafe {
+                libc::setsockopt(
+                    self.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_LINGER,
+                    (&linger as *const libc::linger).cast(),
+                    std::mem::size_of::<libc::linger>() as libc::socklen_t,
+                )
+            };
+        }
+        #[cfg(windows)]
+        cockpit_core::platform::reset_tcp(self);
         let _ = self.shutdown(Shutdown::Both);
     }
 }

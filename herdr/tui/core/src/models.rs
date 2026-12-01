@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read as _, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -250,9 +249,10 @@ fn run_for(argv: &[String], limit: Duration, cap: usize) -> Option<String> {
 /// the group ended. None when it failed, answered otherwise, or ran past LIMIT.
 fn probe(argv: &[String], request: &str) -> Option<Value> {
     let mut cmd = Command::new(argv.first()?);
-    cmd.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    cmd.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    crate::platform::new_group(&mut cmd);
     crate::run::untie(&mut cmd);
-    let mut child = cmd.spawn().ok()?;
+    let mut child = crate::platform::spawn_in_job(&mut cmd).ok()?;
     let pid = child.id();
     let line = json!({"type": "control_request", "request_id": PROBE_ID, "request": {"subtype": request}}).to_string() + "\n";
     // Its input stays open until it answered: an end of input would end the session first.
@@ -287,7 +287,9 @@ fn probe(argv: &[String], request: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
     use std::sync::atomic::AtomicUsize;
 
     // The agents being asked are one list for the process, by agent id: a test that asks an agent (`asks` true) or reads
@@ -295,6 +297,7 @@ mod tests {
     fn nobody() {}
 
     /// A table row under an id of this test's own, its executable a script in `dir`.
+    #[cfg(unix)]
     fn stub(dir: &Path, row: &str, script: &str) -> Agent {
         let bin = dir.join(row);
         std::fs::write(&bin, script).unwrap();
@@ -304,6 +307,7 @@ mod tests {
         agent
     }
 
+    #[cfg(unix)]
     fn wait_for(file: &Path, id: &str) -> Value {
         for _ in 0..100 {
             if let Some(v) = files::load(file).filter(|v| v[id].is_object()) {
@@ -319,6 +323,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn an_agent_s_models_are_asked_once_a_day_in_the_background() {
         let dir = tempfile::tempdir().unwrap();
         let agent = stub(dir.path(), "opencode", "#!/bin/sh\n[ \"$1\" = models ] && printf 'acme/large\\nacme/small\\n\\nacme/large\\n'\n");
@@ -336,6 +341,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_catalog_is_probed_over_the_stream_once_and_again_only_on_a_new_version() {
         let dir = tempfile::tempdir().unwrap();
         let (version, probed, args) = (dir.path().join("version"), dir.path().join("probed"), dir.path().join("args"));
@@ -394,6 +400,39 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn a_windows_process_answers_a_catalog_probe() {
+        let event = json!({"type": "control_response", "response": {"subtype": "success", "request_id": PROBE_ID, "response": {"models": []}}});
+        let script = format!("$null = [Console]::ReadLine(); [Console]::WriteLine('{}')", event.to_string().replace('\'', "''"));
+        let argv = vec!["powershell.exe".to_string(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script];
+        assert_eq!(probe(&argv, "list_models"), Some(json!({"models": []})));
+    }
+
+    #[test]
+    fn a_catalog_cli_that_is_not_installed_answers_nothing() {
+        assert_eq!(probe(&["no-such-acme-agent-cli".to_string()], "list_models"), None);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_windows_probe_ends_what_the_agent_started_once_it_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let pids = dir.path().join("pid");
+        let event = json!({"type": "control_response", "response": {"subtype": "success", "request_id": PROBE_ID, "response": {"models": []}}});
+        let script = format!(
+            "$p = [Diagnostics.Process]::Start('ping.exe', '-n 120 127.0.0.1'); Set-Content -Path '{}' -Value $p.Id; $null = [Console]::ReadLine(); [Console]::WriteLine('{}'); Start-Sleep -Seconds 60",
+            pids.to_string_lossy().replace('\'', "''"),
+            event.to_string().replace('\'', "''")
+        );
+        let argv = vec!["powershell.exe".to_string(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script];
+        assert_eq!(probe(&argv, "list_models"), Some(json!({"models": []})));
+        let pid = std::fs::read_to_string(&pids).unwrap().trim().to_string();
+        std::thread::sleep(Duration::from_millis(1500));
+        let listed = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&listed.stdout).to_lowercase().contains("ping.exe"), "the agent's child outlived the probe");
+    }
+
+    #[test]
     fn every_surface_reads_the_same_models_of_an_agent() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("models.json");
@@ -433,6 +472,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_slow_listing_reads_as_loading_and_tells_each_asker_once() {
         static TOLD: AtomicUsize = AtomicUsize::new(0);
         fn told() {
@@ -466,6 +506,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn nothing_is_asked_in_the_demo_world_a_sandbox_or_a_test() {
         assert!(may_ask(None, None) && may_ask(Some(OsStr::new("")), Some(OsStr::new("on"))));
         assert!(!may_ask(Some(OsStr::new("/tmp/demo.json")), None), "the demo world");
@@ -481,6 +522,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_file_that_cannot_be_written_holds_the_agent_back_as_a_failed_listing_does() {
         let dir = tempfile::tempdir().unwrap();
         let count = dir.path().join("asked");
@@ -553,6 +595,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_failed_refresh_preserves_the_last_good_models_and_is_tried_again_sooner() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("models.json");

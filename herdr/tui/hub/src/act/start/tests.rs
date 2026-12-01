@@ -15,6 +15,7 @@ impl Fixture {
         sh(root, &["git", "init", "-q", "--bare", "-b", "main", "remote.git"]);
         sh(root, &["git", "clone", "-q", "remote.git", "repos/api"]);
         let api = root.join("repos/api");
+        sh(&api, &["git", "config", "core.autocrlf", "false"]);
         std::fs::write(api.join("README.md"), "acme api\n").expect("a file");
         commit(&api, "first");
         sh(&api, &["git", "push", "-q", "origin", "main"]);
@@ -41,7 +42,11 @@ impl Fixture {
 }
 
 fn sh(dir: &Path, argv: &[&str]) {
-    let out = Command::new(argv[0]).args(&argv[1..]).current_dir(dir).output().expect("the command runs");
+    let mut command = Command::new(argv[0]);
+    if argv[0] == "git" {
+        command.args(["-c", "core.autocrlf=false"]);
+    }
+    let out = command.args(&argv[1..]).current_dir(dir).output().expect("the command runs");
     assert!(out.status.success(), "{argv:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -54,7 +59,17 @@ fn stub(mode: bool) -> Agent {
     let mut a = agent::builtin()[0].clone();
     a.id = "stub".into();
     a.name = "Stub".into();
-    a.bin = "/bin/echo".into();
+    #[cfg(unix)]
+    {
+        a.bin = "/bin/echo".into();
+    }
+    #[cfg(windows)]
+    {
+        a.bin = cockpit_core::platform::shell().parent().unwrap().join("../usr/bin/echo.exe").to_string_lossy().into_owned();
+        if !Path::new(&a.bin).is_file() {
+            a.bin = cockpit_core::platform::shell().parent().unwrap().join("echo.exe").to_string_lossy().into_owned();
+        }
+    }
     a.aliases = vec![];
     a.models = vec![];
     a.start = vec!["{bin}".into(), "{prompt}".into()];
@@ -253,7 +268,7 @@ fn a_prompt_plans_a_new_worktree_from_its_remote() {
         ("worktree", "me/fix-login-redirect", "main", "fix-login-redirect", "origin")
     );
     assert!(p.new_branch);
-    assert!(p.path.ends_with("home/.herdr/worktrees/api/me-fix-login-redirect"), "{}", p.path);
+    assert!(Path::new(&p.path).ends_with("home/.herdr/worktrees/api/me-fix-login-redirect"), "{}", p.path);
     let steps: Vec<&str> = p.steps.iter().map(|(s, _)| *s).collect();
     assert_eq!(steps, ["fetch", "worktree", "space", "agent"]);
     assert_eq!(p.prompt, "Fix the login redirect");
@@ -465,13 +480,20 @@ fn a_run_makes_one_worktree_one_space_and_one_agent() {
     assert_eq!(note, "started Stub in \u{201c}eng-415\u{201d}");
     let path = f.root().join("home/.herdr/worktrees/api/me-eng-415-quota-reset-midnight-utc");
     assert!(path.join("README.md").exists());
-    assert_eq!(desk.opened.borrow().as_slice(), [(path.to_string_lossy().into_owned(), "eng-415".to_string())]);
+    assert_eq!(
+        desk.opened.borrow().iter().map(|(folder, label)| (PathBuf::from(folder), label.clone())).collect::<Vec<_>>(),
+        [(path.clone(), "eng-415".to_string())]
+    );
     let line = desk.typed.borrow()[0].clone();
     assert!(line.starts_with("sh ") && !line.contains("ENG-415"), "nothing from the ticket is typed: {line}");
     let script = script_of(&line);
+    #[cfg(unix)]
     assert!(script.ends_with("exec /bin/echo ''\"$(cat \"$P\")\"'' --model fast\n"), "{script}");
     let file = script.lines().find_map(|l| l.strip_prefix("P=")).expect("the prompt's file").trim_matches('\'').to_string();
-    assert!(file.starts_with(&f.cache().join("start/t-run-").to_string_lossy().into_owned()) && file.ends_with(".prompt"), "a name of its own: {file}");
+    assert!(
+        file.replace('\\', "/").starts_with(&f.cache().join("start/t-run-").to_string_lossy().replace('\\', "/")) && file.ends_with(".prompt"),
+        "a name of its own: {file}"
+    );
     let prompt = std::fs::read_to_string(&file).expect("the prompt's file");
     assert!(prompt.starts_with("Start ENG-415") && prompt.contains("start with the cron"), "{prompt}");
     let run = shown("t-run");
@@ -629,6 +651,7 @@ fn cancel_removes_what_the_start_made_and_retry_runs_setup_again() {
 /// Cancel during a driven start's setup ends the setup's process group first, then removes the worktree, and the run
 /// stays cancelled whatever the setup's end says. The hub is kept alive meanwhile.
 #[test]
+#[cfg(unix)]
 fn cancel_ends_a_driven_setup_before_its_worktree_goes() {
     let f = Fixture::new();
     let desk = Fake::default();
