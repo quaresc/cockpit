@@ -154,7 +154,7 @@ cd "$(dirname "$0")" || exit 1
 limit=$1; input=$2; shift 2
 "$@" < "$input" > out.json 2> err.txt &
 pid=$!
-echo $pid > pid
+if [ -r /proc/$pid/winpid ]; then cat /proc/$pid/winpid; else echo $pid; fi > pid
 ( waited=0
   while kill -0 $pid 2>/dev/null; do
     if [ $waited -ge "$limit" ]; then echo "Stopped after $limit seconds without an answer." >> err.txt; kill $pid; exit 0; fi
@@ -255,11 +255,20 @@ pub fn start_in(root: &Path, repo: &str, scope: &str, model: &str, patch: &str, 
 
 /// Stops the scope's running walkthrough.
 pub fn stop(repo: &str, scope: &str) -> Result<String, String> {
-    let root = root();
+    stop_in(&root(), repo, scope)
+}
+
+fn stop_in(root: &Path, repo: &str, scope: &str) -> Result<String, String> {
     let pointer = files::load(&root.join("pointers").join(format!("{}.json", place(repo, scope)))).ok_or("no walkthrough here")?;
     let job = root.join("jobs").join(pointer["key"].as_str().unwrap_or_default());
+    // The pid file of an ended job may name another process now.
+    if job.join("code").exists() {
+        return Err("it is not running".into());
+    }
     let pid = std::fs::read_to_string(job.join("pid")).map_err(|_| "it is not running")?;
-    let _ = Command::new("kill").arg(pid.trim()).status();
+    if let Ok(pid) = pid.trim().parse() {
+        platform::terminate(pid);
+    }
     let _ = std::fs::remove_dir_all(&job);
     Ok("walkthrough stopped".into())
 }
@@ -547,6 +556,39 @@ mod tests {
         assert!(r.join("entries").join(format!("{key}.json")).exists());
         assert!(!job.exists());
         assert_eq!(state_in(r, "/elsewhere", "uncommitted", PATCH)["status"], "none");
+    }
+
+    #[test]
+    fn stop_ends_a_running_job_by_the_pid_it_wrote_and_refuses_an_ended_one() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        let job = r.join("jobs").join("k");
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::create_dir_all(r.join("pointers")).unwrap();
+        files::write(&r.join("pointers").join(format!("{}.json", place("/repo", "b"))), &json!({"key": "k"})).unwrap();
+        std::fs::write(job.join("run.sh"), RUN).unwrap();
+        std::fs::write(job.join("in"), "").unwrap();
+        let mut command = Command::new(platform::shell());
+        platform::args(&mut command, [job.join("run.sh").into_os_string(), "900".into(), job.join("in").into_os_string(), "sleep".into(), "30".into()]);
+        let mut child = command.current_dir(&job).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let wait = |until: &dyn Fn() -> bool| {
+            (0..100).any(|_| {
+                until() || {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    false
+                }
+            })
+        };
+        assert!(wait(&|| std::fs::read_to_string(job.join("pid")).is_ok_and(|p| p.trim().parse::<u64>().is_ok())));
+        let pid: u64 = std::fs::read_to_string(job.join("pid")).unwrap().trim().parse().unwrap();
+        assert!(platform::alive(pid));
+        std::fs::write(job.join("code"), "0").unwrap();
+        assert_eq!(stop_in(r, "/repo", "b"), Err("it is not running".into()));
+        assert!(job.exists());
+        std::fs::remove_file(job.join("code")).unwrap();
+        assert_eq!(stop_in(r, "/repo", "b"), Ok("walkthrough stopped".into()));
+        assert!(wait(&|| !platform::alive(pid)));
+        let _ = child.wait();
     }
 
     /// Times the state of a done walkthrough over a 1 MB diff, read again with nothing changed. Run with
