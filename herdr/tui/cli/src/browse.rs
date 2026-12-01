@@ -303,11 +303,29 @@ fn calling_terminal(spaces: &[Value]) -> Option<String> {
 /// This process and its ancestors, nearest first.
 fn ancestors() -> Vec<u64> {
     let mut line = vec![u64::from(std::process::id())];
+    #[cfg(windows)]
+    let table = {
+        let mut rows = cockpit_core::platform::processes();
+        cockpit_core::platform::sever_stale_parents(&mut rows);
+        rows
+    };
     while line.len() < 64 {
-        let pid = line[line.len() - 1].to_string();
-        match run(&["ps", "-o", "ppid=", "-p", &pid], TIMEOUT).ok().and_then(|o| o.stdout.trim().parse::<u64>().ok()) {
-            Some(parent) if parent > 1 => line.push(parent),
-            _ => break,
+        #[cfg(windows)]
+        {
+            let Some(parent) = table.iter().find(|p| u64::from(p.pid) == *line.last().unwrap()).map(|p| u64::from(p.ppid)) else { break };
+            if parent <= 1 || line.contains(&parent) {
+                break;
+            }
+            line.push(parent);
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            let pid = line[line.len() - 1].to_string();
+            match run(&["ps", "-o", "ppid=", "-p", &pid], TIMEOUT).ok().and_then(|o| o.stdout.trim().parse::<u64>().ok()) {
+                Some(parent) if parent > 1 => line.push(parent),
+                _ => break,
+            }
         }
     }
     line
@@ -335,13 +353,21 @@ fn tab_mates(spaces: &[Value], terminal: &str) -> Vec<(String, String)> {
 
 /// The tty a terminal's program runs on, when it is a terminal-browser.
 fn browser_tty(terminal: &str) -> Option<String> {
-    let found = frontend::hc(&["get", terminal])?;
-    if !found["foreground"]["name"].as_str().is_some_and(|n| n.contains("terminal-browser")) {
-        return None;
+    #[cfg(windows)]
+    {
+        let _ = terminal;
+        None
     }
-    let pid = found["foreground"]["pid"].as_u64()?.to_string();
-    let tty = run(&["ps", "-o", "tty=", "-p", &pid], TIMEOUT).ok()?.stdout.trim().to_string();
-    (!tty.is_empty() && tty != "??").then(|| format!("/dev/{}", tty.trim_start_matches("/dev/")))
+    #[cfg(unix)]
+    {
+        let found = frontend::hc(&["get", terminal])?;
+        if !found["foreground"]["name"].as_str().is_some_and(|n| n.contains("terminal-browser")) {
+            return None;
+        }
+        let pid = found["foreground"]["pid"].as_u64()?.to_string();
+        let tty = run(&["ps", "-o", "tty=", "-p", &pid], TIMEOUT).ok()?.stdout.trim().to_string();
+        (!tty.is_empty() && tty != "??").then(|| format!("/dev/{}", tty.trim_start_matches("/dev/")))
+    }
 }
 
 /// The terminal-browsers in the app terminal's tab, each with the app `pane` showing it.
@@ -576,6 +602,18 @@ fn beside_json(page: &Option<Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_ancestors_start_here_and_never_repeat() {
+        let line = ancestors();
+        assert_eq!(line[0], u64::from(std::process::id()));
+        assert!(line.len() > 1);
+        let mut unique = line.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(line.len(), unique.len());
+    }
 
     #[test]
     fn a_split_small_enough_for_frames_sent_as_files() {
