@@ -7,9 +7,9 @@ must be here first.
 
 ## 1.10.0 (2026-12-01)
 
-- New: five of cockpit's views are mods of their own for the Herdr gallery, to put in a layout of your own: links, browser, show, review and hub (inbox, monitor, runbook, routines, todo, mail, meetings)
-- New: a mod copied without cockpit installed shows how to install it, in place
-- Changed: the gallery pictures, the layout's and each mod's, are cards drawn from the window's screenshots
+- New: five of cockpit's views are mods of their own for the Herdr gallery, to put in a layout of your own: links, browser, show, review and hub (inbox, monitor, runbook, routines, todo, mail, meetings) (#142)
+- New: a mod copied without cockpit installed shows how to install it, in place (#142)
+- Changed: the gallery pictures, the layout's and each mod's, are cards drawn from the window's screenshots (#142)
 
 ## 1.9.1 (2026-12-01)
 
