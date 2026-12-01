@@ -2,10 +2,15 @@
 //! happened to start it carried (a PATH, a herdr or hc binary, a demo world, a test's stand-ins).
 
 use std::collections::BTreeMap;
-use std::ffi::{CStr, OsString};
+#[cfg(unix)]
+use std::ffi::CStr;
+use std::ffi::OsString;
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 /// What the starter may hand on: where its ssh agent and temp folder are, its language, and the desktop session it runs
@@ -59,6 +64,7 @@ fn default_path(home: &Path) -> String {
 }
 
 /// The account's home, shell and name, from the user database rather than the environment.
+#[cfg(unix)]
 fn account() -> Option<(PathBuf, PathBuf, String)> {
     // SAFETY: getpwuid returns null or a record in static storage; its strings are copied out at once, before anything
     // else could call it (the hub has no other thread yet).
@@ -72,9 +78,11 @@ fn account() -> Option<(PathBuf, PathBuf, String)> {
     }
 }
 
+#[cfg(unix)]
 const MARK: &str = "--cockpit-env--";
 
 /// What the login shell sets, run on nothing but the account's own names: five seconds at most, else nothing.
+#[cfg(unix)]
 fn login(shell: &Path, home: &Path, user: &str) -> Vec<(String, String)> {
     let script = format!("printf '\\n%s\\n' '{MARK}'; /usr/bin/env -0");
     let child = Command::new(shell)
@@ -110,6 +118,7 @@ fn login(shell: &Path, home: &Path, user: &str) -> Vec<(String, String)> {
 }
 
 /// `env -0`'s output after the mark: what a profile printed before it is left out.
+#[cfg(unix)]
 fn parse(out: &str) -> Vec<(String, String)> {
     let Some((_, listed)) = out.split_once(&format!("\n{MARK}\n")) else { return Vec::new() };
     listed.split('\0').filter_map(|entry| entry.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -134,7 +143,18 @@ fn settled(starter: &[(String, String)], login: &[(String, String)], home: &Path
 pub fn settle() {
     let Some((home, shell, user)) = account() else { return };
     let starter: Vec<(String, String)> = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
-    let Some(env) = plan(&starter, &home, &shell, &user, &|| login(&shell, &home, &user)) else { return };
+    let Some(env) = plan(&starter, &home, &shell, &user, &|| {
+        #[cfg(unix)]
+        {
+            login(&shell, &home, &user)
+        }
+        #[cfg(windows)]
+        {
+            starter.iter().filter(|(k, _)| !never(k)).cloned().collect()
+        }
+    }) else {
+        return;
+    };
     let keys: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
     for key in keys {
         // SAFETY: the hub calls this first thing, before it starts any thread, so nothing reads the environment meanwhile.
@@ -178,6 +198,13 @@ fn resolved(path: &Path) -> Option<PathBuf> {
         rest.extend(at.components().next_back());
     }
     None
+}
+
+#[cfg(windows)]
+fn account() -> Option<(PathBuf, PathBuf, String)> {
+    let home = cockpit_core::platform::account_home()?;
+    let user = std::env::var("USERNAME").ok()?;
+    Some((home, cockpit_core::platform::shell(), user))
 }
 
 #[cfg(test)]
@@ -235,6 +262,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn what_a_profile_prints_before_the_mark_is_left_out() {
         let out = format!("Welcome!\nPATH=/fake\n\n{MARK}\nPATH=/usr/bin\0HOME=/Users/me\0EMPTY=\0");
         assert_eq!(parse(&out), pairs(&[("PATH", "/usr/bin"), ("HOME", "/Users/me"), ("EMPTY", "")]));
@@ -242,6 +270,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_login_shell_is_read_on_the_account_s_names_alone() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join(".profile"), "echo hello from the profile\nexport CLAUDE_CONFIG_DIR=\"$HOME/.claude-work\"\n").unwrap();
@@ -253,6 +282,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn the_person_s_hub_settles_however_home_spells_it() {
         let root = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(root.path()).unwrap();

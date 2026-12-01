@@ -73,7 +73,7 @@ pub fn bound(sockets: &Path, session: &str, target: &str) -> bool {
     let read = |ext: &str| std::fs::read_to_string(sockets.join(format!("{session}.{ext}"))).ok();
     let alive = read("pid").and_then(|pid| pid.trim().parse::<i32>().ok()).is_some_and(|pid| {
         // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
-        pid > 0 && unsafe { libc::kill(pid, 0) } == 0
+        cockpit_core::platform::alive(pid as u64)
     });
     let pinned = read("target").and_then(|text| serde_json::from_str::<Value>(&text).ok()).is_some_and(|t| t["targetId"] == target && t["pinned"] == true);
     alive && pinned
@@ -89,7 +89,7 @@ pub fn prune() {
             && let Some(pid) = std::fs::read_to_string(&path).ok().and_then(|p| p.trim().parse::<i32>().ok()).filter(|pid| *pid > 1)
         {
             // SAFETY: the signal goes to the one process whose id agent-browser wrote in its own pid file.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            cockpit_core::platform::terminate(pid as u64);
         }
         let _ = std::fs::remove_file(&path);
     }

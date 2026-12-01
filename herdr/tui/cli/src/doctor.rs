@@ -2,6 +2,7 @@
 //! and the fix. `--json` gives the same checks as data (each with an id, its category and its fix), the steps of
 //! getting started they make, and what each agent can do, and keeps it in the cache for the apps.
 
+use cockpit_core::platform;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -337,9 +338,19 @@ fn print_agents() {
 impl Doctor {
     fn new() -> Self {
         let home = files::home();
+        #[cfg(unix)]
         let path = format!("/opt/homebrew/bin:/usr/local/bin:{0}/.local/bin:{0}/.claude/local:{1}", home.display(), std::env::var("PATH").unwrap_or_default());
+        #[cfg(windows)]
+        let path = {
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            let dirs = [home.join(".local/bin"), home.join(".claude/local")].into_iter().chain(std::env::split_paths(&inherited));
+            std::env::join_paths(dirs).unwrap_or(inherited).to_string_lossy().into_owned()
+        };
         let herdr_dir = files::herdr_dir();
         let root = herdr_dir.canonicalize().unwrap_or(herdr_dir);
+        // canonicalize gives Windows paths a `\\?\` prefix that no registry or command line uses.
+        #[cfg(windows)]
+        let root = root.to_string_lossy().strip_prefix("\\\\?\\").map_or(root.clone(), PathBuf::from);
         let link = files::config_dir().join("herdr");
         let plugins = load(&home.join(".config/herdr/plugins.json")).unwrap_or(Value::Null);
         let registered = values(&plugins).filter(|p| p["plugin_id"] == "cockpit").map(|p| raw(&p["plugin_root"])).collect::<Vec<_>>().join("\n");
@@ -351,7 +362,7 @@ impl Doctor {
             if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
                 let _ = std::fs::remove_file(&link);
             }
-            let _ = std::os::unix::fs::symlink(&root, &link);
+            let _ = platform::link_dir(&root, &link);
         }
         let config_path = files::config_dir().join("config.json");
         let resolved = files::cache().join("config.json");
@@ -417,12 +428,25 @@ impl Doctor {
         serde_json::from_str(&self.output(&argv)).unwrap_or(Value::Null)
     }
 
+    #[cfg(unix)]
     fn running(&self, pattern: &str) -> bool {
         self.succeeds(&["pgrep", "-f", pattern])
     }
 
+    /// Windows has no command lines to match (no pgrep, and none without WMI). The hub is the process hub.json names; the
+    /// space apps and their supervisors are the herdr TUI's, so nothing runs them there.
+    #[cfg(windows)]
+    fn running(&self, pattern: &str) -> bool {
+        pattern.ends_with("cockpit hub$") && !crate::gui::hubs().is_empty()
+    }
+
     /// The first executable of that name on the doctor's PATH.
     fn which(&self, name: &str) -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            platform::which(name)
+        }
+        #[cfg(unix)]
         self.path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(name)).find(|p| proc::executable(p))
     }
 
@@ -463,17 +487,20 @@ impl Doctor {
         let root = quote(&self.root.to_string_lossy());
         let mut dir = self.root.join("bin");
         let dev = self.root.join("tui/target/release");
-        if !proc::executable(&dir.join("cockpit")) && proc::executable(&dev.join("cockpit")) {
+        if !proc::executable(&dir.join(platform::exe_name("cockpit"))) && proc::executable(&dev.join(platform::exe_name("cockpit"))) {
             dir = dev;
         }
         let toml = std::fs::read_to_string(self.root.join("herdr-plugin.toml")).unwrap_or_default();
         let want = toml.lines().filter_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).collect::<Vec<_>>().join("\n");
         let have = std::fs::read_to_string(dir.join(".version")).unwrap_or_default().trim_end_matches('\n').to_string();
-        let binary = dir.join("cockpit");
+        let binary = dir.join(platform::exe_name("cockpit"));
         let runs = self.output(&[&binary.to_string_lossy(), "--version"]);
         if !proc::executable(&binary) {
+            #[cfg(unix)]
             fail("tools.binary", &format!("cockpit binary missing, the spaces stay empty → sh {root}/fetch-apps.sh, or cargo build --release in {root}/tui"))
                 .run(format!("sh {root}/fetch-apps.sh"));
+            #[cfg(windows)]
+            fail("tools.binary", &format!("cockpit binary missing → cargo build --release in {root}/tui (no release is published for Windows yet)"));
         } else if dir == self.root.join("bin") && have != want {
             let have = if have.is_empty() { "an unknown version" } else { &have };
             warn(
@@ -505,7 +532,9 @@ impl Doctor {
             warn("tools.hub", "the hub was stopped: run cockpit hub start → cockpit hub start").run("cockpit hub start");
             return;
         }
-        if !self.running(&format!("cockpit ({}) cockpit-space", cockpit_core::SPACE_APPS.join("|"))) {
+        #[cfg(windows)]
+        let binary = std::env::current_exe().unwrap_or_else(|_| binary.to_path_buf());
+        if !self.running(&format!("cockpit ({}) cockpit-space", cockpit_core::SPACE_APPS.join("|"))) && !(cfg!(windows) && self.running("(^|/)cockpit hub$")) {
             return;
         }
         if !self.running("(^|/)cockpit hub$") {
@@ -513,7 +542,10 @@ impl Doctor {
         } else if self.succeeds(&[&binary.to_string_lossy(), "hub", "ping"]) {
             ok("tools.hub", "hub answers");
         } else {
+            #[cfg(unix)]
             fail("tools.hub", "hub not answering → pkill -f '(^|/)cockpit hub$'; the apps start a new one").run("pkill -f '(^|/)cockpit hub$'");
+            #[cfg(windows)]
+            fail("tools.hub", "hub not answering → cockpit hub stop; the apps start a new one").run("cockpit hub stop");
         }
     }
 
@@ -532,7 +564,7 @@ impl Doctor {
         if std::fs::symlink_metadata(&bin).is_err() {
             return;
         }
-        let through = self.link.join("bin/cockpit");
+        let through = self.link.join("bin").join(platform::exe_name("cockpit"));
         let fix = format!("→ {LINK_BIN}");
         match (bin.canonicalize(), through.canonicalize()) {
             (Ok(linked), Ok(current)) if linked == current => ok("install.bin_link", "link ~/.local/bin/cockpit is current"),
