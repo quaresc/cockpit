@@ -11,6 +11,7 @@ import { openCode, openOutside } from "./code.js";
 import { where, statusOf } from "./projects.js";
 import { layoutName } from "./screens.js";
 import { fileIcon } from "./files.js";
+import { MOD } from "./mod.js";
 
 /** The most files read from a project. */
 const MAX_FILES = 20_000;
@@ -26,7 +27,7 @@ const cache = () => (globalThis[LISTED] ??= new Map());
 
 /** Opens the popup on the project the side panel follows. */
 export function openGoto() {
-  openOverlay({ mod: "cockpit", kind: "popup", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { app: "goto", popup: true } });
+  openOverlay({ mod: MOD, kind: "popup", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 }, props: { app: "goto", popup: true } });
 }
 
 /** Forgets a project's listing, so the next popup reads it again (Files calls it when the tree changes). */

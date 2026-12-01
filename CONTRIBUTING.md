@@ -9,6 +9,7 @@ agree on the shape before you write it.
 | --- | --- |
 | `herdr/tui/` | The Rust workspace behind the one `cockpit` binary: `core` (shared kit, agents table, transcripts), `hub` (the background process every app talks to), the space apps (`agents`, `inbox`, `runbook`, `show`, `todo`, `meetings`, `monitor`, `routines`, `palette`), `connectors` (the MCP client the hub calls your servers with, and each source's mapping), `update` (self-update) and `cli` (the binary and its subcommands, the MCP server). |
 | `app/` | The Herdr app half: `layouts/`, the `mods/cockpit/` mod (plain ES modules on Herdr's `gpui-kit`), `keys.json` and `RECIPE.md`. `docs/app.md` explains how it fits together. |
+| `packages/` | Five of the mod's views as mods of their own for the Herdr gallery (`links`, `browser`, `show`, `review`, `hub`), each with its `RECIPE.md` and `preview.png`. The `mods/` folders are written by `scripts/packages.mjs` from `packages.json`: never edit them, run the script. |
 | `browser/` | The Chromium side browser: an Electron shell in plain ES modules (`main/`), its toolbar (`ui/`), the pinned versions it runs on (`pins.json`) and its tests. `docs/browser.md` is its guide. |
 | `plugin/` | The Claude Code plugin: TypeScript hooks in `hooks/`, commands, the side-browser skill, tests in `tests/`. |
 | `codex/` | The Codex plugin: the MCP server entry and the same side-browser skill. |
@@ -120,7 +121,10 @@ sh scripts/app-readme.sh --check
 ```
 
 `app/README.md` is a copy of `README.md` for visitors from the Herdr gallery: edit the root one, then run
-`sh scripts/app-readme.sh`.
+`sh scripts/app-readme.sh`. After a change to the mod, `node scripts/packages.mjs` writes the packages again (CI checks
+they are current with `--check`), and `sh scripts/sandbox.sh check-packages` runs `herdr-app check` on each. The
+gallery pictures, `app/preview.png` and each package's `preview.png`, come from `docs/screenshots/cards/` (see its
+README).
 
 Rust is formatted by `cargo fmt` with `herdr/tui/rustfmt.toml` (160 columns). The minimum Rust version is the
 workspace's `rust-version` in `herdr/tui/Cargo.toml`.

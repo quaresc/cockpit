@@ -7,6 +7,8 @@ herdr/bin.*/
 herdr/fetch.lock/
 app/mods/cockpit/gpui-kit.d.ts
 app/mods/cockpit/jsconfig.json
+packages/*/mods/*/gpui-kit.d.ts
+packages/*/mods/*/jsconfig.json
 .ruff_cache/
 node_modules/
 _site/

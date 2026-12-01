@@ -5,10 +5,11 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { props, readTextFile, openOverlay, closeOverlay } from "herdr";
 import { tokens, TEXT, RADIUS, Icon, Button, Toaster, Skeleton, Markdown } from "./ui.js";
+import { MOD } from "./mod.js";
 
 /** Opens the reader window on a file or a text. */
 export function openReader({ path, text, title, meta }) {
-  openOverlay({ mod: "cockpit", kind: "window", key: `reader:${path ?? title}`, width: 760, height: 0.8, props: { app: "reader", path, text, title, meta } });
+  openOverlay({ mod: MOD, kind: "window", key: `reader:${path ?? title}`, width: 760, height: 0.8, props: { app: "reader", path, text, title, meta } });
 }
 
 export default class Reader {

@@ -14,6 +14,7 @@
 #   sh scripts/sandbox.sh key <keystroke>  a key pressed in the view in front (j, shift-d, ctrl-p, escape, ...)
 #   sh scripts/sandbox.sh shot [file.png]  a screenshot of that window, its path printed
 #   sh scripts/sandbox.sh check            herdr-app check on the mod
+#   sh scripts/sandbox.sh check-packages   herdr-app check on every package's mod (packages/*/mods/*)
 #   sh scripts/sandbox.sh status           herdr-app status (errors from the mod show here)
 #   sh scripts/sandbox.sh notify <title> <body> [action]
 #                                      a cockpit notification, as the hub and the plugin post them
@@ -122,6 +123,7 @@ case "${1:-}" in
   key) app "do" "cockpit.key:$2" >/dev/null ;;
   shot) sleep "${SETTLE:-1}"; app shot "${2:-$box/shot.png}" ;;
   check) app check "$app_home/mods/cockpit" ;;
+  check-packages) for mod in "$repo"/packages/*/mods/*; do echo "== ${mod#"$repo"/}"; app check "$mod" || exit 1; done ;;
   status) app status ;;
   notify) shift; in_box "$bin" notify "$@" ;;
   hc-wrapper) hc_wrapper "$2" ;;

@@ -30,10 +30,13 @@ jobs:
       # Herdr is not on CI: every manifest, layout and key map must parse, and every module of the mod must be valid JavaScript.
       - name: JSON manifests
         run: |
-          git ls-files -z -- ':(glob)app/**/*.json' ':(glob).claude-plugin/*.json' ':(glob)plugin/.claude-plugin/*.json' \
+          git ls-files -z -- ':(glob)app/**/*.json' ':(glob)packages/**/*.json' ':(glob).claude-plugin/*.json' ':(glob)plugin/.claude-plugin/*.json' \
             ':(glob)plugin/hooks/*.json' ':(glob)codex/**/*.json' 'codex/.mcp.json' ':(glob).agents/**/*.json' |
             xargs -0 -n1 sh -c 'jq empty "$0" || { echo "::error file=$0::not valid JSON"; exit 255; }'
       - run: for f in app/mods/cockpit/*.js; do node --input-type=module --check < "$f" || { echo "$f"; exit 1; }; done
+      # packages/, the views as mods of their own for the Herdr gallery, is what scripts/packages.mjs writes from the mod.
+      - run: node scripts/packages.mjs --check
+      - run: for f in packages/*/mods/*/*.js; do node --input-type=module --check < "$f" || { echo "$f"; exit 1; }; done
       - run: node --experimental-vm-modules --test app/tests/*.test.mjs
       # The Chromium side browser's shell has no build step either: every module must parse, and its logic is tested
       # without Electron.

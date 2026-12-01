@@ -19,7 +19,16 @@ Claude Code ─── plugin hooks ─────────── cockpit CLI
 ```
 
 - **One mod, many views.** Herdr refuses imports outside a mod's folder, so every place uses the `cockpit` mod with
-  `props.app`: `sidebar`, `todo`, `inbox`, ..., `palette`, `menu`, `kit`. `main.js` maps names to view classes.
+  `props.app`: `sidebar`, `todo`, `inbox`, ..., `palette`, `menu`, `kit`. `views.js` maps names to view classes,
+  `main.js` wraps the one a block names, and `mod.js` says which mod folder the copy runs in (`MOD`) and which view a
+  block with no `props.app` gets (`APP`, none in the layout's mod). Every place the code names the mod goes through
+  `MOD`: an overlay's `mod`, an icon's `mods/<mod>/icons/…` path.
+- **Packages.** `packages/<name>/mods/cockpit-<name>/` is a view (or several: `hub`) as a mod of its own, for the
+  Herdr gallery's mods list: `scripts/packages.mjs` copies the view's module and every module it imports from
+  `app/mods/cockpit/` as they are, writes `mod.js` (the package's `MOD` and `APP`), `views.js` (its views) and
+  `mod.json` from `packages/packages.json`, and refuses a module that imports outside the package or names the
+  layout's mod. A package's copy draws `installPanel` (ui.js) while the home has no `cockpit.json`. Each package
+  carries a `RECIPE.md` and a `preview.png`; the gallery lists a folder that has both.
 - **Rust keeps the logic, JS draws.** A view's model is built by its app crate and served by the hub (`view`, and
   pushed on `subscribe`); edits are hub actions (`act`). TUI and GUI never drift.
 - **Frontend.** `cockpit_core::frontend` picks the herdr TUI (`herdr` CLI) or the Herdr app (`herdr-app do`, `hc`)
@@ -38,7 +47,7 @@ Claude Code ─── plugin hooks ─────────── cockpit CLI
    The hub rebuilds the view when one of `docs` changes, a file in `dirs` changes, or after its own action, and pushes
    it only when it differs. `cockpit_todo::gui` is the reference, with its test.
 2. **JS**: `app/mods/cockpit/<app>.js`, a class with `init(props, cx)`, `render(cx)`, optional `key(e, cx)` (returns true
-   when it used the key), `command(c, cx)` and `close()`; add it to `VIEWS` in `main.js`. The layout already has a
+   when it used the key), `command(c, cx)` and `close()`; add it to `VIEWS` in `views.js`. The layout already has a
    block `{ "mod": "cockpit", "props": { "app": "<app>" } }` in the `center` stack. `todo.js` is the reference.
 3. Every TUI key and action exists, as a visible button with its key as a `Kbd` hint, plus the pointer patterns below.
 

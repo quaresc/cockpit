@@ -5,6 +5,7 @@
 import { notify, window as win } from "herdr";
 import * as hub from "./hub.js";
 import { openUpdate } from "./update.js";
+import { MOD } from "./mod.js";
 
 const LEVEL = { "🔴": "error", "❌": "error", "⚠️": "warning", "✅": "success", "🟢": "success", "🚀": "success" };
 
@@ -30,7 +31,7 @@ export function deliver(n, install, cx) {
     title: n.title ?? "",
     body: `${n.body ?? ""}${more}`,
     level,
-    ...(n.from ? {} : { icon: "mods/cockpit/cockpit.svg" }),
+    ...(n.from ? {} : { icon: `mods/${MOD}/cockpit.svg` }),
     timeout: level === "error" ? 12000 : 6000,
     ...(target ? { action: { name: `cockpit.target:${target}` } } : {}),
   });

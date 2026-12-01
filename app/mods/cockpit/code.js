@@ -22,6 +22,7 @@ import { LANG } from "./codeblock.js";
 import { editor as editorName, editorLabel } from "./editor.js";
 import { offsetOf, lineAt, lineSpan, tabLabels, findAll, nearest, lineChanges, PAIRS, continueList, commentOf, toggleComment, moveLines, facts, editorconfig } from "./editing.js";
 import { bytes } from "./diff.js";
+import { MOD } from "./mod.js";
 
 const MD = /\.(md|markdown|mdx)$/i;
 // A Herdr without ScrollHandle still draws the tabs; the one shown is then not scrolled to.
@@ -74,7 +75,7 @@ export async function openCode(file, { terminal, line, col, temporary = false } 
   // One editor per tab: an open one takes the file in a tab of its own.
   const open = tab ? (shared(SHOWN) ?? {})[tab] : null;
   if (open && all.some((p) => p.pane === open)) return setShared(CODE_NEXT, { ...spec, tab });
-  const args = { direction: "right", ...(beside ? { pane: beside.pane } : {}), mod: "cockpit", props: { app: "code", file, line, col, terminal: terminal ?? beside?.terminal, tab } };
+  const args = { direction: "right", ...(beside ? { pane: beside.pane } : {}), mod: MOD, props: { app: "code", file, line, col, terminal: terminal ?? beside?.terminal, tab } };
   // Through herdr-app, which answers with the new pane: run() gives nothing back.
   const r = await exec("env", [`HERDR_APP_HOME=${appHome()}`, `${home()}/.local/bin/herdr-app`, "do", "pane.split", JSON.stringify(args)]).catch(() => null);
   const made = r?.code === 0 ? JSON.parse(r.stdout || "{}").pane : null;

@@ -123,7 +123,7 @@ async function dialog(planFor) {
     const m = new SourceTextModule(await readFile(new URL(file, mods), "utf8"), { context, identifier: file });
     loaded.set(file, m);
     await m.link(async (name) =>
-      name === "./startform.js" || name === "./picks.js"
+      name === "./startform.js" || name === "./picks.js" || name === "./mod.js"
         ? load(name.slice(2))
         : new SyntheticModule(Object.keys(imports[name]), function () {
             for (const [k, v] of Object.entries(imports[name])) this.setExport(k, v);

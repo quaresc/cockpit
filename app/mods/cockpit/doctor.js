@@ -14,6 +14,7 @@ import { openInEditor, editorLabel } from "./editor.js";
 import { versions, checkNow, versionLine, openUpdate } from "./update.js";
 import { layoutName } from "./screens.js";
 import { tokens, TEXT, RADIUS, Icon, Button, Badge, Tabs, Skeleton, Spinner, Toaster, Mono, Card, AlertDialog, Toggle, AgentLogo, Pills, TextField, viewport } from "./ui.js";
+import { MOD } from "./mod.js";
 
 // A Herdr without ScrollHandle still draws the sheet; j/k then move without scrolling.
 const ScrollHandle = base.ScrollHandle ?? null;
@@ -98,7 +99,7 @@ export function isDark(color) {
 }
 
 /** A layout's picture for the window's theme, as `image()` takes it from the Herdr app's home. */
-export const layoutPicture = (name, dark) => `mods/cockpit/layouts/${name}-${dark ? "dark" : "light"}.png`;
+export const layoutPicture = (name, dark) => `mods/${MOD}/layouts/${name}-${dark ? "dark" : "light"}.png`;
 
 /** A tab by the name a caller gives it; the checks' two older names both mean Health. */
 const tabOf = (name) => (TABS.includes(name) ? name : name === "problems" || name === "all" ? "health" : null);
@@ -111,7 +112,7 @@ export const sheetWidth = (window = viewport()) => (window?.width ? Math.max(320
  * person's click, key or palette pick opened it: what it shows counts as seen at once.
  */
 export function openSettings({ tab = null, person = false } = {}) {
-  openOverlay({ mod: "cockpit", kind: "window", key: "cockpit-settings", width: sheetWidth(), height: 0.86, props: { app: "settings", tab, person: Boolean(person) } });
+  openOverlay({ mod: MOD, kind: "window", key: "cockpit-settings", width: sheetWidth(), height: 0.86, props: { app: "settings", tab, person: Boolean(person) } });
 }
 
 /**

@@ -13,7 +13,7 @@ and which of them are waiting for an answer. Your reviews, mail, runbooks, meeti
 <a href="https://quaresc.github.io/cockpit/terminal.html">Herdr TUI</a> ·
 <a href="https://github.com/quaresc/cockpit/releases">Changelog</a></p>
 
-<p align="center"><img src="../app/preview.png" width="100%" alt="cockpit in the Herdr app: an agent with its page in a browser beside it, its session's links, and the inbox, mail, runbook and meetings views"></p>
+<p align="center"><img src="../app/preview.png" width="100%" alt="cockpit in the Herdr app: an agent with its page in a browser beside it, the inbox, and its session's links"></p>
 
 ## Install
 
@@ -34,8 +34,10 @@ cockpit setup
 ```
 
 > [!NOTE]
-> In the Herdr app, the gallery installs the layout in [`app/`](../app/). It shows cockpit's data, so install cockpit
-> as above too.
+> In the Herdr app, the gallery installs the layout in [`app/`](../app/): the whole window, with every view wired
+> together. To keep a layout of your own, take its parts as mods instead, from [`packages/`](../packages/):
+> [links](../packages/links/), [browser](../packages/browser/), [show](../packages/show/), [review](../packages/review/) and
+> [hub](../packages/hub/). Either way it shows cockpit's data, so install cockpit as above too.
 
 `cockpit update` updates every part later; cockpit also tells you when a new version is out, and after an update asks
 once about the options it brought (`cockpit options` lists them all). In the Herdr app, **Cockpit settings** at the
