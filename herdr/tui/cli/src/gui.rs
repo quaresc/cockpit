@@ -258,10 +258,17 @@ const USAGE: &str = "The Herdr app half of cockpit.
                                                   (HERDR_APP_HOME, else ~/.config/herdr-app); --watch keeps copying
                                                   what changes in the checkout, for working on them (Herdr loads no
                                                   mod through a symlink: its icons would not show)
+    cockpit app do <command> <json>               a Herdr app command, returning what it made
     cockpit app uninstall                         takes the layouts, the mod and cockpit.json out again (keys and themes stay)";
 
 pub fn main(args: &[String]) {
     match args.first().map(String::as_str) {
+        Some("do") => {
+            let [_, command, body] = args else { fail(USAGE) };
+            let body: Value = serde_json::from_str(body).unwrap_or_else(|e| fail(&format!("cockpit app do: invalid JSON: {e}")));
+            let answer = frontend::app_do(command, &body).unwrap_or_else(|| fail("cockpit app do: Herdr app did not answer"));
+            println!("{answer}");
+        }
         Some("install") => {
             let from = args.iter().position(|a| a == "--from").and_then(|i| args.get(i + 1)).map(PathBuf::from).unwrap_or_else(source);
             let from = std::fs::canonicalize(&from).unwrap_or(from);
