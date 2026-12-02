@@ -1063,7 +1063,7 @@ export default class Chat {
       const first = live ? (live.title ?? live.messages?.find((m) => m.role === "user")?.text?.split("\n")[0] ?? "") : (row.title ?? "");
       const asked = first.length > 60 ? `${first.slice(0, 59).trimEnd()}…` : first;
       const cwd = live ? live.cwd : row.cwd;
-      this.confirm = { mode, key: live ? live.key : row.terminal, ...(live ? {} : { terminal: true }), title: asked || "This session", folder: String(cwd ?? "").split("/").pop() };
+      this.confirm = { mode, key: live ? live.key : row.terminal, ...(live ? {} : { terminal: true }), title: asked || "This session", folder: String(cwd ?? "").split(/[\\/]/).pop() };
       this.cancelFocus.focus();
     } else if (live) this.sessionAct("mode", { mode }, cx);
     else this.terminalAct("mode", { mode }, cx, row.terminal);
@@ -1482,8 +1482,8 @@ export default class Chat {
     this.filesFor = cwd;
     cx.spawn(async (cx) => {
       try {
-        const where = JSON.stringify(cwd);
-        const r = await exec("sh", ["-c", `cd ${where} && { git ls-files 2>/dev/null || find . -type f -not -path '*/.*' | sed 's|^\./||'; } | head -5000`]);
+        const script = `cd "$1" && { git ls-files 2>/dev/null || find . -type f -not -path '*/.*' | sed 's|^\\./||'; } | head -5000`;
+        const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(script), "files", cwd]);
         this.fileList = String(r?.stdout ?? "").split("\n").filter(Boolean);
       } catch {
         this.fileList = [];

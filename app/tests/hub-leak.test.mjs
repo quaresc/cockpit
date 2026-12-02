@@ -19,6 +19,7 @@ const hubSource = async () => `${await readFile(HUB, "utf8")}\n// context ${++co
 async function fixture(t, { connectDelay = 0, stopped = false } = {}) {
   const clients = new Set(), calls = [];
   const server = net.createServer((socket) => {
+    socket.on("error", (error) => { if (process.platform !== "win32" || error.code !== "ECONNRESET") throw error; });
     clients.add(socket);
     socket.on("close", () => clients.delete(socket));
     let pending = "";
@@ -85,6 +86,7 @@ test("request(): a connection that comes after its 20 s bound gave up is closed,
 async function loads(t, n, { connectDelay = () => 0, together = false } = {}) {
   const clients = new Set();
   const server = net.createServer((socket) => {
+    socket.on("error", (error) => { if (process.platform !== "win32" || error.code !== "ECONNRESET") throw error; });
     clients.add(socket);
     socket.on("close", () => clients.delete(socket));
     let pending = "";
@@ -192,6 +194,7 @@ const WOULD_BLOCK = "socket read failed: Resource temporarily unavailable (os er
 async function idleReads(t, { gaveUp = 2 } = {}) {
   const clients = [];
   const server = net.createServer((socket) => {
+    socket.on("error", (error) => { if (process.platform !== "win32" || error.code !== "ECONNRESET") throw error; });
     clients.push(socket);
     let pending = "";
     socket.on("data", (d) => {

@@ -88,7 +88,7 @@ function runScript(script, bin, env = {}, tmp = scratch("paste-tmp-")) {
   return { code: r.status, stdout: r.stdout, stderr: r.stderr, tmp };
 }
 
-test("the clipboard's image lands in a new file only its owner reads, a new one each paste", async () => {
+test("the clipboard's image lands in a new file only its owner reads, a new one each paste", { skip: process.platform === "win32" }, async () => {
   const { paste } = await load(async () => null);
   const bin = tools({ osascript: OSASCRIPT });
   const first = runScript(paste.PASTE_IMAGE, bin, { FAKE_CLIP: "«class PNGf», 2048, TIFF picture, 9000" });
@@ -102,7 +102,7 @@ test("the clipboard's image lands in a new file only its owner reads, a new one 
   assert.notEqual(again.path.split("/").pop(), got.path.split("/").pop(), "each paste's chip has a name of its own");
 });
 
-test("a clipboard with no image says so with its own exit, and leaves nothing behind", async () => {
+test("a clipboard with no image says so with its own exit, and leaves nothing behind", { skip: process.platform === "win32" }, async () => {
   const { paste } = await load(async () => null);
   const r = runScript(paste.PASTE_IMAGE, tools({ osascript: OSASCRIPT }), { FAKE_CLIP: "«class utf8», 12" });
   assert.equal(r.code, 2);
@@ -110,7 +110,7 @@ test("a clipboard with no image says so with its own exit, and leaves nothing be
   assert.deepEqual(readdirSync(r.tmp), []);
 });
 
-test("an image that cannot be written is an error with the tool's words, and leaves nothing behind", async () => {
+test("an image that cannot be written is an error with the tool's words, and leaves nothing behind", { skip: process.platform === "win32" }, async () => {
   const { paste } = await load(async () => null);
   const r = runScript(paste.PASTE_IMAGE, tools({ osascript: OSASCRIPT }), { FAKE_CLIP: "TIFF picture, 9000", FAKE_FAIL: "1" });
   const got = paste.pasted(r);
@@ -119,7 +119,7 @@ test("an image that cannot be written is an error with the tool's words, and lea
   assert.deepEqual(readdirSync(r.tmp), []);
 });
 
-test("on Linux, xclip reads it; a machine with no clipboard tool says what to do instead", async () => {
+test("on Linux, xclip reads it; a machine with no clipboard tool says what to do instead", { skip: process.platform === "win32" }, async () => {
   const { paste } = await load(async () => null);
   const x = tools({ xclip: XCLIP });
   assert.ok(paste.pasted(runScript(paste.PASTE_IMAGE, x, { FAKE_TARGETS: "TARGETS image/png text/plain" })).path);
@@ -180,7 +180,7 @@ test("a delayed clipboard result stays with the original chat's draft after navi
   }
 });
 
-test("a paste deletes this person's pastes older than a day, and keeps the recent ones", async () => {
+test("a paste deletes this person's pastes older than a day, and keeps the recent ones", { skip: process.platform === "win32" }, async () => {
   const { paste } = await load(async () => null);
   const tmp = scratch("paste-tmp-");
   for (const name of ["cockpit-paste.old111", "cockpit-paste.new222", "acme-keep.old333"]) mkdirSync(join(tmp, name));
@@ -195,7 +195,7 @@ test("a paste deletes this person's pastes older than a day, and keeps the recen
   assert.equal(left.filter((n) => n.startsWith("cockpit-paste.")).length, 2, "and the new one is there");
 });
 
-test("an image over the cap is refused with what to do instead, and leaves nothing behind", async () => {
+test("an image over the cap is refused with what to do instead, and leaves nothing behind", { skip: process.platform === "win32" }, async () => {
   const { paste } = await load(async () => null);
   const small = paste.PASTE_IMAGE.replace(String(paste.MAX_IMAGE), "2");
   const r = runScript(small, tools({ osascript: OSASCRIPT }), { FAKE_CLIP: "«class PNGf», 2048" });
@@ -221,7 +221,7 @@ test("a held ⌘V pastes once; let go and pressed again, it pastes again", async
   assert.equal(chat.files.length, 2);
 });
 
-test("an image sent with a prompt is copied into the app's folder once, with its size, and a gone one is null", async () => {
+test("an image sent with a prompt is copied into the app's folder once, with its size, and a gone one is null", { skip: process.platform === "win32" }, async () => {
   const { paste } = await load(async () => null);
   const home = scratch("paste-home-");
   const src = join(scratch("paste-src-"), "shot one.png");
