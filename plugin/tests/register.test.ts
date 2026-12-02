@@ -27,6 +27,8 @@ test('a session starts with cockpit tools and commands while the cost read and g
   expect(commands.sort()).toEqual(['cockpit', 'todo'])
 })
 
+const plain = (path: string) => path.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
+
 const HOME = '/home/me'
 const API = `${HOME}/code/api`
 const WEB = `${HOME}/code/web`
@@ -36,21 +38,21 @@ test('a checkout a tool moved the session to outlives the slower lookup of the f
   const clock = mock.clock(on)
   mock.env(on, { HOME })
   on('fs.read', (_, e) => {
-    if (e.path.endsWith('/.config/cockpit/config.json')) return { value: JSON.stringify({ reposDir: '~/code', tickets: { enabled: false } }) }
+    if (plain(e.path).endsWith('/.config/cockpit/config.json')) return { value: JSON.stringify({ reposDir: '~/code', tickets: { enabled: false } }) }
     throw new Error('ENOENT')
   })
   on('fs.exists', () => ({ value: false }))
   on('fs.write', () => ({ value: undefined }))
   on('fs.list', () => ({ value: [] }))
   on('fs.stat', (_, e) => {
-    if ([API, `${API}/src`, WEB, `${WEB}/src`].includes(e.path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
+    if ([API, `${API}/src`, WEB, `${WEB}/src`].includes(plain(e.path))) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
     throw new Error('ENOENT')
   })
   let answerApi = () => undefined as void
   const apiAnswered = new Promise<void>(resolve => (answerApi = resolve))
   on('process.run', async (_, e) => {
     if (e.argv[0] !== 'git') return { value: ran(1) }
-    const dir = e.argv[e.argv.indexOf('-C') + 1] ?? ''
+    const dir = plain(e.argv[e.argv.indexOf('-C') + 1] ?? '')
     const top = [API, WEB].find(t => dir === t || dir.startsWith(`${t}/`))
     if (!top) return { value: ran(128) }
     if (top === API) await apiAnswered
