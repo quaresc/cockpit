@@ -52,7 +52,7 @@ pub fn working_in(repo: &str, agents: &Value) -> Vec<String> {
         .flatten()
         .take(AGENTS_AT_MOST)
         .filter_map(|a| {
-            let (handle, cwd) = (a["handle"].as_str()?, a["cwd"].as_str().filter(|c| c.starts_with('/'))?);
+            let (handle, cwd) = (a["handle"].as_str()?, a["cwd"].as_str().filter(|c| c.starts_with('/') || (cfg!(windows) && Path::new(c).is_absolute()))?);
             if !seen.contains_key(cwd) {
                 if looks >= LOOKS_AT_MOST || seen.len() >= AGENTS_AT_MOST * 4 {
                     return None;
@@ -234,7 +234,12 @@ pub fn view(args: &Value, _doc: &dyn Fn(&str) -> Value) -> Value {
             Err(error) => json!({"error": error}),
         };
     }
+    #[cfg(unix)]
     let Some(asked) = args["repo"].as_str().filter(|r| r.starts_with('/')) else { return json!({"error": "no repository: focus an agent working in one"}) };
+    #[cfg(windows)]
+    let asked = args["repo"].as_str().filter(|r| Path::new(r).is_absolute());
+    #[cfg(windows)]
+    let Some(asked) = asked else { return json!({"error": "no repository: focus an agent working in one"}) };
     let Some(repo) = toplevel(asked) else { return json!({"error": format!("{asked} is not in a git repository")}) };
     let scope = args["scope"].as_str().filter(|s| matches!(*s, "branch" | "pr" | "staged" | "unstaged" | "commit")).unwrap_or("uncommitted");
     let branch = args["branch"].as_str().filter(|b| !b.is_empty());
