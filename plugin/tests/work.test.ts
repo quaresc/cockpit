@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+const plain = (path: string) => path.replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
+
 const HOME = '/home/me'
 const REPO = `${HOME}/code/api`
 const CLAUDE_TREE = `${REPO}/.claude/worktrees/fix`
@@ -22,14 +24,14 @@ const git = (args: readonly string[]) => {
 test('a session follows the checkout its tools touch, worktrees included', async ($, on) => {
   on('env.get', (_, e) => ({ value: (e as { name?: string }).name === 'HOME' ? HOME : undefined }))
   on('fs.read', (_, e) => {
-    const path = (e as { path?: string }).path ?? ''
+    const path = plain((e as { path?: string }).path ?? '')
     if (path.endsWith('/.config/cockpit/config.json')) return { value: JSON.stringify({ reposDir: '~/code', tickets: { enabled: false } }) }
     throw new Error('ENOENT')
   })
   on('fs.write', () => ({ value: undefined }))
   on('fs.list', () => ({ value: [] }))
   on('fs.stat', (_, e) => {
-    const path = (e as { path?: string }).path ?? ''
+    const path = plain((e as { path?: string }).path ?? '')
     if (FOLDERS.includes(path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
     throw new Error('ENOENT')
   })
@@ -57,7 +59,7 @@ test('a session follows the checkout its tools touch, worktrees included', async
 test('a session started outside the repos folder follows its own folder again after a visit to another repo', async ($, on) => {
   const OWN = `${HOME}/dotfiles`
   const own = (args: readonly string[]) => {
-    const dir = args[args.indexOf('-C') + 1] ?? ''
+    const dir = plain(args[args.indexOf('-C') + 1] ?? '')
     if (!(dir === OWN || dir.startsWith(`${OWN}/`))) return git(args)
     if (args.includes('--show-toplevel')) return ran(0, `${OWN}\n`)
     if (args.includes('get-url')) return ran(0, 'git@github.com:o/dotfiles.git\n')
@@ -66,14 +68,14 @@ test('a session started outside the repos folder follows its own folder again af
   on('env.get', (_, e) => ({ value: (e as { name?: string }).name === 'HOME' ? HOME : undefined }))
   on('session.cwd', () => ({ value: OWN }))
   on('fs.read', (_, e) => {
-    const path = (e as { path?: string }).path ?? ''
+    const path = plain((e as { path?: string }).path ?? '')
     if (path.endsWith('/.config/cockpit/config.json')) return { value: JSON.stringify({ reposDir: '~/code', tickets: { enabled: false } }) }
     throw new Error('ENOENT')
   })
   on('fs.write', () => ({ value: undefined }))
   on('fs.list', () => ({ value: [] }))
   on('fs.stat', (_, e) => {
-    const path = (e as { path?: string }).path ?? ''
+    const path = plain((e as { path?: string }).path ?? '')
     if ([...FOLDERS, OWN, `${OWN}/herdr`].includes(path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
     throw new Error('ENOENT')
   })
@@ -91,4 +93,44 @@ test('a session started outside the repos folder follows its own folder again af
 
   await $.tool.call({ tool: 'Bash', command: `cd ~/dotfiles/herdr && ls` })
   expect(seen).toEqual({ repo: 'dotfiles', dir: OWN })
+})
+
+test('a session follows a checkout named with backslashes or an MSYS drive path', async ($, on) => {
+  // Off Windows the test kit resolves `F:/code/api` under its working dir: match from the drive on.
+  const drive = (path: string) => plain(path.replace(/^.*[\\/](?=[A-Za-z]:[\\/])/, ''))
+  const WIN = 'F:/code/api'
+  const WIN2 = 'F:/code/web'
+  on('env.get', (_, e) => ({ value: ({ HOME: 'C:/Users/me', OS: 'Windows_NT' } as Record<string, string>)[(e as { name?: string }).name ?? ''] }))
+  on('fs.read', (_, e) => {
+    if (plain((e as { path?: string }).path ?? '').endsWith('/.config/cockpit/config.json')) return { value: JSON.stringify({ reposDir: 'F:/code', tickets: { enabled: false } }) }
+    throw new Error('ENOENT')
+  })
+  on('fs.write', () => ({ value: undefined }))
+  on('fs.list', () => ({ value: [] }))
+  on('fs.stat', (_, e) => {
+    if ([WIN, `${WIN}/src`, WIN2].map(plain).includes(drive((e as { path?: string }).path ?? ''))) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
+    throw new Error('ENOENT')
+  })
+  on('process.run', (_, e) => {
+    if (e.argv[0] !== 'git') return { value: ran(0) }
+    const dir = plain(e.argv[e.argv.indexOf('-C') + 1] ?? '')
+    const top = [WIN, WIN2].find(t => dir === plain(t) || dir.startsWith(`${plain(t)}/`))
+    if (!top) return { value: ran(128, '', 'not a git repository') }
+    if (e.argv.includes('--show-toplevel')) return { value: ran(0, `${top}\n`) }
+    if (e.argv.includes('get-url')) return { value: ran(0, `git@github.com:o/${top.split('/').pop()}.git\n`) }
+    return { value: ran(0) }
+  })
+  on('tool.call', () => ({ result: {} }))
+  let seen: unknown = null
+  on('state.set', ($, e, next) => {
+    const set = e as unknown as { key?: string; value?: unknown }
+    if (set.key === 'work') seen = set.value
+    return next(e)
+  })
+
+  await $.tool.call({ tool: 'Read', file_path: String.raw`F:\code\api\src\a.ts` })
+  expect(seen).toEqual({ repo: 'api', dir: WIN })
+
+  await $.tool.call({ tool: 'Bash', command: 'cd /f/code/web && ls' })
+  expect(seen).toEqual({ repo: 'web', dir: WIN2 })
 })

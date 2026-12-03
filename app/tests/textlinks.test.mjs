@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { linkify, imagesIn, pathOf, fileAndLine, expand } from "../mods/cockpit/textlinks.js";
+import { linkify, linkOf, imagesIn, pathOf, fileAndLine, expand } from "../mods/cockpit/textlinks.js";
 
 test("bare paths and URLs become links, their sentence's punctuation left outside", () => {
   assert.equal(
@@ -37,4 +37,35 @@ test("a clicked path is read back whole, with its line", () => {
   assert.deepEqual(fileAndLine("/r/api/lib/quota.ex:42"), { file: "/r/api/lib/quota.ex", line: 42 });
   assert.deepEqual(fileAndLine("/r/api/README.md"), { file: "/r/api/README.md", line: null });
   assert.equal(expand("~/code/api", "/Users/me"), "/Users/me/code/api");
+});
+
+test("Windows drive and UNC paths link and images remain local", () => {
+  assert.equal(linkify(String.raw`Read C:\acme\api\README.md:12.`), String.raw`Read [C:\acme\api\README.md:12](file:///C:/acme/api/README.md:12).`);
+  assert.equal(linkify("Read `C:/acme/api/README.md`."), "Read [`C:/acme/api/README.md`](file:///C:/acme/api/README.md).");
+  assert.equal(pathOf("file:///C:/acme/api/README.md:12"), "C:/acme/api/README.md:12");
+  assert.deepEqual(fileAndLine(String.raw`C:\acme\api\README.md:12`), { file: String.raw`C:\acme\api\README.md`, line: 12 });
+  assert.equal(pathOf("file://C:/acme/api/README.md"), "C:/acme/api/README.md");
+  assert.deepEqual(imagesIn(String.raw`C:\acme\before.png C:/acme/after.webp \\acme\api\shot.png`, "C:/acme"), [String.raw`C:\acme\before.png`, "C:/acme/after.webp", String.raw`\\acme\api\shot.png`]);
+  assert.equal(linkify(String.raw`Read \\acme\api\README.md`), String.raw`Read [\\acme\api\README.md](file:////acme/api/README.md)`);
+});
+
+test("prose with a drive word, a ratio, a time or a URL holding a drive path stays text", () => {
+  for (const prose of [
+    "Is the C: drive full?",
+    String.raw`Open the C:\ drive`,
+    "a 3/4 cup, a/b and 12:30",
+    "see http://acme.example/C:/api/README.md",
+    "the ratio is 4:3/2",
+    "x:/y",
+  ]) {
+    const out = linkify(prose);
+    assert.ok(!out.includes("file://"), `${prose} -> ${out}`);
+  }
+  assert.equal(linkify("see https://acme.example/C:/api"), "see [https://acme.example/C:/api](https://acme.example/C:/api)");
+  assert.deepEqual(imagesIn("http://acme.example/C:/shot.png"), []);
+});
+
+test("a Windows path with spaces, a dot-dot or a trailing slash links only its first segment run", () => {
+  assert.equal(linkify(String.raw`C:\acme\api\ now`), String.raw`[C:\acme\api](file:///C:/acme/api)\ now`);
+  assert.equal(linkOf(String.raw`C:\acme api\a b.md`), "file:///C:/acme%20api/a%20b.md");
 });

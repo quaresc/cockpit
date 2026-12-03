@@ -11,6 +11,7 @@ import { openCode, openOutside } from "./code.js";
 import { where, statusOf } from "./projects.js";
 import { layoutName } from "./screens.js";
 import { fileIcon } from "./files.js";
+import * as hub from "./hub.js";
 import { MOD } from "./mod.js";
 
 /** The most files read from a project. */
@@ -38,7 +39,7 @@ export function forgetListing(root) {
 /** The project's files, relative to its folder: git's list (tracked and untracked, not ignored), else every file not hidden. */
 async function listFiles(root) {
   const script = 'git -C "$1" ls-files --cached --others --exclude-standard -z 2>/dev/null | head -c 4000000 || true; [ "$(git -C "$1" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || find "$1" -type f -not -path "*/.*" -not -path "*/node_modules/*" 2>/dev/null | head -n 20000 | sed "s|^$1/||" | tr "\\n" "\\0"';
-  const r = await exec("sh", ["-c", script, "goto", root], { timeout: 20_000 });
+  const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(script), "goto", root], { timeout: 20_000 });
   const all = [...new Set(String(r?.stdout ?? "").split("\0").filter(Boolean))];
   return { paths: all.slice(0, MAX_FILES), more: all.length > MAX_FILES };
 }
@@ -122,7 +123,7 @@ export default class Goto {
     if (how === "outside") openOutside(abs, line);
     else if (how === "chat") {
       if (layoutName() === "cockpit-chat") run(`cockpit.chat:insert:@${m.path} `);
-      else exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "copy", `@${m.path}`]).catch(() => {});
+      else cx.write_to_clipboard(`@${m.path}`);
     } else openCode(abs, { line: line ?? undefined, col: col ?? undefined });
     cx.notify();
   }

@@ -122,9 +122,9 @@ export default class Search {
     cx.spawn(async (cx) => {
       let result;
       try {
-        const rg = await exec("sh", ["-c", 'cd "$1" && shift && rg "$@" | head -c 3000000', "grep", root, ...args(q, flags)], { timeout: 20_000 });
+        const rg = await exec(await hub.tool("sh"), ["-c", hub.shellScript('cd "$1" && shift && rg "$@" | head -c 3000000'), "grep", root, ...args(q, flags)], { timeout: 20_000 });
         if (rg.code === 127 || /rg: (command )?not found/.test(rg.stderr ?? "")) {
-          const gg = await exec("sh", ["-c", 'cd "$1" && shift && git "$@" | head -c 3000000', "grep", root, ...gitArgs(q, flags)], { timeout: 20_000 });
+          const gg = await exec(await hub.tool("sh"), ["-c", hub.shellScript('cd "$1" && shift && git "$@" | head -c 3000000'), "grep", root, ...gitArgs(q, flags)], { timeout: 20_000 });
           result = parseGit(gg.stdout, q, flags);
         } else result = parse(rg.stdout);
         if (rg.code === 2 && !result.total) throw new Error((rg.stderr ?? "").trim().split("\n")[0] || "ripgrep failed");
@@ -305,7 +305,7 @@ export default class Search {
     else if (!c.startsWith("search:") || !take(c, key)) return;
     else if ((f = arg("search:open:"))) this.openFile(f);
     else if ((f = arg("search:outside:"))) this.outside(f);
-    else if ((f = arg("search:copy:"))) this.copyText(`${this.root}/${f}`);
+    else if ((f = arg("search:copy:"))) cx.write_to_clipboard(`${this.root}/${f}`);
     else if ((f = arg("search:replace-file:"))) this.preview(cx, { path: f });
     else if ((f = arg("search:dismiss:"))) this.dismiss(f);
     else if ((f = arg("search:ask:"))) this.ask(cx, f);
@@ -318,10 +318,6 @@ export default class Search {
 
   outside(path) {
     openOutside(`${this.root}/${path}`);
-  }
-
-  copyText(text) {
-    exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "copy", text]).catch(() => {});
   }
 
   dismiss(path) {

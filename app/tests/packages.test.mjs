@@ -13,6 +13,15 @@ test("every package is up to date with the mod, and generating it again changes 
   execFileSync("node", ["scripts/packages.mjs", "--check"], { cwd: root, stdio: "pipe" });
 });
 
+// UTF-8 read as Windows-1252 and saved again turns … into three odd letters: Â, Ã or â followed by a byte of the first.
+test("no module of the mod holds text that was read in the wrong encoding", () => {
+  const folder = new URL("app/mods/cockpit/", root);
+  for (const file of readdirSync(folder).filter((f) => f.endsWith(".js"))) {
+    const text = readFileSync(new URL(file, folder), "utf8");
+    assert.doesNotMatch(text, /[ÂÃâ][\u0080-¿ŒœŠšŸŽžƒˆ˜–—‘-„†-•…‰‹›€™]/, file);
+  }
+});
+
 for (const [name, spec] of Object.entries(specs)) {
   const folder = new URL(`packages/${name}/mods/${spec.mod}/`, root);
   const modules = readdirSync(folder).filter((f) => f.endsWith(".js"));

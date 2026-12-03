@@ -1,7 +1,7 @@
 // The cockpit mod's terminal link handler (Herdr 0.1.17): a Cmd-click on a web link in a terminal opens in the person's
 // browser, Herdr's own way, unless `links.open` is "side": then in the side browser beside that terminal.
 
-import { appHome, exec } from "herdr";
+import { appHome, exec, window as win } from "herdr";
 import { installOf, readConfig, optionOf } from "./config.js";
 
 /** What a click asks of cockpit: "side" for the side browser beside its terminal, else null to leave it to Herdr. */
@@ -20,6 +20,10 @@ export function browseArgs(click, install, home = appHome()) {
 export async function handleLink(click) {
   const install = await installOf();
   if (routeOf(click, await readConfig(install), install) !== "side") return "pass";
-  const r = await exec("env", browseArgs(click, install), { timeout: 25_000 }).catch(() => null);
+  const args = browseArgs(click, install);
+  const env = args.slice(0, -3);
+  const r = await (win()?.platform === "windows"
+    ? exec(install.bin, [...env.flatMap((v) => ["--env", v]), "browse", click.link.url], { timeout: 25_000 })
+    : exec("env", args, { timeout: 25_000 })).catch(() => null);
   return r?.code === 0 ? "handled" : "pass";
 }

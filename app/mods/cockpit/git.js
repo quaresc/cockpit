@@ -29,7 +29,7 @@ const MARK_TONE = { A: "success", "?": "success", D: "destructive", U: "warning"
 
 const mono = () => settings().font_family ?? "Menlo";
 const zoom = () => settings().zoom ?? 1;
-const nameOf = (p) => p.slice(p.lastIndexOf("/") + 1);
+const nameOf = (p) => p.split(/[\\/]/).pop();
 const folderOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 
 /** The web page of a remote URL: github.com/acme/api for git@github.com:acme/api.git. */
@@ -252,7 +252,7 @@ export default class Git {
         const raw = await this.git(["diff", ...(staged ? ["--cached"] : []), "--no-color", "--no-ext-diff", "--", sel.path]);
         const patch = hunkPatch(raw.stdout, n);
         if (!patch) return { code: 1, stderr: "That hunk is gone: look again" };
-        return exec("sh", ["-c", 'printf "%s" "$1" | git apply --cached $2 -', "apply", patch, staged ? "-R" : ""], { cwd: this.root });
+        return exec(await hub.tool("sh"), ["-c", hub.shellScript('printf "%s" "$1" | git apply --cached $2 -'), "apply", patch, staged ? "-R" : ""], { cwd: this.root });
       },
     ], { done: staged ? "Unstaging…" : "Staging…" });
   }
@@ -324,7 +324,7 @@ export default class Git {
       this.confirm(`Set ${nameOf(a)} aside?`, "Its changes go to a stash of their own: git stash pop brings them back.", "Set aside", (cx) => this.discard(a, untracked, cx));
     } else if ((a = arg("git:open:"))) this.openFile(a);
     else if ((a = arg("git:outside:"))) this.outside(a);
-    else if ((a = arg("git:copy:"))) this.copyText(a);
+    else if ((a = arg("git:copy:"))) cx.write_to_clipboard(a);
     else if ((a = arg("git:checkout:"))) this.askCheckout(a);
     else if ((a = arg("git:branch-from:"))) this.startBranch(a);
     else if (c === "git:new-branch") this.startBranch(null);
@@ -338,10 +338,6 @@ export default class Git {
 
   outside(path) {
     openOutside(`${this.root}/${path}`);
-  }
-
-  copyText(text) {
-    exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "copy", text]).catch(() => {});
   }
 
   startBranch(from) {
@@ -759,7 +755,7 @@ export default class Git {
               .font_family(mono())
               .tooltip("Copy the sha")
               .on_click((_e, cx) => {
-                exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "copy", c.sha]).catch(() => {});
+                cx.write_to_clipboard(c.sha);
                 this.toasts.push(cx, "Sha copied", { kind: "success", ms: 1500 });
               })
               .child(c.sha.slice(0, 7))

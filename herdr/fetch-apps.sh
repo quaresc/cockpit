@@ -6,9 +6,11 @@
 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 cd "$(dirname "$0")" || exit 1
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' herdr-plugin.toml)
+exe=cockpit
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=cockpit.exe ;; esac
 [ -n "$version" ] || exit 0
 [ "$(cat bin/.version 2>/dev/null)" = "$version" ] && exit 0
-[ -x tui/target/release/cockpit ] && exit 0
+[ -x "tui/target/release/$exe" ] && exit 0
 here=$(pwd -P)
 
 # The binaries of earlier installs, newest first: the one the link names, and herdr's other folders for the plugin.
@@ -17,7 +19,7 @@ earlier() {
   # shellcheck disable=SC2086  # the siblings' pattern expands here
   ls -t "$HOME/.config/cockpit/herdr/bin/.version" $siblings 2>/dev/null | while IFS= read -r noted; do
     bin=$(cd "$(dirname "$noted")" && pwd -P)
-    [ "$bin" = "$here/bin" ] || [ ! -x "$bin/cockpit" ] || printf '%s\n' "$bin/cockpit"
+    [ "$bin" = "$here/bin" ] || [ ! -x "$bin/$exe" ] || printf '%s\n' "$bin/$exe"
   done
 }
 
@@ -26,7 +28,7 @@ spaces=$IFS
 IFS='
 '
 # shellcheck disable=SC2046  # one binary per line, whatever spaces its path holds
-set -- bin/cockpit $(earlier)
+set -- "bin/$exe" $(earlier)
 IFS=$spaces
 for binary do
   [ -x "$binary" ] || continue
@@ -42,6 +44,7 @@ case "$(uname -s) $(uname -m)" in
   "Darwin x86_64") target=x86_64-apple-darwin ;;
   "Linux x86_64") target=x86_64-unknown-linux-gnu ;;
   "Linux aarch64" | "Linux arm64") target=aarch64-unknown-linux-gnu ;;
+  MINGW*" x86_64" | MSYS*" x86_64" | CYGWIN*" x86_64") target=x86_64-pc-windows-msvc ;;
   *) exit 0 ;;
 esac
 
@@ -72,7 +75,7 @@ want=$(cut -d ' ' -f 1 "$tmp/$file.sha256")
 got=$({ sha256sum "$tmp/$file" 2>/dev/null || shasum -a 256 "$tmp/$file"; } | cut -d ' ' -f 1)
 [ -n "$want" ] && [ "$want" = "$got" ] || fail "checksum mismatch"
 mkdir "$tmp/bin" && tar -xzf "$tmp/$file" -C "$tmp/bin" 2>/dev/null || fail "unreadable archive"
-[ -f "$tmp/bin/cockpit" ] || fail "no cockpit binary in the archive"
+[ -f "$tmp/bin/$exe" ] || fail "no cockpit binary in the archive"
 chmod +x "$tmp"/bin/*
 printf '%s\n' "$version" > "$tmp/bin/.version"
 rm -rf bin && mv "$tmp/bin" bin

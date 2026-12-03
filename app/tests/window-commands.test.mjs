@@ -845,6 +845,7 @@ const mark = (f) => ({ effects: f.effects.length, acts: f.acts.length, requests:
 /** A command broadcast to every view and the runner, as main.js does, with or without a key. */
 async function dispatch(f, v, layout, command, key) {
   const { cx, settled } = context();
+  cx.write_to_clipboard = (text) => f.effects.push(["clipboard", text]);
   for (const [name, view] of Object.entries(v.all)) {
     // The top bar is the reading layout's runner; Cockpit's, the status bar, only runs the window's commands.
     if (name === "top" && layout !== "cockpit-chat") continue;
