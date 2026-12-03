@@ -410,9 +410,15 @@ fn on_shutdown() {
         std::process::exit(0);
     }
     platform::on_console_shutdown(finish);
-    std::thread::spawn(|| {
+    let left_over = cockpit_core::hub::stopped_file().exists();
+    std::thread::spawn(move || {
         loop {
             if cockpit_core::hub::stopped_file().exists() {
+                if left_over {
+                    eprintln!("cockpit hub: stopped by a leftover cockpit hub stop marker: run cockpit hub start");
+                } else {
+                    eprintln!("cockpit hub: stopping on cockpit hub stop");
+                }
                 finish();
             }
             std::thread::sleep(Duration::from_millis(250));

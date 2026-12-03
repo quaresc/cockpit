@@ -200,6 +200,19 @@ fn a_second_start_keeps_the_first_hub_and_exits() {
 }
 
 #[test]
+fn a_hub_started_over_the_stop_marker_says_why_it_exits() {
+    let sandbox = Sandbox::new();
+    let cache = sandbox.discovery().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("hub.stopped"), b"").unwrap();
+    let mut hub = Process(sandbox.command("hub").stderr(Stdio::piped()).spawn().unwrap());
+    assert!(hub.wait(Duration::from_secs(10)).success());
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut hub.0.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(stderr.contains("run cockpit hub start"));
+}
+
+#[test]
 fn local_clients_authenticate_ping_and_subscribe_without_forcing_the_app_frontend() {
     let sandbox = Sandbox::new();
     let (_hub, info) = sandbox.start("60");
