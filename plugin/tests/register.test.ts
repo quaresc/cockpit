@@ -80,3 +80,34 @@ test('a checkout a tool moved the session to outlives the slower lookup of the f
 
   expect(checkout).toEqual({ repo: 'web', dir: WEB })
 })
+
+test("a user's own /todo keeps the name: the session still starts and their command runs", async ($, on) => {
+  const clock = mock.clock(on)
+  mock.env(on, { HOME: '/home/me' })
+  const commands: string[] = []
+  const writes: string[] = []
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
+  on('command.register', (_, e) => {
+    if (e.name === 'todo') throw new Error("/todo refused: it is the user's /todo")
+    commands.push(e.name)
+    return { value: { command: e.name } }
+  })
+  on('command.run', () => ({ text: 'their own /todo' }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.write', (_, e) => {
+    writes.push(e.path)
+    return { value: undefined }
+  })
+  on('session.usage', () => new Promise(() => undefined))
+  on('process.run', () => new Promise(() => undefined))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  let outcome: unknown = 'still starting'
+  void $.session.start({ cwd: '/repos/api', surface: 'terminal', isInteractive: true }).then(result => (outcome = result))
+  await clock.settle()
+
+  expect(outcome).toEqual({ cwd: '/repos/api' })
+  expect(commands).toEqual(['cockpit'])
+  expect((await $.command.run({ command: 'todo', args: 'hello' })).text).toBe('their own /todo')
+  expect(writes.filter(p => p.endsWith('todo.md'))).toEqual([])
+})
