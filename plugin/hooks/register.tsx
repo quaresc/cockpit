@@ -46,9 +46,8 @@ const stopTimers = () => {
   timers = []
 }
 
-// How the session started: a /clear raises no session.start, so its work starts again from this once the new one loads.
+// How the session started: a /clear raises no session.start, so its work starts again from this under the new session.
 let started: SessionStartInput | undefined
-let cleared = false
 // Whether /todo is cockpit's: a user's own /todo command or skill keeps the name, and theirs runs.
 let ownsTodo = false
 
@@ -60,17 +59,6 @@ export const register: Register = on => {
     await begin($, e)
     return next(e)
   })
-
-  // The session a /clear starts is bound here, with no session.start of its own.
-  on('session.load', async ($, e, next) => {
-    const loaded = await next(e)
-    if (cleared && loaded.id && started) {
-      cleared = false
-      await begin($, started).catch(() => undefined)
-    }
-    return loaded
-  })
-    .catch(($, e, next) => (next.called ? next(e) : { skip: 'cockpit could not follow the new session' }))
 
   // The to-do list is ~/.config/cockpit/todo.md, Markdown checkboxes the herdr to-do app also edits.
   on('command.run', { command: 'todo' }, async ($, e, next) => {
@@ -184,7 +172,6 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     stopTimers()
-    cleared = e.reason === 'clear'
     await forget($).catch(() => undefined)
     // A /clear keeps the process: what the old conversation worked on must not follow the new one.
     if (e.reason === 'clear') {
@@ -199,7 +186,11 @@ export const register: Register = on => {
     const here = await herdrHere($).catch(() => undefined)
     if (here) void clearRows($, here.pane)
     await forgetFacts($, here?.pane).catch(() => undefined)
-    return next(e)
+    const ended = await next(e)
+    // The process goes on under a new session id once this returns: its work starts again a beat later.
+    const from = started
+    if (e.reason === 'clear' && from) void $.clock.sleep(1_000).then(() => begin($, from)).catch(() => undefined)
+    return ended
   })
 }
 
