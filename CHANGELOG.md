@@ -5,7 +5,7 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
-## Unreleased
+## 1.10.1 (2026-12-07)
 
 - Fix: Home's agent cards show their CPU and memory chip (#154)
 - Fix: a /todo or /cockpit of your own keeps working beside cockpit, and the session's refreshes still start (#154)
