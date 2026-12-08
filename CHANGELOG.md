@@ -5,6 +5,13 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## Unreleased
+
+- Fix: an idle agent's row no longer shows the branch, PR and CI another session switched its checkout to (#158)
+- Fix: an agent that moved to another checkout keeps the path of its own transcript (#158)
+- Fix: past 60 review requests, the inbox leaves out the oldest instead of a set picked by relevance (#158)
+- Fix: Windows updates delete the folders they replace instead of leaving about 3 MB behind each time (#156)
+
 ## 1.10.1 (2026-12-07)
 
 - Fix: Home's agent cards show their CPU and memory chip (#154)

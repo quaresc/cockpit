@@ -6,7 +6,7 @@ import { maybeBrief } from './brief'
 import { processRequests, refreshCi } from './ci'
 import { recordCost, startCosts } from './costs'
 import { DRAWING_SECTION, type Turn, artifactRefusal, freshTurn, nextTurn, pageRefusal, subagentTurn } from './drawing'
-import { forgetFacts, reportFacts } from './facts'
+import { forgetFacts, reportFacts, startFacts } from './facts'
 import { cacheDir, home, loadConfig, todoAdded, todoItems } from './config'
 import { refreshMail } from './mail'
 import { CHANGES_SPEC, CHANGES_TOOL_FULL, HEALTH_SPEC, HEALTH_TOOL_FULL, READ_SPEC, READ_TOOL_FULL, SEARCH_SPEC, SEARCH_TOOL_FULL, changesArgs, find, healthArgs, readArgs, searchArgs } from './find'
@@ -20,7 +20,7 @@ import { registerSettings, registerSettingsCommand } from './settings'
 import { SHOW_SPEC, SHOW_TOOL_FULL, collectAnswers, commandsOf, isBlueprintFile, refreshSources, show } from './show'
 import { clearRows, closeIdleBrowsers, notifyFinished, reportSide, reportUsage } from './sidebar'
 import { checkUpdate, forget, heartbeat } from './upkeep'
-import { branchOf, seedWork, trackWork } from './work'
+import { branchOf, noteBranch, seedWork, trackWork } from './work'
 
 const links = atom({ plugin: 'cockpit', key: 'links' } as const, null)
 const sidePage = atom({ plugin: 'cockpit', key: 'sidePage' } as const, null)
@@ -140,7 +140,9 @@ export const register: Register = on => {
     await trackWork($, e as unknown as Record<string, unknown>).catch(() => undefined)
     const done = activityOf(String(e.tool), e as unknown as Record<string, unknown>, (await read($, work))?.dir ?? '')
     if (done && e.agentId === undefined) void hereSoon($).then(here => logActivity($, here?.tab, done)).catch(() => undefined)
-    return next(e)
+    const result = await next(e)
+    await noteBranch($, e as unknown as Record<string, unknown>).catch(() => undefined)
+    return result
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -212,6 +214,7 @@ async function begin($: EngineInterface, e: SessionStartInput) {
   ])
   // The session starts without waiting on these: the cost baseline and the checkout lookup run git and engine calls.
   void startCosts($).catch(() => undefined)
+  startFacts(e.cwd)
   const seeded = seedWork($, e.cwd).catch(() => undefined)
   fetch(60_000, () => void refreshMail($).catch(() => undefined))
   fetch(60_000, () => void refresh($, false).then(() => maybeBrief($)).catch(() => undefined))

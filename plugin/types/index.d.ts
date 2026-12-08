@@ -99,7 +99,8 @@ export type CiRun = {
 // `by`: who read it, the hub or this plugin, beside when (`at`).
 export type CiState = { at: number; runs: CiRun[]; error?: string; version?: number; by?: 'hub' | 'plugin' }
 
-export type Work = { repo: string; dir: string }
+// The branch as this session last saw it there, '' for none.
+export type Work = { repo: string; dir: string; branch?: string }
 
 export type Meeting = {
   id: string

@@ -47,13 +47,13 @@ test('a session follows the checkout its tools touch, worktrees included', async
   const work = async () => seen
 
   await $.tool.call({ tool: 'Read', file_path: `${REPO}/src/a.ts` })
-  expect(await work()).toEqual({ repo: 'api', dir: REPO })
+  expect(await work()).toEqual({ repo: 'api', dir: REPO, branch: 'main' })
 
   await $.tool.call({ tool: 'Edit', file_path: `${CLAUDE_TREE}/src/a.ts`, old_string: 'a', new_string: 'b' })
-  expect(await work()).toEqual({ repo: 'api', dir: CLAUDE_TREE })
+  expect(await work()).toEqual({ repo: 'api', dir: CLAUDE_TREE, branch: 'me/eng-4' })
 
   await $.tool.call({ tool: 'Bash', command: `cd ~/.herdr/worktrees/api/me-eng-4/src && ls` })
-  expect(await work()).toEqual({ repo: 'api', dir: HERDR_TREE })
+  expect(await work()).toEqual({ repo: 'api', dir: HERDR_TREE, branch: 'me/eng-4' })
 })
 
 test('a session started outside the repos folder follows its own folder again after a visit to another repo', async ($, on) => {
@@ -89,10 +89,10 @@ test('a session started outside the repos folder follows its own folder again af
   })
 
   await $.tool.call({ tool: 'Read', file_path: `${REPO}/src/a.ts` })
-  expect(seen).toEqual({ repo: 'api', dir: REPO })
+  expect(seen).toEqual({ repo: 'api', dir: REPO, branch: 'main' })
 
   await $.tool.call({ tool: 'Bash', command: `cd ~/dotfiles/herdr && ls` })
-  expect(seen).toEqual({ repo: 'dotfiles', dir: OWN })
+  expect(seen).toEqual({ repo: 'dotfiles', dir: OWN, branch: 'main' })
 })
 
 test('a session follows a checkout named with backslashes or an MSYS drive path', async ($, on) => {
@@ -129,8 +129,52 @@ test('a session follows a checkout named with backslashes or an MSYS drive path'
   })
 
   await $.tool.call({ tool: 'Read', file_path: String.raw`F:\code\api\src\a.ts` })
-  expect(seen).toEqual({ repo: 'api', dir: WIN })
+  expect(seen).toEqual({ repo: 'api', dir: WIN, branch: '' })
 
   await $.tool.call({ tool: 'Bash', command: 'cd /f/code/web && ls' })
-  expect(seen).toEqual({ repo: 'web', dir: WIN2 })
+  expect(seen).toEqual({ repo: 'web', dir: WIN2, branch: '' })
+})
+
+test("a checkout's branch is the one this session last saw there, not one another session switched it to", async ($, on) => {
+  // The branch git answers now: another session sharing the checkout switches it.
+  let checkedOut = 'me/eng-1'
+  let own = `${HOME}/code`
+  on('env.get', (_, e) => ({ value: (e as { name?: string }).name === 'HOME' ? HOME : undefined }))
+  on('session.cwd', () => ({ value: own }))
+  on('fs.read', (_, e) => {
+    const path = plain((e as { path?: string }).path ?? '')
+    if (path.endsWith('/.config/cockpit/config.json')) return { value: JSON.stringify({ reposDir: '~/code', tickets: { enabled: false } }) }
+    throw new Error('ENOENT')
+  })
+  on('fs.write', () => ({ value: undefined }))
+  on('fs.list', () => ({ value: [] }))
+  on('fs.stat', (_, e) => {
+    const path = plain((e as { path?: string }).path ?? '')
+    if (FOLDERS.includes(path)) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false } }
+    throw new Error('ENOENT')
+  })
+  on('process.run', (_, e) => ({ value: e.argv[0] !== 'git' ? ran(0) : e.argv.includes('--show-current') ? ran(0, `${checkedOut}\n`) : git(e.argv) }))
+  on('tool.call', () => ({ result: {} }))
+  let seen: unknown = null
+  on('state.set', ($, e, next) => {
+    const set = e as unknown as { key?: string; value?: unknown }
+    if (set.key === 'work') seen = set.value
+    return next(e)
+  })
+
+  await $.tool.call({ tool: 'Bash', command: 'git -C ~/code/api status --short' })
+  expect(seen).toEqual({ repo: 'api', dir: REPO, branch: 'me/eng-1' })
+
+  checkedOut = 'me/eng-2'
+  await $.tool.call({ tool: 'Bash', command: 'ls /tmp' })
+  expect(seen).toEqual({ repo: 'api', dir: REPO, branch: 'me/eng-1' })
+
+  await $.tool.call({ tool: 'Bash', command: 'git -C ~/code/api log -1' })
+  expect(seen).toEqual({ repo: 'api', dir: REPO, branch: 'me/eng-2' })
+
+  // In a session started in the checkout, a command naming no path runs there.
+  own = REPO
+  checkedOut = 'me/eng-3'
+  await $.tool.call({ tool: 'Bash', command: 'git switch -c me/eng-3' })
+  expect(seen).toEqual({ repo: 'api', dir: REPO, branch: 'me/eng-3' })
 })

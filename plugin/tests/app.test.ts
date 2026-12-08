@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { forgetFacts, reportFacts, transcriptPath } from '../hooks/facts'
+import { forgetFacts, reportFacts, startFacts, transcriptPath } from '../hooks/facts'
 import { exportAppPane, findTerminal, frontendOf, herdrHere } from '../hooks/herdr'
 import type { AppSpace } from '../hooks/herdr'
 import { isBrowserTerminal } from '../hooks/sidebar'
@@ -130,4 +130,14 @@ test('a session on another account names its config folder, and its transcript i
   const facts = patches.at(-1)!['app:t4'] as Record<string, unknown>
   expect(facts.configDir).toBe('/home/me/.claude-work')
   expect(facts.transcript).toBe('/home/me/.claude-work/projects/-repos-api/s1.jsonl')
+})
+
+test('a session following another checkout keeps the transcript of the folder it started in', async () => {
+  const { $, patches } = fake({ HC_TERMINAL_ID: 't5' })
+  const here = { pane: 'app:t5', tab: 'tb1', space: 'sp1', frontend: 'app' as const, terminal: 't5', paneId: 'p5' }
+  startFacts('/repos')
+  await reportFacts($, here, { cwd: '/repos/api' })
+  const facts = patches.at(-1)!['app:t5'] as Record<string, unknown>
+  expect(facts.cwd).toBe('/repos/api')
+  expect(facts.transcript).toBe('/home/me/.claude/projects/-repos/s1.jsonl')
 })
