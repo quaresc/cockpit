@@ -78,7 +78,7 @@ test('a checkout a tool moved the session to outlives the slower lookup of the f
   answerApi()
   await clock.settle()
 
-  expect(checkout).toEqual({ repo: 'web', dir: WEB })
+  expect(checkout).toEqual({ repo: 'web', dir: WEB, branch: 'feat' })
 })
 
 test("a user's own /todo keeps the name: the session still starts and their command runs", async ($, on) => {

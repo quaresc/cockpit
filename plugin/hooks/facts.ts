@@ -40,6 +40,12 @@ const STALE_MS = 60_000
 
 let known: Partial<Facts> = {}
 let sent = { handle: '', body: '', at: 0 }
+// The folder the session started in, which names its transcript's folder whatever checkout it follows since.
+let startedIn: string | undefined
+
+export function startFacts(cwd: string) {
+  startedIn = cwd
+}
 
 // Where Claude keeps a conversation: under its config folder, in a folder named after the working directory, every
 // other character a dash.
@@ -54,8 +60,9 @@ export async function reportFacts($: $, here: Here | undefined, change: Partial<
   const session = await $.session.id()
   const cwd = known.cwd ?? (await $.session.cwd()) ?? null
   const configDir = await claudeDir($)
+  const folder = startedIn ?? (await $.session.cwd()) ?? cwd
   const facts: Facts = {
-    transcript: cwd ? transcriptPath(configDir, cwd, session) : null,
+    transcript: folder ? transcriptPath(configDir, folder, session) : null,
     repo: null, branch: null, ticket: null, page: null, pageTitle: null, context: null, cost: null, account: null,
     pr: null, ci: null, clash: null, views: [], last: null,
     ...known,

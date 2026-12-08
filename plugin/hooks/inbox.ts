@@ -37,12 +37,13 @@ const MY_PR_FIELDS = `__typename ... on PullRequest { ${PR_BASE} commits(last: 1
 
 const mergedSince = () => new Date(Date.now() - 30 * DAY_MS).toISOString().slice(0, 10)
 
-// My own PRs are limited to the configured organization when there is one.
+// My own PRs are limited to the configured organization when there is one. Review requests come newest first, so past
+// a page the oldest are left out rather than a set GitHub ranks by relevance.
 const query = (org: string) => {
   const scope = org ? ` org:${org.replace(/[^A-Za-z0-9_.-]/g, '')}` : ''
   return `query {
-  review: search(query: "is:pr is:open archived:false review-requested:@me", type: ISSUE, first: 60) { nodes { ${PR_FIELDS} } }
-  direct: search(query: "is:pr is:open archived:false user-review-requested:@me", type: ISSUE, first: 50) { nodes { ... on PullRequest { url } } }
+  review: search(query: "is:pr is:open archived:false review-requested:@me sort:updated-desc", type: ISSUE, first: 60) { nodes { ${PR_FIELDS} } }
+  direct: search(query: "is:pr is:open archived:false user-review-requested:@me sort:updated-desc", type: ISSUE, first: 50) { nodes { ... on PullRequest { url } } }
   mine: search(query: "is:pr is:open archived:false author:@me${scope}", type: ISSUE, first: 30) { nodes { ${MY_PR_FIELDS} } }
   merged: search(query: "is:pr is:merged author:@me${scope} merged:>=${mergedSince()}", type: ISSUE, first: 50) {
     nodes { ... on PullRequest { number url headRefName headRefOid mergedAt repository { name nameWithOwner } mergeCommit { oid } } } }
