@@ -66,7 +66,7 @@ impl Staging {
 
 /// Windows renames a running exe aside but cannot replace it or its folder, so bin/ changes file by file: each old file
 /// goes to `<name>.old-<pid>-<nanos>`, the new one takes its name, and .version goes in last so a half-done update is
-/// redone at the next check. Files only: a release holds binaries, no folders.
+/// redone at the next check. A folder (app/, browser/) goes aside whole, like a file.
 #[cfg(windows)]
 fn swap_files(staging: &Path, bin: &Path) -> Result<(), String> {
     let mut names = Vec::new();
@@ -100,7 +100,7 @@ fn is_aside(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().contains(".old-")
 }
 
-/// Renames a file to a name of its own beside it, which works while it runs.
+/// Renames a file or folder to a name of its own beside it, which works for a running exe.
 #[cfg(windows)]
 fn set_aside(path: &Path) -> Result<PathBuf, String> {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -111,13 +111,16 @@ fn set_aside(path: &Path) -> Result<PathBuf, String> {
     Ok(aside)
 }
 
-/// Deletes the files set aside in `bin`; one still running stays for the next try.
+/// Deletes the files and folders set aside in `bin`; what is still running or open stays for the next try.
 #[cfg(windows)]
 pub(crate) fn remove_aside(bin: &Path) {
     let Ok(entries) = std::fs::read_dir(bin) else { return };
     for entry in entries.flatten() {
         if is_aside(&entry.file_name()) {
-            let _ = std::fs::remove_file(entry.path());
+            let _ = match entry.file_type() {
+                Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(entry.path()),
+                _ => std::fs::remove_file(entry.path()),
+            };
         }
     }
 }
