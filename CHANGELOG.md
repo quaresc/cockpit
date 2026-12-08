@@ -5,7 +5,7 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
-## Unreleased
+## 1.10.2 (2026-12-08)
 
 - Fix: an idle agent's row no longer shows the branch, PR and CI another session switched its checkout to (#158)
 - Fix: an agent that moved to another checkout keeps the path of its own transcript (#158)
