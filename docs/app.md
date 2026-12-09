@@ -595,7 +595,7 @@ went into (a file written, a `cd`, a path under its folder in a command), never 
 with its folder (`cockpit.panel.where`); Files lists the folder as a tree opened down to each of them, marked, with a
 repository outside the folder listed above it, every changed file marked by its git status and what git ignores dimmed
 (`git check-ignore`); a filter finds any file of the project (Go to file's listing and ranking), a menu makes, renames,
-duplicates (each refusing to overwrite) and trashes files (Finder's Trash), and the file open in the editor is marked
+duplicates (each refusing to overwrite) and trashes files (Finder's Trash, or the Recycle Bin on Windows), and the file open in the editor is marked
 (revealed on `cockpit.files.reveal`). A watch on the folder reads the tree again after a change. Git shows one
 repository at a time (pills switch between them): Work lists the conflicts, the staged and the unstaged files with
 their line counts, stages and unstages a file (hover `+`/`−`) or a hunk (a click on its header in the diff below, `git
