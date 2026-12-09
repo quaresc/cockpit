@@ -1,10 +1,17 @@
 # Cockpit hub
 
-Your day beside your agents: inbox, releases, runbooks, routines, to-dos, mail and meetings, one view each, in a block or a tab.
+**Your PRs, releases, mail and meetings, beside your agents.**
 
 ![Cockpit hub](preview.png)
 
 A mod for the [Herdr app](https://herdr.dev), part of [cockpit](https://github.com/quaresc/cockpit).
+
+## What you get
+
+- **Inbox**: reviews asked of you, your PRs with their CI, and your tickets.
+- **Releases**: what shipped today, alerts and errors per app.
+- **Runbooks and routines**: the steps to ship, and agents that run on a schedule.
+- **Mail, meetings and to-dos**, each with its actions one key away.
 
 ## Add it
 

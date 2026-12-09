@@ -1,10 +1,18 @@
 # Cockpit links
 
-The links of the agent in view, as a bar under your window: its branch, PR, ticket, CI run, deploy, design and Slack thread, one click away.
+**Every link of a session, one click away.**
 
 ![Cockpit links](preview.png)
 
 A mod for the [Herdr app](https://herdr.dev), part of [cockpit](https://github.com/quaresc/cockpit).
+
+## What you get
+
+- **A bar under your window** with the links of the session in view: its PR, ticket, CI run, deploy, design, chat
+  thread and dashboards, one chip each.
+- **Supported tools**: GitHub, GitLab, Bitbucket, Azure DevOps · Linear, Jira, Asana, ClickUp, Shortcut, Trello ·
+  GitHub Actions, CircleCI, ArgoCD, Vercel · Figma, Miro, Excalidraw, Notion, Confluence, Google Docs, Loom · Slack,
+  Teams, Discord · Sentry, Datadog, Grafana, PagerDuty, incident.io, Metabase, PostHog.
 
 ## Add it
 

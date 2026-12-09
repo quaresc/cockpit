@@ -1,0 +1,89 @@
+<!-- The Cockpit card's panels, drawn rather than cropped from screenshots: each shows one feature at a glance. -->
+
+
+<!-- Unified chat -->
+<div class="pn chat" style="left:26px;top:196px;width:766px;height:704px">
+  <div class="tabs">
+    <div class="tab on"><span class="dot" style="background:#e8a33c"></span><b>Daily quotas</b><span class="who">Claude</span></div>
+    <div class="tab"><span class="dot" style="background:#6c9cf0"></span>Quota banner<span class="who">Codex</span></div>
+    <div class="tab"><span class="dot" style="background:#7fe0a2"></span>Search<span class="who">Claude</span></div>
+  </div>
+  <div class="conv">
+    <div class="me">Make the daily quota configurable per plan, and keep today's limit as the default.</div>
+    <div class="it">Done. Each plan now has its own daily limit, 200 by default, and the quota tests pass. Want the banner to show what's left?</div>
+    <div class="me">Yes, and say when it resets.</div>
+    <div class="working"><span class="spin"></span>Working for 1m 12s</div>
+  </div>
+  <div class="composer">
+    <div class="ph">Ask anything, @ to mention files, / for commands</div>
+    <div class="bar"><span>+</span><span class="auto">⚡ Auto ⌄</span><span>◎ Focus</span><span class="dim">▭ api</span><span class="grow"></span><span>Opus 5.5 ⌄</span><span>High ⌄</span><span class="send">↑</span></div>
+  </div>
+</div>
+<div class="tag" style="left:44px;top:176px">Unified chat</div>
+
+<!-- Review -->
+<div class="pn diff" style="left:814px;top:196px;width:370px;height:236px"><div class="in">
+  <div class="file mono"><span>src/api.ts</span><span><span style="color:#9ef0b8">+3</span> <span style="color:#ff9d90">−4</span></span></div>
+  <div class="l del mono">- return { status: 200 };</div>
+  <div class="l add mono">+ return { status: 200, left };</div>
+  <div class="note">Name it <span class="mono">remainingToday</span>?<div class="dim" style="font-size:15px;margin-top:2px">Sent to the agent</div></div>
+</div></div>
+<div class="tag" style="left:832px;top:176px">Review</div>
+
+<!-- Browser -->
+<div class="pn web" style="left:1204px;top:196px;width:370px;height:236px">
+  <div class="chrome"><span class="dot" style="background:#5a5a60"></span><span class="url">localhost:5173/search</span></div>
+  <div class="page"><h3>Talent search</h3><div style="font-size:16px;color:#6b6862">2.4M profiles</div><div class="warn">20 of 20 searches today</div></div>
+  <div class="pin" style="left:320px;top:150px">1</div>
+  <div class="sticky" style="left:110px;top:190px">Hides the button on mobile</div>
+</div>
+<div class="tag" style="left:1222px;top:176px">Browser</div>
+
+<!-- Runbooks -->
+<div class="pn" style="left:814px;top:466px;width:370px;height:226px"><div class="in list">
+  <div class="row"><b>ENG-412 · Daily quotas</b><span class="dim">2 of 4</span></div>
+  <div class="row"><span>Merge api#2198</span><span class="chip ok">✓ merged</span></div>
+  <div class="row"><span>Deploy api</span><span class="chip run">● CI running</span></div>
+  <div class="row"><span>Backfill quotas</span><span class="chip idle">▶ Run</span></div>
+</div></div>
+<div class="tag" style="left:832px;top:446px">Runbooks</div>
+
+<!-- Routines -->
+<div class="pn" style="left:1204px;top:466px;width:370px;height:226px"><div class="in list">
+  <div class="row"><span>Morning sweep <span class="dim">· 9:00</span></span><span class="chip ok">done</span></div>
+  <div class="row"><span>Fix lint <span class="dim">· CI fails</span></span><span class="chip run">running</span></div>
+  <div class="row"><span>Pull my notes <span class="dim">· 30 min</span></span><span class="chip idle">in 12 min</span></div>
+  <div class="row"><span class="dim">This week</span><span>6 runs · $0.64</span></div>
+</div></div>
+<div class="tag" style="left:1222px;top:446px">Routines</div>
+
+<!-- Inbox -->
+<div class="pn" style="left:814px;top:726px;width:370px;height:174px"><div class="in list" style="gap:10px">
+  <div class="row"><span class="mono">api#2198</span><span class="chip ok">Ready to merge</span></div>
+  <div class="row"><span class="mono">web#1836</span><span class="chip run">Waiting on checks</span></div>
+  <div class="row"><span class="mono">web#1838</span><span class="chip bad">CI failing</span></div>
+</div></div>
+<div class="tag" style="left:832px;top:706px">Inbox</div>
+
+<!-- Charts and usage limits -->
+<div class="pn" style="left:1204px;top:726px;width:176px;height:174px"><div class="in" style="padding:40px 14px 10px">
+  <div style="font-size:15px" class="dim">API calls / hour</div>
+  <svg width="148" height="100" viewBox="0 0 148 100"><path d="M0 86 L20 56 L40 44 L60 48 L80 74 L100 62 L120 30 L148 40 L148 100 L0 100 Z" fill="#4a64c9"/><path d="M0 86 L20 56 L40 44 L60 48 L80 74 L100 62 L120 30 L148 40" fill="none" stroke="#7fe0a2" stroke-width="3"/></svg>
+</div></div>
+<div class="tag" style="left:1214px;top:706px">Charts</div>
+<div class="pn" style="left:1398px;top:726px;width:176px;height:174px"><div class="in list" style="padding:40px 14px 10px;gap:7px;font-size:15px">
+  <div>Claude 5h</div><div class="bar2"><i style="width:64%"></i></div>
+  <div>Claude 7d</div><div class="bar2"><i style="width:38%"></i></div>
+  <div>Codex 7d</div><div class="bar2"><i style="width:12%;background:#6c9cf0"></i></div>
+</div></div>
+<div class="tag" style="left:1408px;top:706px">Limits</div>
+
+<!-- Links -->
+<div class="pn" style="left:26px;top:930px;width:930px;height:58px"><div class="links">
+  <span class="mono dim">⎇ me/eng-412-daily-quotas</span><span style="flex:1"></span>
+  <span class="b">GitHub</span><span class="b">Linear</span><span class="b"><span style="color:#7fe0a2">●</span> CI</span><span class="b">Figma</span><span class="b">Slack</span><span class="b">Datadog</span>
+</div></div>
+<div class="tag" style="left:44px;top:910px">Links</div>
+
+<!-- What the card leaves out -->
+<div class="tag" style="right:34px;left:auto;top:918px;font-size:30px;padding:10px 22px;transform:rotate(-3deg)">+ many more</div>
