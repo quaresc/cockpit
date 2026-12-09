@@ -1,0 +1,58 @@
+<!-- The Browser card's panels: the agent's page with your note on it, and the note reaching the agent. -->
+<style>
+  .bw .tabs { display: flex; align-items: center; gap: 10px; padding: 40px 16px 0; background: #232326; }
+  .bw .t { padding: 8px 16px; border-radius: 10px 10px 0 0; background: #303034; color: #e9e6e1; font-size: 17px; }
+  .bw .bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px 12px; background: #303034; }
+  .bw .u { flex: 1; background: #1f1f22; color: #d9d6d1; border-radius: 8px; padding: 8px 14px; font-size: 19px; }
+  .bw .ic { color: #b9b6b0; font-size: 20px; }
+  .bw .ic.on { background: #3b6ff0; color: #fff; border-radius: 6px; padding: 2px 8px; }
+  .site { background: #fbfaf8; color: #1d1d20; height: 100%; padding: 22px 34px; }
+  .site .top { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 21px; }
+  .site .logo { width: 30px; height: 30px; border-radius: 7px; background: #2f7a6b; }
+  .site h2 { margin: 30px 0 6px; font-size: 38px; letter-spacing: -0.02em; }
+  .site .sub { color: #6b6862; font-size: 20px; }
+  .site .warn { margin-top: 24px; padding: 14px 18px; border-radius: 10px; background: #fde9e6; color: #b2382b; font-size: 20px; }
+  .site .field { margin-top: 22px; border: 1px solid #dedad3; border-radius: 10px; padding: 14px 18px; font-size: 20px; color: #3a3a40; background: #fff; }
+  .site .tags { display: flex; gap: 10px; margin-top: 14px; }
+  .site .tags span { padding: 6px 14px; border-radius: 999px; background: #efece6; font-size: 17px; }
+  .site .go { margin-top: 22px; padding: 14px; border-radius: 10px; background: #e7e4de; color: #8d8a85; text-align: center; font-size: 20px; }
+  .seg { display: flex; gap: 6px; padding: 5px; border-radius: 10px; background: #26262a; width: max-content; font-size: 19px; }
+  .seg span { padding: 7px 16px; border-radius: 7px; color: #b9b6b0; }
+  .seg span.on { background: #3a3a40; color: #fff; }
+</style>
+
+<!-- The agent's page -->
+<div class="pn bw" style="left:26px;top:210px;width:1000px;height:770px">
+  <div class="tabs"><span class="t">Talent search · Acme</span><span class="dim">+</span></div>
+  <div class="bar"><span class="ic">‹ ›</span><span class="ic">↻</span><span class="u">localhost:5173/search</span><span class="ic">▭</span><span class="ic on">✎</span><span class="ic">&lt;/&gt;</span></div>
+  <div class="site">
+    <div class="top"><span class="logo"></span>Acme Talent</div>
+    <h2>Talent search</h2>
+    <div class="sub">Find candidates across 2.4M profiles.</div>
+    <div class="warn">⚠ 20 of 20 searches today. You can search again tomorrow.</div>
+    <div class="field">Frontend engineer</div>
+    <div class="tags"><span>Paris</span><span>3+ years</span><span>React</span></div>
+    <div class="go">Search</div>
+  </div>
+  <div class="pin" style="left:470px;top:668px;width:34px;height:34px;font-size:17px">1</div>
+  <div class="sticky" style="left:520px;top:610px;font-size:21px;padding:10px 16px">Hides the button on mobile</div>
+</div>
+<div class="tag" style="left:44px;top:190px">The agent's page</div>
+
+<!-- The note reaches the agent -->
+<div class="pn chat" style="left:1050px;top:210px;width:524px;height:520px">
+  <div class="conv" style="padding-top:52px;gap:22px">
+    <div class="me" style="max-width:92%;font-size:21px">Note on <span class="mono" style="font-size:18px">/search</span>: hides the button on mobile.</div>
+    <div class="it" style="font-size:21px">The banner pushed it off screen at 390px. Fixed in <span class="mono" style="font-size:18px">SearchPage.tsx</span>: have another look?</div>
+    <div class="me" style="max-width:92%;font-size:21px">Looks right on mobile now.</div>
+    <div class="it" style="font-size:21px">Pushed to <span class="mono" style="font-size:18px">web#1836</span>. CI is running.</div>
+  </div>
+</div>
+<div class="tag" style="left:1068px;top:190px">Straight to the agent</div>
+
+<!-- Sizes and DevTools -->
+<div class="pn" style="left:1050px;top:760px;width:524px;height:220px"><div class="in list" style="gap:18px;padding-top:50px">
+  <div class="seg"><span class="on">Mobile</span><span>Tablet</span><span>Desktop</span></div>
+  <div class="row" style="justify-content:flex-start;gap:12px"><span class="mono dim">DevTools</span><span class="chip ok">Console · 0 errors</span></div>
+</div></div>
+<div class="tag" style="left:1068px;top:740px">Sizes and DevTools</div>

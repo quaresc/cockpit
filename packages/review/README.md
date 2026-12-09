@@ -1,10 +1,16 @@
 # Cockpit review
 
-The diff of the agent in view: uncommitted, on its branch or in its PR. Comment a line, and your review reaches the agent as one message.
+**Comment a line. Your agent fixes it.**
 
 ![Cockpit review](preview.png)
 
 A mod for the [Herdr app](https://herdr.dev), part of [cockpit](https://github.com/quaresc/cockpit).
+
+## What you get
+
+- **The agent's diff**: uncommitted, on its branch or in its PR.
+- **Comment any line**: your review reaches the agent as one message.
+- **A walkthrough**: an agent groups the changes into steps in reading order and explains each one.
 
 ## Add it
 
