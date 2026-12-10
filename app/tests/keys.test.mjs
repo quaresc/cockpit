@@ -17,10 +17,11 @@ async function fixture({ layout = "cockpit", bound = [], agents = [], focused = 
   const calls = [];
   const views = [];
   const shared = { layout, "cockpit.app": appShown };
+  let readKeys = () => bound;
   const context = createContext({ console });
   const imports = {
     herdr: {
-      keys: () => bound,
+      keys: () => readKeys(),
       commands: () => [{ name: "pane.split", args: [{ name: "direction" }] }, { name: "tab.select", args: [{ name: "index" }] }],
       agents: () => agents,
       spaces: () => [],
@@ -82,7 +83,7 @@ async function fixture({ layout = "cockpit", bound = [], agents = [], focused = 
   const module = new SourceTextModule(entry, { context });
   await module.link(load);
   await module.evaluate();
-  return { mod: module.namespace, calls, shared, views };
+  return { mod: module.namespace, calls, shared, views, setKeys: (read) => (readKeys = read) };
 }
 
 // The VM's objects as plain data, so they compare with this realm's.
@@ -313,6 +314,22 @@ test("the keys sheet lists the shown layout's keys, grouped, Herdr's last", asyn
   const cockpit = await fixture({ layout: "cockpit", bound: keys });
   const home = plain(cockpit.mod.sheet("cockpit", keys))[0].rows[0];
   assert.deepEqual([home.keys, home.title, home.action], ["cmd-alt-0", "Home", "cockpit.home"]);
+});
+
+// A render asks for a tooltip per button: Herdr's keys are read once for all of them, and again on the next turn.
+test("tooltips read Herdr's keys once per turn, and see a change on the next one", async () => {
+  const keys = await bound();
+  const cockpit = await fixture({ layout: "cockpit", bound: keys });
+  let reads = 0;
+  const counted = keys.map((b) => b);
+  cockpit.setKeys(() => (reads++, counted));
+  for (let i = 0; i < 30; i++) cockpit.mod.hint("Home", "cockpit.home");
+  assert.equal(cockpit.mod.hint("Home", "cockpit.home"), "Home  ⌘⌥0");
+  assert.equal(reads, 1);
+  await null;
+  counted.splice(0, counted.length, ...keys.filter((b) => b.action !== "cockpit.home"));
+  assert.equal(cockpit.mod.hint("Home", "cockpit.home"), "Home");
+  assert.equal(reads, 2);
 });
 
 test("tooltips name the shown layout's keys, and nothing Cockpit Chat shows writes a Cockpit key by hand", async () => {
