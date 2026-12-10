@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { capture, fillArgs } from '../hooks/platform'
+import { callRecipe, capture, fillArgs } from '../hooks/platform'
 import { composedId } from '../hooks/tickets'
 
 // The GitHub Issues connector: an issue is owner, repo and number, which the mapping carries through cockpit's one id.
@@ -28,4 +28,29 @@ test('a GitHub issue reads as owner/repo#number and gives its parts back', () =>
 test('a template whose literal pieces are missing reads nothing', () => {
   expect(capture('{owner}/{repo}#{number}', 'ENG-1')).toBeUndefined()
   expect(capture('{owner}/{repo}#{number}', 'acme/api#')).toBeUndefined()
+})
+
+// Claude Code keeps an answer too long for the model in a file and answers with its path: older versions in one
+// sentence, newer ones in a <persisted-output> block with a preview. Either way the whole answer is read from the file.
+test('an answer Claude Code saved to a file is read whole, in either way it says so', async () => {
+  const issues = { issues: { nodes: [{ key: 'ENG-1' }, { key: 'ENG-2' }] } }
+  const saved = '/home/me/.claude/projects/acme/0f3c/tool-results/toolu_plugin_1.txt'
+  const answers = [
+    `Error: result (52,000 characters) exceeds maximum allowed tokens. Output has been saved to ${saved}`,
+    `<persisted-output>\nOutput too large (49.6KB). Full output saved to: ${saved}\n\nPreview (first 2KB):\n{"issues":{"nodes":[{"key":"ENG-1"}\n...\n</persisted-output>`,
+  ]
+  for (const answer of answers) {
+    const read: string[] = []
+    const $ = {
+      mcp: { call: async () => ({ isError: false, content: [{ type: 'text', text: answer }] }) },
+      fs: {
+        read: async (path: string) => {
+          read.push(path)
+          return JSON.stringify(issues)
+        },
+      },
+    } as unknown as Parameters<typeof callRecipe>[0]
+    expect(await callRecipe($, 'jira', { tool: 'search', args: {} })).toEqual(issues)
+    expect(read).toEqual([saved])
+  }
 })
