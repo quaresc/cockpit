@@ -327,3 +327,47 @@ test("every shell the mod runs goes through hub.tool, so Windows finds Git's sh"
     assert.doesNotMatch(text, /exec\(\s*["'](?:sh|bash)["']/, name);
   }
 });
+
+test("Files trashes into Windows' Recycle Bin, and into Finder's Trash elsewhere", async () => {
+  for (const platform of ["windows", "macos"]) {
+    const calls = [];
+    const files = await load("files.js", {
+      herdr: { window: () => ({ platform }), exec: async (...args) => { calls.push(args); return { code: 0 }; } },
+      "./hub.js": { tool: async () => "sh", shellScript: (s) => s },
+    });
+    const tree = new files.default();
+    const said = [];
+    tree.toasts = { push: (_cx, title, o) => said.push([title, o.description]) };
+    tree.refresh = () => {};
+    let pending;
+    tree.trash("C:/acme/it's $(x).txt", { spawn: (run) => { pending = run({}); } });
+    await pending;
+    const [, [, script, , path]] = calls[0];
+    assert.equal(path, "C:/acme/it's $(x).txt");
+    if (platform === "windows") {
+      assert.match(script, /SendToRecycleBin/);
+      assert.match(script, /^P="\$1" powershell\.exe /);
+      assert.match(script, /DriveType -ne "Fixed"/);
+      assert.doesNotMatch(script.split("-Command '")[1].slice(0, -1), /'/, "the PowerShell body stays inside sh's single quotes");
+      assert.deepEqual(said, [["it's $(x).txt is in the Recycle Bin", "Put it back from the Recycle Bin."]]);
+    } else {
+      assert.match(script, /osascript/);
+      assert.deepEqual(said, [["it's $(x).txt is in the Trash", "Put it back from the Trash in Finder."]]);
+    }
+  }
+});
+
+test("Files says why a file stayed out of the Recycle Bin", async () => {
+  const files = await load("files.js", {
+    herdr: { window: () => ({ platform: "windows" }), exec: async () => ({ code: 1, stderr: "E:\\ has no Recycle Bin\r\n" }) },
+    "./hub.js": { tool: async () => "sh", shellScript: (s) => s },
+  });
+  const tree = new files.default();
+  const said = [];
+  tree.toasts = { push: (_cx, title, o) => said.push([title, o.kind, o.description]) };
+  tree.refresh = () => {};
+  let pending;
+  tree.trash("E:/a.txt", { spawn: (run) => { pending = run({}); } });
+  await pending;
+  assert.deepEqual(said, [["Not moved to the Recycle Bin", "error", "E:\\ has no Recycle Bin"]]);
+});

@@ -138,6 +138,11 @@ const MAKE_DIR = '[ -e "$1" ] && exit 3; mkdir "$1"';
 const MOVE = '[ -e "$2" ] && exit 3; mv "$1" "$2"';
 const COPY = '[ -e "$2" ] && exit 3; cp -R "$1" "$2"';
 const TRASH = 'if command -v osascript >/dev/null 2>&1; then osascript -e "on run argv" -e "tell application \\"Finder\\" to delete POSIX file (item 1 of argv)" -e "end run" "$1" >/dev/null; else mkdir -p "$HOME/.Trash" && mv "$1" "$HOME/.Trash/"; fi';
+/** Windows' Recycle Bin, through .NET; the path goes in an environment variable, so no file name reaches PowerShell as code.
+ *  Only fixed drives: elsewhere (network, USB) the shell deletes for good without asking. Its error dialogs can still appear. */
+const RECYCLE = "P=\"$1\" powershell.exe -NoProfile -NonInteractive -Command 'try { Add-Type -AssemblyName Microsoft.VisualBasic; $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($env:P))); if ($d.DriveType -ne \"Fixed\") { throw \"$($d.Name) has no Recycle Bin\" }; $f = [Microsoft.VisualBasic.FileIO.FileSystem]; $u = [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs; $r = [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin; if (Test-Path -LiteralPath $env:P -PathType Container) { $f::DeleteDirectory($env:P, $u, $r) } else { $f::DeleteFile($env:P, $u, $r) } } catch { [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'";
+/** Where a trashed file goes, as the menus and toasts name it. */
+const bin = () => (win()?.platform === "windows" ? "the Recycle Bin" : "the Trash");
 
 export default class Files {
   init(_props, cx) {
@@ -354,9 +359,9 @@ export default class Files {
 
   trash(path, cx) {
     cx.spawn(async (cx) => {
-      const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(TRASH), "files", path]).catch((e) => ({ code: 1, stderr: String(e) }));
-      if (r.code !== 0) this.toasts.push(cx, "Not moved to the Trash", { kind: "error", description: (r.stderr ?? "").trim() });
-      else this.toasts.push(cx, `${path.split("/").pop()} is in the Trash`, { kind: "success", description: "Put it back from the Trash in Finder." });
+      const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(win()?.platform === "windows" ? RECYCLE : TRASH), "files", path]).catch((e) => ({ code: 1, stderr: String(e) }));
+      if (r.code !== 0) this.toasts.push(cx, `Not moved to ${bin()}`, { kind: "error", description: (r.stderr ?? "").trim() });
+      else this.toasts.push(cx, `${path.split("/").pop()} is in ${bin()}`, { kind: "success", description: win()?.platform === "windows" ? "Put it back from the Recycle Bin." : "Put it back from the Trash in Finder." });
       this.refresh(cx);
     });
   }
@@ -380,7 +385,7 @@ export default class Files {
       e.dir ? { label: "Find in this folder…", icon: "search", command: `files:find-in:${p}` } : { label: "Open in your editor", icon: "external", command: `files:outside:${p}` },
       { label: "Ask the agent about this", icon: "message-square", command: `files:ask:${p}` },
       "separator",
-      { label: "Move to the Trash…", icon: "trash", command: `files:trash:${p}`, destructive: true },
+      { label: `Move to ${bin()}…`, icon: "trash", command: `files:trash:${p}`, destructive: true },
     ], { width: 230 });
   }
 
@@ -575,9 +580,9 @@ export default class Files {
       .when(Boolean(this.asking), (el) =>
         el.child(
           AlertDialog("files-trash", {
-            title: `Move ${this.asking.path.split("/").pop()} to the Trash?`,
-            description: "Finder's Trash keeps it until it is emptied.",
-            confirmLabel: "Move to the Trash",
+            title: `Move ${this.asking.path.split("/").pop()} to ${bin()}?`,
+            description: win()?.platform === "windows" ? "The Recycle Bin keeps it until it is emptied." : "Finder's Trash keeps it until it is emptied.",
+            confirmLabel: `Move to ${bin()}`,
             destructive: true,
             onCancel: (_e, cx) => ((this.asking = null), cx.notify()),
             onConfirm: (_e, cx) => {
