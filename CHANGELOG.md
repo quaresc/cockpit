@@ -5,7 +5,7 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
-## Unreleased
+## 1.10.4 (2026-12-10)
 
 - Changed: Cockpit Chat types and scrolls smoothly on long conversations, laying out only the messages near the screen
 - Fix: Earlier messages loads the next page every time it is clicked
