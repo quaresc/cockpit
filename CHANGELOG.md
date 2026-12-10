@@ -5,6 +5,13 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.3 (2026-12-10)
+
+- docs: draw the gallery cards and rework the READMEs (#160)
+- Windows: Files' "Move to the Trash" sends the file to the Recycle Bin (#161)
+- Chat: link a message's text in one pass, once (#162)
+- Start work: pick the Claude Code account a session runs on (#119)
+
 ## 1.10.2 (2026-12-08)
 
 - Fix: an idle agent's row no longer shows the branch, PR and CI another session switched its checkout to (#158)
