@@ -43,9 +43,23 @@ export function bindings(layout = shownLayout(), bound = keys()) {
   return [...own, ...bound.filter((b) => b.section === "global" && !taken.has(b.keys))];
 }
 
-/** The key an action is bound to in a layout, or null. */
-export function keyFor(action, layout = shownLayout(), bound = keys()) {
-  return bindings(layout, bound).find((b) => b.action === action)?.keys ?? null;
+// The shown layout's keys by action, read from Herdr once per turn: a render asks for a tooltip per button, and each
+// read of keys() copies every binding (dozens of them ran the sidebar past its deadline: "interrupted"). A change of
+// layout or keys shows from the next turn on.
+let shown = null;
+function shownKeys() {
+  if (!shown) {
+    shown = new Map();
+    for (const b of [...bindings(shownLayout(), keys())].reverse()) shown.set(b.action, b.keys);
+    Promise.resolve().then(() => (shown = null));
+  }
+  return shown;
+}
+
+/** The key an action is bound to in a layout (the shown one by default), or null. */
+export function keyFor(action, layout, bound) {
+  if (layout === undefined && bound === undefined) return shownKeys().get(action) ?? null;
+  return bindings(layout ?? shownLayout(), bound ?? keys()).find((b) => b.action === action)?.keys ?? null;
 }
 
 /** A tooltip with its key after two spaces when the shown layout binds one: "Home  ⌘⌥0". */
