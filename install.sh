@@ -25,9 +25,12 @@ case "$(uname -s) $(uname -m)" in
   "Darwin arm64") target=aarch64-apple-darwin ;;
   "Darwin x86_64") target=x86_64-apple-darwin ;;
   "Linux x86_64") target=x86_64-unknown-linux-gnu ;;
+  MINGW64_NT*" x86_64") target=x86_64-pc-windows-msvc ;;
   "Linux aarch64" | "Linux arm64") target=aarch64-unknown-linux-gnu ;;
   *) die "no release is built for $(uname -s) $(uname -m); build it from source: see https://github.com/$repo#develop" ;;
 esac
+# Git Bash's ln -s copies files, so on Windows the binary runs from its own folder and the scripts' link is a junction.
+case "$target" in *windows*) windows=1 ;; *) windows=0 ;; esac
 
 # What cockpit needs, checked before anything is downloaded: cockpit runs inside herdr or the Herdr app, so without
 # one of them there is nothing for it to run in, and the setup at the end would stop anyway.
@@ -104,28 +107,44 @@ else
   say "installed cockpit $version in $dest"
 fi
 
-mkdir -p "$bindir"
-ln -sfn "$dest/herdr/bin/cockpit" "$bindir/cockpit"
-say "linked $bindir/cockpit"
-# The scripts' link, unless herdr's plugin or Claude Code's owns it (their scripts keep it on their own copy).
-link=$HOME/.config/cockpit/herdr
-linked=$(readlink "$link" 2>/dev/null || true)
-[ -e "$link" ] || linked=""
-if [ -d "$link" ] && [ ! -L "$link" ]; then
-  aside=$link.$(date +%Y%m%d-%H%M%S)
-  mv "$link" "$aside"
-  say "moved the folder at $link aside to $aside"
-fi
-case "$linked" in
-  "" | "$dest/herdr")
+if [ "$windows" = 1 ]; then
+  bindir=$dest/herdr/bin
+  # A junction needs no admin rights or developer mode. An existing folder or link there is kept.
+  link=$HOME/.config/cockpit/herdr
+  if [ -e "$link" ]; then
+    say "kept the existing $link"
+  else
     mkdir -p "$(dirname "$link")"
-    ln -sfn "$dest/herdr" "$link"
-    ;;
-  */plugins/marketplaces/*)
-    say "$link stays on the Claude Code plugin's copy; to use this install's instead: ln -sfn $dest/herdr $link"
-    ;;
-  *) say "$link stays on $linked (herdr's plugin)" ;;
-esac
+    if cmd //c mklink //J "$(cygpath -w "$link")" "$(cygpath -w "$dest/herdr")" >/dev/null; then
+      say "linked $link"
+    else
+      say "could not link $link"
+    fi
+  fi
+else
+  mkdir -p "$bindir"
+  ln -sfn "$dest/herdr/bin/cockpit" "$bindir/cockpit"
+  say "linked $bindir/cockpit"
+  # The scripts' link, unless herdr's plugin or Claude Code's owns it (their scripts keep it on their own copy).
+  link=$HOME/.config/cockpit/herdr
+  linked=$(readlink "$link" 2>/dev/null || true)
+  [ -e "$link" ] || linked=""
+  if [ -d "$link" ] && [ ! -L "$link" ]; then
+    aside=$link.$(date +%Y%m%d-%H%M%S)
+    mv "$link" "$aside"
+    say "moved the folder at $link aside to $aside"
+  fi
+  case "$linked" in
+    "" | "$dest/herdr")
+      mkdir -p "$(dirname "$link")"
+      ln -sfn "$dest/herdr" "$link"
+      ;;
+    */plugins/marketplaces/*)
+      say "$link stays on the Claude Code plugin's copy; to use this install's instead: ln -sfn $dest/herdr $link"
+      ;;
+    *) say "$link stays on $linked (herdr's plugin)" ;;
+  esac
+fi
 case ":$PATH:" in
   *":$bindir:"*) ;;
   *) say "add $bindir to your PATH to run cockpit by name" ;;
