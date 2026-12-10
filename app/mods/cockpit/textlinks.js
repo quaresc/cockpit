@@ -10,8 +10,9 @@ const BARE_URL = /(?<![\w/])https?:\/\/[^\s<>()[\]`"']+/g;
 const ONLY_PATH = new RegExp(String.raw`^${PATH}\/?$`);
 const ONLY_URL = /^https?:\/\/\S+$/;
 const IMAGE = new RegExp(String.raw`(?<![\w:/.~@%+\-])(?:${NATIVE}|(?:~|\/${SEGMENT})(?:\/${SEGMENT})*)\.(?:png|jpe?g|gif|webp)(?![\w.])`, "gi");
-// What Markdown already holds as code or links is left as it is.
-const KEPT = /(`[^`\n]+`|\[[^\]\n]*\]\([^)\n]*\)|<[a-z][a-z0-9+.-]*:[^>\s]+>)/i;
+// What Markdown already holds as code or links is left as it is. No part reads past the next bracket it could start
+// on, so a line full of `[`, `[x](` or `<a:` takes one pass rather than one per bracket.
+const KEPT = /(`[^`\n]+`|\[[^[\]\n]*\]\([^)[\]\n]*\)|<[a-z][a-z0-9+.-]*:[^<>\s]+>)/i;
 // Sentence punctuation after a path or a URL is not part of it.
 const TRAILING = /[.,;:!?'"]+$/;
 
@@ -46,9 +47,23 @@ export function fileAndLine(path) {
 /** `~/x` as the absolute path under `home`. */
 export const expand = (path, home) => (path.startsWith("~/") ? `${home}${path.slice(1)}` : path);
 
+/** The texts linked lately: a chat draws the same messages on every frame. */
+const LINKED = new Map();
+const LINKED_MAX = 600;
+
 /** Markdown with its bare URLs and paths as links, and a code span holding only one wrapped in a link. */
 export function linkify(text) {
-  return String(text ?? "")
+  const source = String(text ?? "");
+  const known = LINKED.get(source);
+  if (known !== undefined) return known;
+  const out = linked(source);
+  if (LINKED.size >= LINKED_MAX) LINKED.delete(LINKED.keys().next().value);
+  LINKED.set(source, out);
+  return out;
+}
+
+function linked(source) {
+  return source
     .split(KEPT)
     .map((part, i) => {
       if (i % 2 === 1) {

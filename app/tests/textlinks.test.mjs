@@ -69,3 +69,14 @@ test("a Windows path with spaces, a dot-dot or a trailing slash links only its f
   assert.equal(linkify(String.raw`C:\acme\api\ now`), String.raw`[C:\acme\api](file:///C:/acme/api)\ now`);
   assert.equal(linkOf(String.raw`C:\acme api\a b.md`), "file:///C:/acme%20api/a%20b.md");
 });
+
+test("a long line of brackets links in one pass, and what it keeps is unchanged", () => {
+  for (const unit of ["[", "[x](", "<a:b"]) {
+    const line = unit.repeat(Math.ceil(40_000 / unit.length));
+    const started = performance.now();
+    assert.equal(linkify(line), line);
+    assert.ok(performance.now() - started < 50, `${unit} × ${line.length} took ${Math.round(performance.now() - started)} ms`);
+  }
+  const kept = "[a [b](https://acme.example/b) and [c](https://en.wikipedia.org/wiki/Foo_(bar)) <https://acme.example/c>";
+  assert.equal(linkify(kept), kept);
+});
