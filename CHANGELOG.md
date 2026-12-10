@@ -7,10 +7,10 @@ must be here first.
 
 ## 1.10.3 (2026-12-10)
 
-- docs: draw the gallery cards and rework the READMEs (#160)
-- Windows: Files' "Move to the Trash" sends the file to the Recycle Bin (#161)
-- Chat: link a message's text in one pass, once (#162)
-- Start work: pick the Claude Code account a session runs on (#119)
+- Fix: the chat no longer shows "This view could not be re-rendered" on a conversation with a long line full of brackets (#162)
+- New: Start work picks the Claude Code account a session runs on, on a machine with several (#119)
+- Fix: on Windows, Files' Move to the Recycle Bin sends the file there instead of a hidden folder (#161)
+- Changed: the gallery cards are drawn, and the READMEs say what each mod gives you (#160)
 
 ## 1.10.2 (2026-12-08)
 
