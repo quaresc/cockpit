@@ -6,7 +6,8 @@
 
 import { div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView, HoverCard as BaseHoverCard } from "gpui-base";
-import { theme, settings, openOverlay, shared, setShared, knownAgents, notify as notice } from "herdr";
+import { theme, settings, openOverlay, shared, setShared, knownAgents, notify as notice, window as herdrWindow } from "herdr";
+import { option } from "./config.js";
 import * as hub from "./hub.js";
 import * as fresh from "./fresh.js";
 import { keyedItems } from "./person.js";
@@ -149,15 +150,53 @@ export function Separator({ vertical = false, my = 0, mx = 0 } = {}) {
   return vertical ? div().w(1).h_full().flex_none().mx(mx).bg(k.border) : div().h(1).w_full().flex_none().my(my).bg(k.border);
 }
 
-const MODIFIER = { ctrl: "⌃", cmd: "⌘", alt: "⌥", opt: "⌥", shift: "⇧" };
+// Keys are written the Mac's way (⌘⇧P) or a PC keyboard's (Super+Shift+P): `keyboard` in config.json picks, and by
+// default the platform does. Herdr's `cmd` is the Super (Windows) key off macOS.
+const MAC = { cmd: "⌘", ctrl: "⌃", alt: "⌥", shift: "⇧" };
+const PC = { cmd: "Super", ctrl: "Ctrl", alt: "Alt", shift: "Shift" };
+const PC_ORDER = ["cmd", "ctrl", "alt", "shift"];
+const MODIFIER_NAME = { cmd: "cmd", super: "cmd", win: "cmd", ctrl: "ctrl", control: "ctrl", alt: "alt", opt: "alt", option: "alt", shift: "shift" };
+const GLYPH = { "⌘": "cmd", "⌃": "ctrl", "⌥": "alt", "⇧": "shift" };
+const PC_KEY = { "⏎": "Enter", "↵": "Enter", "⇥": "Tab", "⌫": "Backspace", "⎋": "Esc" };
 
-/** A key as the Mac writes it: "ctrl p", "ctrl-p" and "ctrl+p" read "⌃P", "cmd-shift-p" "⌘⇧P"; the rest as given. */
+let platform = null;
+
+/** How keys are written: "mac" or "pc", as the `keyboard` option says, else as the platform does. */
+export function keyStyle() {
+  const chosen = option("keyboard", "auto");
+  if (chosen === "mac" || chosen === "pc") return chosen;
+  platform ??= herdrWindow()?.platform ?? "macos";
+  return platform === "macos" ? "mac" : "pc";
+}
+
+/**
+ * A key's modifiers (Herdr's names: cmd, ctrl, alt, shift) and its key, as caps the shown style writes: ["⌘", "⇧", "P"]
+ * on a Mac, ["Super", "Shift", "P"] on a PC, its modifiers in the order that keyboard names them.
+ */
+export function modifierCaps(mods, key, style = keyStyle()) {
+  if (style === "mac") return [...mods.map((m) => MAC[m] ?? m), key];
+  const sorted = [...mods].sort((a, b) => PC_ORDER.indexOf(a) - PC_ORDER.indexOf(b));
+  return [...sorted.map((m) => PC[m] ?? m), PC_KEY[key] ?? key];
+}
+
+/** Caps as one string: "⌘⇧P" on a Mac, "Super+Shift+P" on a PC. */
+export const joinCaps = (caps, style = keyStyle()) => caps.join(style === "mac" ? "" : "+");
+
+/** Keys written by hand in Mac glyphs ("Close  ⌘W", "⇧⏎ outside") as the shown style writes them; a lone ⏎ stays. */
+export function keysIn(text) {
+  const style = keyStyle();
+  if (style === "mac" || typeof text !== "string") return text;
+  return text.replace(/([⌘⌃⌥⇧]+)([^\s⌘⌃⌥⇧])/gu, (_m, mods, key) => joinCaps(modifierCaps([...mods].map((g) => GLYPH[g]), PC_KEY[key] ?? key.toUpperCase(), style), style));
+}
+
+/** A key as the shown style writes it: "ctrl p", "ctrl-p" and "ctrl+p" read "⌃P" (Ctrl+P), "⌘K" Super+K; the rest as given. */
 export function keyLabel(key) {
   const s = String(key);
-  if (!/^(ctrl|cmd|alt|opt|shift)[ +-]./i.test(s)) return s;
+  if (!/^(ctrl|control|cmd|super|win|alt|opt|option|shift)[ +-]./i.test(s)) return keysIn(s);
   const parts = s.split(/[ +-](?=.)/);
   const last = parts.pop();
-  return parts.map((p) => MODIFIER[p.toLowerCase()] ?? p).join("") + (last.length === 1 ? last.toUpperCase() : last);
+  const mods = parts.map((p) => MODIFIER_NAME[p.toLowerCase()] ?? p);
+  return joinCaps(modifierCaps(mods, last.length === 1 ? last.toUpperCase() : last));
 }
 
 /** Keys as shadcn's <Kbd>: "⌘K", ["⌘", "K"], or "ctrl-p" (written ⌃P); nothing in Cockpit Chat, which keeps keys to tooltips. */
@@ -240,7 +279,7 @@ export function Button(id, { label, icon, iconRight, variant = "default", size =
   // Cockpit Chat keeps key hints to tooltips: the key goes after two spaces, unless the tooltip says it already.
   if (kbd && layoutName() === "cockpit-chat") {
     const words = tooltip ?? (typeof label === "string" ? label : "");
-    tooltip = words.includes(kbd) ? words : words ? `${words}  ${kbd}` : kbd;
+    tooltip = words.includes(kbd) ? words : words ? `${words}  ${keyLabel(kbd)}` : keyLabel(kbd);
     kbd = undefined;
   }
   const v = (BUTTON[variant] ?? BUTTON.default)(k);
@@ -1608,7 +1647,7 @@ export function ToneButton(id, { label, tone, kbd, icon, onClick, tooltip, size 
     });
   if (icon) el = el.child(Icon(icon, { size: 14 }));
   if (label) el = el.child(label);
-  if (kbd) el = el.child(div().px(4).rounded(RADIUS.sm).bg(alpha(k.t.background, 0.18)).text_size(TEXT.xs).child(kbd));
+  if (kbd) el = el.child(div().px(4).rounded(RADIUS.sm).bg(alpha(k.t.background, 0.18)).text_size(TEXT.xs).child(keyLabel(kbd)));
   if (tooltip) el = el.tooltip(tooltip);
   return el;
 }

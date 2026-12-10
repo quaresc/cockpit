@@ -13,7 +13,7 @@ const tree = (stack, active, inner = null) => ({ id: "root", children: [{ id: st
 
 // The mod loaded in a VM with Herdr's natives stubbed: `shared` holds the layout, `bound` is what keys() returns, `shown`
 // the layout tree layout() returns, `hub` the views the hub answers; `calls` records every command run and hub act.
-async function fixture({ layout = "cockpit", bound = [], agents = [], focused = {}, hub = {}, shown = null, app: appShown = null, terms = null } = {}) {
+async function fixture({ layout = "cockpit", bound = [], agents = [], focused = {}, hub = {}, shown = null, app: appShown = null, terms = null, platform = "macos", config = null } = {}) {
   const calls = [];
   const views = [];
   const shared = { layout, "cockpit.app": appShown };
@@ -26,7 +26,10 @@ async function fixture({ layout = "cockpit", bound = [], agents = [], focused = 
       agents: () => agents,
       spaces: () => [],
       layouts: () => [],
-      window: () => ({ platform: "macos" }),
+      window: () => ({ platform }),
+      // config.json, as config.js reads it through cockpit.json's paths.
+      appHome: () => "/app",
+      readTextFile: async (path) => (path === "/app/cockpit.json" ? JSON.stringify({ home: "/home/me" }) : path === "/home/me/.config/cockpit/config.json" && config ? JSON.stringify(config) : null),
       layout: () => shown,
       focused: () => focused,
       run: (...args) => calls.push(args),
@@ -79,6 +82,7 @@ async function fixture({ layout = "cockpit", bound = [], agents = [], focused = 
     'export { emptyRows, keepSelection, PALETTE_KEYS, default as Palette } from "./palette.js";',
     'export { default as Sidebar, takesAgentCommands } from "./sidebar.js";',
     'export { baseOf, screens, screensOf, layoutName } from "./screens.js";',
+    'export { keyLabel, keysIn } from "./ui.js";',
   ].join(" ");
   const module = new SourceTextModule(entry, { context });
   await module.link(load);
@@ -594,4 +598,46 @@ test("every node of a cockpit layout has an id of its own, so Herdr finds the on
     walk(await json(new URL(`layouts/${name}.json`, app)));
     assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), [], name);
   }
+});
+
+test("keys read as a PC keyboard writes them off macOS, and as the Mac does on it", async () => {
+  const keys = await bound();
+  const linux = await fixture({ layout: "cockpit", bound: keys, platform: "linux" });
+  assert.equal(linux.mod.keyText("cmd-alt-0"), "Super+Alt+0");
+  assert.equal(linux.mod.keyText("ctrl-cmd-1"), "Super+Ctrl+1", "Super leads, then Ctrl, Alt and Shift");
+  assert.equal(linux.mod.keyText("cmd-shift-enter"), "Super+Shift+Enter");
+  assert.equal(linux.mod.keyText("shift-tab"), "Shift+Tab");
+  assert.equal(linux.mod.keyText("escape"), "Esc");
+  assert.deepEqual(plain(linux.mod.keyCaps("cmd-shift-p")), ["Super", "Shift", "P"]);
+  assert.equal(linux.mod.hint("Home", "cockpit.home"), "Home  Super+Alt+0");
+  const mac = await fixture({ layout: "cockpit", bound: keys, platform: "macos" });
+  assert.equal(mac.mod.keyText("cmd-alt-0"), "⌘⌥0");
+  assert.equal(mac.mod.hint("Home", "cockpit.home"), "Home  ⌘⌥0");
+});
+
+test("the keyboard option writes keys the Mac's way or the PC's whatever the platform", async () => {
+  const keys = await bound();
+  const settle = async (f) => (f.mod.keyText("cmd-p"), await new Promise((r) => setTimeout(r, 0)), f);
+  const mac = await settle(await fixture({ layout: "cockpit", bound: keys, platform: "linux", config: { keyboard: "mac" } }));
+  assert.equal(mac.mod.keyText("cmd-shift-p"), "⌘⇧P");
+  const pc = await settle(await fixture({ layout: "cockpit", bound: keys, platform: "macos", config: { keyboard: "pc" } }));
+  assert.equal(pc.mod.keyText("cmd-shift-p"), "Super+Shift+P");
+  const auto = await settle(await fixture({ layout: "cockpit", bound: keys, platform: "linux", config: { keyboard: "auto" } }));
+  assert.equal(auto.mod.keyText("cmd-shift-p"), "Super+Shift+P");
+});
+
+test("keys written by hand in Mac glyphs read the PC's way there, alone or within words", async () => {
+  const pc = await fixture({ layout: "cockpit", platform: "linux" });
+  assert.equal(pc.mod.keysIn("Close the panel  ⌘⌥B"), "Close the panel  Super+Alt+B");
+  assert.equal(pc.mod.keysIn("Files  ⌃⌘4"), "Files  Super+Ctrl+4");
+  assert.equal(pc.mod.keysIn("⏎ open · ⌘⏎ @ in chat · ⇧⏎ outside"), "⏎ open · Super+Enter @ in chat · Shift+Enter outside");
+  assert.equal(pc.mod.keysIn("⇧⇥ in its terminal"), "Shift+Tab in its terminal");
+  assert.equal(pc.mod.keysIn("⌃R insert, ⌃A ask"), "Ctrl+R insert, Ctrl+A ask");
+  assert.equal(pc.mod.keysIn("no keys here"), "no keys here");
+  assert.equal(pc.mod.keyLabel("ctrl p"), "Ctrl+P");
+  assert.equal(pc.mod.keyLabel("⌘K"), "Super+K");
+  assert.equal(pc.mod.keyLabel("⏎"), "⏎");
+  const mac = await fixture({ layout: "cockpit", platform: "macos" });
+  assert.equal(mac.mod.keysIn("Close the panel  ⌘⌥B"), "Close the panel  ⌘⌥B");
+  assert.equal(mac.mod.keyLabel("ctrl p"), "⌃P");
 });

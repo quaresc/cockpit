@@ -329,6 +329,15 @@ pub const ALL: &[Setting] = &[
         "comfortable",
         &[("comfortable", "Comfortable"), ("compact", "Compact")],
     ),
+    choice(
+        "keyboard",
+        "Apps",
+        "Keys written as",
+        "How the window writes its keys: as a Mac keyboard does (⌘⇧P) or a PC one (Super+Shift+P, Super being the Windows key). \
+         By default, as this computer's.",
+        "auto",
+        &[("auto", "As this computer's"), ("mac", "Mac: ⌘⇧P"), ("pc", "PC: Super+Shift+P")],
+    ),
     text("editor", "Apps", "Editor", "The command Open in editor runs, such as code, cursor or zed.", "", Check::Word, Some("code")),
     choice(
         "e2eBrowser",

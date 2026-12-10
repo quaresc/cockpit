@@ -5,7 +5,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { exec, props, openOverlay, closeOverlay, shared, setShared, settings, run } from "herdr";
-import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Badge, Spinner, Overline } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Badge, Spinner, Overline, keysIn } from "./ui.js";
 import { rank, parseQuery, pieces, pushRecent } from "./match.js";
 import { openCode, openOutside } from "./code.js";
 import { where, statusOf } from "./projects.js";
@@ -248,7 +248,7 @@ export default class Goto {
           .text_color(this.error ? k.destructive : k.mutedFg)
           .child(div().flex_1().min_w(0).truncate().child(status))
           .child(div().text_color(k.dim).child("name:12 goes to a line"))
-          .child(div().text_color(k.dim).child(`⏎ open · ⌘⏎ @ in ${layoutName() === "cockpit-chat" ? "chat" : "clipboard"} · ⇧⏎ outside`)),
+          .child(div().text_color(k.dim).child(keysIn(`⏎ open · ⌘⏎ @ in ${layoutName() === "cockpit-chat" ? "chat" : "clipboard"} · ⇧⏎ outside`))),
       );
     return div()
       .id("goto")

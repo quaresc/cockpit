@@ -184,6 +184,8 @@ export type Config = {
   worktrees: boolean
   // How tight the space apps lay out their rows: compact puts a row's buttons on the row itself.
   density: 'comfortable' | 'compact'
+  // How the Herdr app writes keys: a Mac's ⌘⇧P or a PC's Super+Shift+P; auto follows the platform.
+  keyboard: 'auto' | 'mac' | 'pc'
 }
 
 // A pinned space of your own: where it opens, its sidebar glyph, and the herdr key /cockpit:setup binds to it.
@@ -353,6 +355,7 @@ const DEFAULTS: Config = {
   runbookTools: [],
   worktrees: false,
   density: 'comfortable',
+  keyboard: 'auto',
 }
 
 let cached: { at: number; config: Config } | undefined

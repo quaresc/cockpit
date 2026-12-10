@@ -31,7 +31,7 @@ import { pasteImage, thumbnail, IMAGE_LINE } from "./paste.js";
 import { linkify, imagesIn, pathOf, fileAndLine, expand } from "./textlinks.js";
 import { openCode } from "./code.js";
 import { TOOK, boxTakesBack } from "./browser.js";
-import { tokens, TEXT, RADIUS, Icon, Spinner, Chip, Empty, Card, Button, HubDown, openMenu, AgentLogo, dur } from "./ui.js";
+import { tokens, TEXT, RADIUS, Icon, Spinner, Chip, Empty, Card, Button, HubDown, openMenu, AgentLogo, dur, keysIn } from "./ui.js";
 import { NEXT_KEYS, NextSteps, nextKey, nextShown } from "./next-steps.js";
 
 /** The subject of a start box the palette opened: no agent, the box is Start work. */
@@ -3011,7 +3011,7 @@ export default class Chat {
     const mode = ran.mode ? (modeOf(this.picksOf(), ran.mode) ?? UNKNOWN_MODE(ran.mode)) : null;
     if (mode && can.mode)
       out.push(this.picker("chat-mode-shown", { label: mode.label, icon: mode.icon, color: mode.loud ? k.blocked : null, tooltip: "What it may do without asking", items: () => this.modeItems(true) }, k));
-    else if (mode) out.push(this.chip("chat-mode-shown", mode.icon, mode.label, "What it may do without asking — ⇧⇥ in its terminal changes it", mode.loud ? k.blocked : null, k));
+    else if (mode) out.push(this.chip("chat-mode-shown", mode.icon, mode.label, keysIn("What it may do without asking — ⇧⇥ in its terminal changes it"), mode.loud ? k.blocked : null, k));
     if (typeof ran.focus === "boolean" && (ran.focus || can.focus)) {
       const tip = ran.focus ? "Focus view: its terminal shows only its last words" : "Focus view is off: its terminal shows every step";
       out.push(
