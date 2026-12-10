@@ -8,7 +8,7 @@ import { run, notify, openOverlay, agents, shared, setShared } from "herdr";
 import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
 import { rowsOf, answerPayload, changed, CHANGED, agentStatus } from "./fleet.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Spinner, ChoiceKey, Button, Checkbox, Chip, Mono, Markdown, TextField, dur, openMenu, iconOf } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Spinner, ChoiceKey, Badge, Button, Checkbox, Chip, Mono, Markdown, TextField, dur, openMenu, iconOf } from "./ui.js";
 import { showWork, layoutName, readInChat, pinChat, PENDING_VIEW } from "./screens.js";
 import { QuotaGroups } from "./usage.js";
 import { oneTimeKey, take } from "./person.js";
@@ -870,19 +870,51 @@ export function QuestionCard(id, row, model, { wide = false, header, footer, foc
         if ((e?.click_count ?? 1) > 1) return;
         model.answer(cx, row, c.n);
       })
-      .tooltip(c.free ? `Type an answer  ${c.n}` : multi ? `Tick, then Submit  ${c.n}` : `Answer “${c.label}”  ${c.n}`)
-      .child(multi && !c.free ? Checkbox(`${id}-${named}-box${c.n}`, { checked: on, onClick: (_e, cx) => model.answer(cx, row, c.n) }) : ChoiceKey(c.n))
+      .tooltip(c.free ? `Type an answer  ${c.n}` : `${multi ? `Tick “${c.label}”, then Submit` : `Answer “${c.label}”`}${c.detail ? `\n${c.detail}` : ""}  ${c.n}`)
+      .child(div().pt(c.detail ? 2 : 0).flex_none().child(multi && !c.free ? Checkbox(`${id}-${named}-box${c.n}`, { checked: on, onClick: (_e, cx) => model.answer(cx, row, c.n) }) : ChoiceKey(c.n)))
+      // The whole choice reads: its words wrap, its detail goes under them.
       .child(
-        h_flex()
+        v_flex()
           .flex_1()
           .min_w(0)
-          .gap(6)
-          .items_center()
-          .child(div().flex_none().max_w(wide ? 360 : 170).truncate().text_size(TEXT.sm).text_color(c.free ? k.mutedFg : k.foreground).child(c.free ? "Type something…" : c.label))
-          .when(Boolean(c.detail) && wide, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).text_color(k.mutedFg).child(c.detail))),
-      )
-      .when(Boolean(c.detail) && !wide, (e) => e.tooltip(`${c.label}: ${c.detail}`));
+          .py(4)
+          .gap(1)
+          .child(div().whitespace_normal().text_size(TEXT.sm).text_color(c.free ? k.mutedFg : k.foreground).child(c.free ? "Type something…" : c.label))
+          .when(Boolean(c.detail), (e) => e.child(div().whitespace_normal().text_size(TEXT.xs).text_color(k.mutedFg).child(c.detail))),
+      );
   };
+  // A form asking several questions at once: which are answered, which is next.
+  const tabs = (q.tabs ?? []).filter((t) => t?.label);
+  const current = tabs.findIndex((t) => !t.done);
+  const answered = tabs.filter((t) => t.done).length;
+  const strip =
+    tabs.length > 1
+      ? v_flex()
+          .gap(6)
+          .child(
+            h_flex()
+              .gap(8)
+              .items_center()
+              .text_size(TEXT.xs)
+              .text_color(k.mutedFg)
+              .child(div().font_medium().text_color(k.foreground).child(`Question ${current < 0 ? tabs.length : current + 1} of ${tabs.length}`))
+              .child(`${answered} answered · ${tabs.length - answered} left`),
+          )
+          .child(
+            h_flex()
+              .gap(4)
+              .flex_wrap()
+              .children(
+                tabs.map((t, i) =>
+                  Badge(t.label, t.done ? "success" : i === current ? "warning" : "outline", {
+                    icon: t.done ? "check" : i === current ? "circle-help" : undefined,
+                    id: `${id}-${named}-tab${i}`,
+                    tooltip: t.done ? `${t.label}: answered` : i === current ? `${t.label}: asked now` : `${t.label}: still to answer`,
+                  }),
+                ),
+              ),
+          )
+      : null;
   const actions = [
     multi &&
       Button(`${id}-submit`, { label: "Submit", size: "sm", onClick: (_e, cx) => model.submit(cx, row), tooltip: "Send the ticked choices" }),
@@ -905,6 +937,7 @@ export function QuestionCard(id, row, model, { wide = false, header, footer, foc
     .when(Boolean(focus), (e) => e.track_focus(focus))
     .on_mouse_down("right", () => model.menu(row))
     .when(Boolean(header), (e) => e.child(header))
+    .when(Boolean(strip), (e) => e.child(strip))
     .child(
       h_flex()
         .gap(6)

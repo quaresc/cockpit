@@ -7,7 +7,7 @@
       "cwd": "/Users/me/code/api", "repo": "api", "branch": "me/eng-412-daily-quotas", "session": "demo-412", "context": 41, "cost": 1.84,
       "changes": {"files": 3, "add": 214, "del": 38, "ahead": 2, "behind": 0},
       "recap": "Wrote the per-account quota store and the middleware that rejects over-limit requests; two edge-case tests left before it is ready for review.",
-      "screen": "⏺ Old accounts have no quota row yet. Before I backfill 48,210 accounts I need one decision.\n\n ☐ Backfill\n\nWhich limit should existing accounts start with?\n\n❯ 1. The plan's default\n     Matches what new accounts get\n  2. Their last 30 days' peak\n     Nobody gets rejected on day one\n  3. Type something.\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+      "screen": "⏺ Old accounts have no quota row yet. Before I backfill 48,210 accounts I need one decision.\n\n←  ☒ Rollout  ☐ Backfill  ☐ Alerts  ✔ Submit  →\n\nWhich limit should existing accounts start with?\n\n❯ 1. The plan's default\n     Matches what new accounts get\n  2. Their last 30 days' peak\n     Nobody gets rejected on day one\n  3. Type something.\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel"
     },
     {
       "terminal": "app:t42", "space": {"id": "sp-web", "name": "web"}, "tab": {"id": "tb-413", "name": "banner"},
