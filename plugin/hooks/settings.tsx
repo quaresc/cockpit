@@ -78,13 +78,19 @@ async function hasApps($: $) {
 let version: string | null | undefined
 let installed = true
 
+// Whether /cockpit is cockpit's: a user's own /cockpit command or skill keeps the name, and theirs runs.
+let ownsCommand = false
+
 // Called from the mod's session.start: one hook per event and matcher.
 export async function registerSettingsCommand($: $) {
-  await $.command.register({ name: 'cockpit', description: 'Cockpit settings; `/cockpit e2e chrome` and the like set one directly', argumentHint: '[setting value]' })
+  await $.command
+    .register({ name: 'cockpit', description: 'Cockpit settings; `/cockpit e2e chrome` and the like set one directly', argumentHint: '[setting value]' })
+    .then(() => void (ownsCommand = true), () => undefined)
 }
 
 export function registerSettings(on: On) {
-  on('command.run', { command: 'cockpit' }, async ($, e) => {
+  on('command.run', { command: 'cockpit' }, async ($, e, next) => {
+    if (!ownsCommand) return next(e)
     const [name, word] = e.args.trim().toLowerCase().split(/\s+/)
     if (!name) {
       version = (await terminalBrowserVersion($)) ?? null

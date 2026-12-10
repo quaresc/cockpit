@@ -303,11 +303,29 @@ fn calling_terminal(spaces: &[Value]) -> Option<String> {
 /// This process and its ancestors, nearest first.
 fn ancestors() -> Vec<u64> {
     let mut line = vec![u64::from(std::process::id())];
+    #[cfg(windows)]
+    let table = {
+        let mut rows = cockpit_core::platform::processes();
+        cockpit_core::platform::sever_stale_parents(&mut rows);
+        rows
+    };
     while line.len() < 64 {
-        let pid = line[line.len() - 1].to_string();
-        match run(&["ps", "-o", "ppid=", "-p", &pid], TIMEOUT).ok().and_then(|o| o.stdout.trim().parse::<u64>().ok()) {
-            Some(parent) if parent > 1 => line.push(parent),
-            _ => break,
+        #[cfg(windows)]
+        {
+            let Some(parent) = table.iter().find(|p| u64::from(p.pid) == *line.last().unwrap()).map(|p| u64::from(p.ppid)) else { break };
+            if parent <= 1 || line.contains(&parent) {
+                break;
+            }
+            line.push(parent);
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            let pid = line[line.len() - 1].to_string();
+            match run(&["ps", "-o", "ppid=", "-p", &pid], TIMEOUT).ok().and_then(|o| o.stdout.trim().parse::<u64>().ok()) {
+                Some(parent) if parent > 1 => line.push(parent),
+                _ => break,
+            }
         }
     }
     line
@@ -335,13 +353,21 @@ fn tab_mates(spaces: &[Value], terminal: &str) -> Vec<(String, String)> {
 
 /// The tty a terminal's program runs on, when it is a terminal-browser.
 fn browser_tty(terminal: &str) -> Option<String> {
-    let found = frontend::hc(&["get", terminal])?;
-    if !found["foreground"]["name"].as_str().is_some_and(|n| n.contains("terminal-browser")) {
-        return None;
+    #[cfg(windows)]
+    {
+        let _ = terminal;
+        None
     }
-    let pid = found["foreground"]["pid"].as_u64()?.to_string();
-    let tty = run(&["ps", "-o", "tty=", "-p", &pid], TIMEOUT).ok()?.stdout.trim().to_string();
-    (!tty.is_empty() && tty != "??").then(|| format!("/dev/{}", tty.trim_start_matches("/dev/")))
+    #[cfg(unix)]
+    {
+        let found = frontend::hc(&["get", terminal])?;
+        if !found["foreground"]["name"].as_str().is_some_and(|n| n.contains("terminal-browser")) {
+            return None;
+        }
+        let pid = found["foreground"]["pid"].as_u64()?.to_string();
+        let tty = run(&["ps", "-o", "tty=", "-p", &pid], TIMEOUT).ok()?.stdout.trim().to_string();
+        (!tty.is_empty() && tty != "??").then(|| format!("/dev/{}", tty.trim_start_matches("/dev/")))
+    }
 }
 
 /// The terminal-browsers in the app terminal's tab, each with the app `pane` showing it.
@@ -468,6 +494,7 @@ fn real_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+#[cfg(unix)]
 fn same_page(a: &str, b: &str) -> bool {
     let norm = |url: &str| {
         let path = if url.starts_with('/') { Some(url) } else { url.strip_prefix("file://") };
@@ -477,7 +504,24 @@ fn same_page(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
+#[cfg(windows)]
+fn same_page(a: &str, b: &str) -> bool {
+    let norm = |url: &str| {
+        let path = url.strip_prefix("file://").unwrap_or(url).replace('\\', "/");
+        let path = path.strip_prefix("//?/").unwrap_or(&path);
+        let path = if path.starts_with('/') && path.as_bytes().get(2) == Some(&b':') { &path[1..] } else { path };
+        if Path::new(path).is_absolute() {
+            let real = real_path(Path::new(path)).to_string_lossy().replace('\\', "/");
+            real.strip_prefix("//?/").unwrap_or(&real).trim_end_matches('/').to_lowercase()
+        } else {
+            url.trim_end_matches('/').to_string()
+        }
+    };
+    norm(a) == norm(b)
+}
+
 /// The tty's size in pixels, from the shell running in the pane.
+#[cfg(unix)]
 fn pixels(pane: &Value) -> Option<(f64, f64)> {
     let info = herdr(&["pane", "process-info", "--pane", &field(pane, "pane_id")]).ok().flatten().unwrap_or(Value::Null);
     let pid = &info["process_info"]["shell_pid"];
@@ -497,6 +541,11 @@ fn pixels(pane: &Value) -> Option<(f64, f64)> {
         return None;
     }
     Some((f64::from(size.ws_xpixel), f64::from(size.ws_ypixel)))
+}
+
+#[cfg(windows)]
+fn pixels(_pane: &Value) -> Option<(f64, f64)> {
+    None // accepted limit on Windows: the cell size is not read (crossterm is not a CLI dependency), so the picker guesses a font size
 }
 
 /// The fraction of the pane a new split takes: as wanted, but small enough for herdr to send its frames as files.
@@ -553,6 +602,18 @@ fn beside_json(page: &Option<Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_ancestors_start_here_and_never_repeat() {
+        let line = ancestors();
+        assert_eq!(line[0], u64::from(std::process::id()));
+        assert!(line.len() > 1);
+        let mut unique = line.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(line.len(), unique.len());
+    }
 
     #[test]
     fn a_split_small_enough_for_frames_sent_as_files() {
@@ -613,6 +674,14 @@ mod tests {
         assert_eq!(action_args(&words("snapshot -i")).command, words("snapshot -i"));
         assert_eq!(action_args(&words("done")).command, ["done"]);
         assert_eq!(action_args(&words("-- eval --session")).command, words("eval --session"), "what follows -- is the command's own");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_urls_match_drive_and_verbatim_paths() {
+        assert!(same_page(r"C:\acme\page.html", "file:///C:/acme/page.html"));
+        assert!(same_page(r"\\?\C:\acme\page.html", "file:///C:/acme/page.html"));
+        assert!(!same_page(r"C:\acme\page.html", "file:///C:/acme/other.html"));
     }
 
     #[test]

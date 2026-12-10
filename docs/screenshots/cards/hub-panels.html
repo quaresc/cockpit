@@ -1,0 +1,65 @@
+<!-- The Hub card's panels: a few of its seven views, each with what it shows at a glance. -->
+<style>
+  .grp { font-size: 15px; letter-spacing: 0.08em; text-transform: uppercase; color: #8d8a85; margin-top: 4px; }
+  .tile { flex: 1; padding: 12px 16px; border-radius: 12px; background: #26262a; }
+  .tile .v { font-size: 34px; font-weight: 700; letter-spacing: -0.02em; margin-top: 2px; }
+  .mail .who { width: 110px; flex: none; font-weight: 600; }
+  .join { padding: 5px 14px; border-radius: 8px; background: #ecebe8; color: #17171a; font-size: 16px; font-weight: 600; }
+</style>
+
+<!-- Inbox -->
+<div class="pn" style="left:26px;top:210px;width:760px;height:420px"><div class="in list" style="gap:13px;padding-top:50px;font-size:20px">
+  <div class="grp">Reviews for you · 2</div>
+  <div class="row"><span><span class="mono dim">api#2201</span> Add plan limits <span class="dim">· Maya</span></span><span class="dim">1h</span></div>
+  <div class="grp">Your PRs · 3</div>
+  <div class="row"><span><span class="mono dim">api#2198</span> Daily quotas</span><span class="chip ok">Ready to merge</span></div>
+  <div class="row"><span><span class="mono dim">web#1836</span> Quota banner</span><span class="chip run">Waiting on checks</span></div>
+  <div class="row"><span><span class="mono dim">web#1838</span> Search fix</span><span class="chip bad">CI is failing</span></div>
+  <div class="grp">Tickets · 2</div>
+  <div class="row"><span><span class="mono dim">ENG-433</span> Search times out on big orgs</span><span class="chip idle">In progress</span></div>
+</div></div>
+<div class="tag" style="left:44px;top:190px">Inbox</div>
+
+<!-- Releases -->
+<div class="pn" style="left:810px;top:210px;width:764px;height:200px"><div class="in row" style="gap:14px;padding-top:48px">
+  <div class="tile"><div class="dim" style="font-size:15px">Production</div><div class="v" style="color:#9ef0b8">Ok</div></div>
+  <div class="tile"><div class="dim" style="font-size:15px">Releases today</div><div class="v">4</div></div>
+  <div class="tile"><div class="dim" style="font-size:15px">Alerts</div><div class="v" style="color:#ff9d90">1 <span class="dim" style="font-size:18px;font-weight:400">of 33</span></div></div>
+</div></div>
+<div class="tag" style="left:828px;top:190px">Releases</div>
+
+<!-- Mail -->
+<div class="pn mail" style="left:810px;top:440px;width:764px;height:190px"><div class="in list" style="gap:14px;padding-top:50px;font-size:20px">
+  <div class="row" style="justify-content:flex-start;gap:14px"><span class="dot" style="background:#ffd27a"></span><span class="who" style="color:#f2a07b">Maya</span><span>Search rate limit: what do we tell users?</span></div>
+  <div class="row" style="justify-content:flex-start;gap:14px"><span class="dot" style="background:#ffd27a"></span><span class="who" style="color:#9fc1ff">GitHub</span><span>[acme/web] Quota banner (#1836)</span></div>
+</div></div>
+<div class="tag" style="left:828px;top:420px">Mail</div>
+
+<!-- Runbooks -->
+<div class="pn" style="left:26px;top:660px;width:500px;height:320px"><div class="in list" style="gap:14px;padding-top:50px">
+  <div class="row"><b>ENG-412 · Daily quotas</b><span class="dim">2 of 4</span></div>
+  <div class="row"><span>Merge api#2198</span><span class="chip ok">✓ merged</span></div>
+  <div class="row"><span>Deploy api</span><span class="chip run">● CI running</span></div>
+  <div class="row"><span>Backfill quotas</span><span class="chip idle">▶ Run</span></div>
+  <div class="row"><span>Close ENG-412</span><span class="chip idle">▶ Run</span></div>
+</div></div>
+<div class="tag" style="left:44px;top:640px">Runbooks</div>
+
+<!-- Routines -->
+<div class="pn" style="left:550px;top:660px;width:500px;height:320px"><div class="in list" style="gap:14px;padding-top:50px">
+  <div class="row"><span>Morning sweep <span class="dim">· 9:00</span></span><span class="chip ok">done</span></div>
+  <div class="row"><span>Fix lint <span class="dim">· CI fails</span></span><span class="chip run">running</span></div>
+  <div class="row"><span>Pull my notes <span class="dim">· 30 min</span></span><span class="chip idle">in 12 min</span></div>
+  <div class="row"><span class="dim">This week</span><span>6 runs · $0.64</span></div>
+  <div class="row"><span>Weekly recap <span class="dim">· Fri</span></span><span class="chip idle">in 2 days</span></div>
+</div></div>
+<div class="tag" style="left:568px;top:640px">Routines</div>
+
+<!-- Meetings -->
+<div class="pn" style="left:1074px;top:660px;width:500px;height:320px"><div class="in list" style="gap:16px;padding-top:50px">
+  <div class="row"><span><span class="mono dim">09:30</span> Team daily</span><span class="join">Join</span></div>
+  <div class="row"><span><span class="mono dim">11:00</span> Quotas review</span><span class="join">Join</span></div>
+  <div class="row"><span><span class="mono dim">14:00</span> 1:1 with Maya</span><span class="join">Join</span></div>
+  <div class="dim" style="font-size:17px">Each with a brief your agent wrote.</div>
+</div></div>
+<div class="tag" style="left:1092px;top:640px">Meetings</div>

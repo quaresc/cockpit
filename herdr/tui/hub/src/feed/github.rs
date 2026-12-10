@@ -66,7 +66,7 @@ pub fn query(org: &str, merged_since: &str) -> String {
     format!(
         r#"query {{
   review: {review}
-  direct: search(query: "is:pr is:open archived:false user-review-requested:@me", type: ISSUE, first: 50) {{ nodes {{ ... on PullRequest {{ url }} }} }}
+  direct: search(query: "is:pr is:open archived:false user-review-requested:@me sort:updated-desc", type: ISSUE, first: 50) {{ nodes {{ ... on PullRequest {{ url }} }} }}
   mine: search(query: "is:pr is:open archived:false author:@me{scope}", type: ISSUE, first: 30) {{ nodes {{ __typename ... on PullRequest {{ {PR_BASE} reviewThreads(first: 50) {{ nodes {{ isResolved }} }}
     commits(last: 1) {{ nodes {{ commit {{ oid committedDate statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
       ... on CheckRun {{ databaseId name status conclusion detailsUrl checkSuite {{ workflowRun {{ databaseId }} }} }}
@@ -323,5 +323,11 @@ mod tests {
         assert!(q.contains("author:@me org:acmeevil\""));
         assert!(q.contains("merged:>=2026-09-28"));
         assert!(!query("", "x").contains("org:"));
+    }
+
+    /// Past a page, the oldest requests are the ones left out, not a set GitHub ranks by relevance.
+    #[test]
+    fn review_requests_come_newest_first() {
+        assert!(query("", "x").contains("user-review-requested:@me sort:updated-desc\""));
     }
 }

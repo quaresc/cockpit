@@ -3,316 +3,108 @@
     "out": "app/preview.png",
     "label": "A HERDR LAYOUT",
     "title": "Cockpit",
-    "caption": "Every coding agent you run, what it waits on, its ticket, PR, CI and deploy — with your inbox, releases and mail beside them.",
-    "shots": [
-      {
-        "picture": "show-dark",
-        "crop": [
-          1075,
-          615,
-          460,
-          325
-        ],
-        "at": [
-          72,
-          376
-        ],
-        "width": 430,
-        "tag": "Charts"
-      },
-      {
-        "picture": "browser-dark",
-        "crop": [
-          925,
-          60,
-          615,
-          560
-        ],
-        "at": [
-          530,
-          376
-        ],
-        "width": 560,
-        "tag": "Browser"
-      },
-      {
-        "picture": "inbox-dark-760",
-        "crop": [
-          590,
-          1130,
-          830,
-          300
-        ],
-        "at": [
-          1000,
-          560
-        ],
-        "width": 528,
-        "tag": "Hub: inbox, mail, releases, runbooks, meetings"
-      },
-      {
-        "picture": "links-dark",
-        "crop": [
-          0,
-          0,
-          1530,
-          74
-        ],
-        "at": [
-          530,
-          936
-        ],
-        "width": 998,
-        "tag": "Links"
-      }
-    ]
+    "caption": "The most complete workspace for software engineers.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "cockpit-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f"
+    }
   },
   "links": {
     "out": "packages/links/preview.png",
     "label": "A COCKPIT MOD",
     "title": "Links",
-    "caption": "The agent in view's branch, PR, ticket, CI run, deploy, design and Slack thread, as a bar under your window. One click each.",
-    "shots": [
-      {
-        "picture": "browser-dark",
-        "crop": [
-          560,
-          850,
-          1040,
-          150
-        ],
-        "at": [
-          72,
-          376
-        ],
-        "width": 1456
-      },
-      {
-        "picture": "links-dark",
-        "crop": [
-          540,
-          0,
-          990,
-          74
-        ],
-        "at": [
-          72,
-          640
-        ],
-        "width": 1456
-      }
-    ]
+    "caption": "Every link of a session, one click away.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "links-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "370px"
+    }
   },
   "browser": {
     "out": "packages/browser/preview.png",
     "label": "A COCKPIT MOD",
     "title": "Browser",
-    "caption": "Cockpit's own Chromium, one per agent session, docked beside it. The agent checks its pages there; your notes on the page land in its session.",
-    "shots": [
-      {
-        "picture": "browser-dark",
-        "crop": [
-          925,
-          60,
-          615,
-          560
-        ],
-        "at": [
-          72,
-          376
-        ],
-        "width": 900,
-        "tag": "The agent's page"
-      },
-      {
-        "picture": "browser-dark",
-        "crop": [
-          955,
-          615,
-          410,
-          190
-        ],
-        "at": [
-          1000,
-          560
-        ],
-        "width": 528,
-        "tag": "Your note, to the agent"
-      }
-    ]
+    "caption": "A browser per agent. Your notes go straight to it.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "browser-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "530px"
+    }
   },
   "show": {
     "out": "packages/show/preview.png",
     "label": "A COCKPIT MOD",
     "title": "Show",
-    "caption": "The agent draws charts, tables, diagrams, plans, diffs and questions beside its session as it works. Nothing to set up: you read, and answer in place.",
-    "shots": [
-      {
-        "picture": "show-dark",
-        "crop": [
-          1075,
-          170,
-          460,
-          420
-        ],
-        "at": [
-          72,
-          376
-        ],
-        "width": 470,
-        "tag": "Figures"
-      },
-      {
-        "picture": "show-dark",
-        "crop": [
-          1075,
-          615,
-          460,
-          325
-        ],
-        "at": [
-          72,
-          820
-        ],
-        "width": 470,
-        "tag": "Chart"
-      },
-      {
-        "picture": "blueprint-dark",
-        "crop": [
-          1075,
-          180,
-          460,
-          760
-        ],
-        "at": [
-          572,
-          376
-        ],
-        "width": 470,
-        "tag": "Plan"
-      },
-      {
-        "picture": "walkthrough-dark",
-        "crop": [
-          1075,
-          180,
-          460,
-          400
-        ],
-        "at": [
-          1072,
-          376
-        ],
-        "width": 456,
-        "tag": "Walkthrough"
-      }
-    ]
+    "caption": "Your agent draws its work right beside the chat.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "show-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "390px"
+    }
   },
   "review": {
     "out": "packages/review/preview.png",
     "label": "A COCKPIT MOD",
     "title": "Review",
-    "caption": "The agent's diff, uncommitted, on its branch or in its PR. Comment a line; your review reaches the agent as its next message.",
-    "shots": [
-      {
-        "picture": "diff-dark",
-        "crop": [
-          1065,
-          60,
-          475,
-          930
-        ],
-        "at": [
-          72,
-          376
-        ],
-        "width": 700,
-        "tag": "Its diff"
-      },
-      {
-        "picture": "comment-dark",
-        "crop": [
-          1070,
-          715,
-          470,
-          200
-        ],
-        "at": [
-          800,
-          560
-        ],
-        "width": 728,
-        "tag": "Your comment"
-      }
-    ]
+    "caption": "Comment a line. Your agent fixes it.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "review-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "470px",
+      "caption-width": "900px"
+    }
   },
   "hub": {
     "out": "packages/hub/preview.png",
     "label": "A COCKPIT MOD",
     "title": "Hub",
-    "caption": "Inbox, releases, runbooks, routines, to‑dos, mail and meetings, each a view beside your agents, with their actions one key away.",
-    "shots": [
-      {
-        "picture": "inbox-dark-760",
-        "crop": [
-          590,
-          1130,
-          830,
-          300
-        ],
-        "at": [
-          72,
-          376
-        ],
-        "width": 700,
-        "tag": "Inbox"
-      },
-      {
-        "picture": "runbook-dark-760",
-        "crop": [
-          590,
-          580,
-          830,
-          500
-        ],
-        "at": [
-          828,
-          376
-        ],
-        "width": 700,
-        "tag": "Runbooks"
-      },
-      {
-        "picture": "monitor-dark-760",
-        "crop": [
-          590,
-          255,
-          830,
-          240
-        ],
-        "at": [
-          72,
-          660
-        ],
-        "width": 700,
-        "tag": "Monitor"
-      },
-      {
-        "picture": "mail-dark-760",
-        "crop": [
-          590,
-          280,
-          840,
-          460
-        ],
-        "at": [
-          828,
-          820
-        ],
-        "width": 700,
-        "tag": "Mail"
-      }
-    ]
+    "caption": "Your PRs, releases, mail and meetings, beside your agents.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "hub-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "300px"
+    }
   }
 }

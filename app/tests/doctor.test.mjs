@@ -94,6 +94,7 @@ async function fixture(stdout = JSON.stringify(REPORT), answers = null, { entry 
     "gpui-kit": { ...d.primitives },
     "gpui-base": { ...d.primitives, InputState: { new: (o) => input(o) }, Input: { new: (s) => Object.assign(d.element("input"), { state: s }) } },
     "./hub.js": {
+      execCommand: async (...args) => (executed.push(args), { code: 0, stdout: "", stderr: "" }),
       cockpit: async (args) => (ran.push(args), answers ? answers.shift()(args) : { code: 0, stdout, stderr: "" }),
       act: async (...args) => {
         acts.push(args);

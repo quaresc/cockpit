@@ -293,7 +293,7 @@ export default class Show {
     const script = `mkdir -p "$(dirname "$1")" && { [ -s "$1" ] || ${fetch}; } && ${size}`;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", script, "sh", `${appHome()}/${rel}`, pic.src]);
+        const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(script), "sh", `${appHome()}/${rel}`, pic.src]);
         const dims = [...r.stdout.matchAll(/(\d+) ?x ?(\d+)/g)].pop();
         const w = Number(/pixelWidth: (\d+)/.exec(r.stdout)?.[1] ?? dims?.[1]), h = Number(/pixelHeight: (\d+)/.exec(r.stdout)?.[1] ?? dims?.[2]);
         this.images.set(pic.key, r.code === 0 ? { state: "ready", rel, w: w || 800, h: h || 500 } : { state: "failed", error: r.stderr.trim() || "could not read the picture" });

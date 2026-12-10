@@ -134,6 +134,8 @@ pub fn run() {
     ci_news::start();
     #[cfg(unix)]
     on_signals(socket.clone(), inode);
+    #[cfg(windows)]
+    on_shutdown();
     std::thread::spawn(move || {
         let dir = files::herdr_dir();
         cockpit_update::keep_current(&dir, |binary| hand_over(&dir, binary, &socket, inode));
@@ -394,6 +396,35 @@ static KEEP: std::sync::Mutex<Vec<fn() -> bool>> = std::sync::Mutex::new(Vec::ne
 
 /// Set once a signal ends the hub: the listeners take no more requests.
 static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Console shutdown and the stop marker end this hub, clearing its sidebar token before its discovery file.
+#[cfg(windows)]
+fn on_shutdown() {
+    fn finish() {
+        if STOPPING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        usage::stand_down();
+        drop_tcp_file();
+        store::global().close();
+        std::process::exit(0);
+    }
+    platform::on_console_shutdown(finish);
+    let left_over = cockpit_core::hub::stopped_file().exists();
+    std::thread::spawn(move || {
+        loop {
+            if cockpit_core::hub::stopped_file().exists() {
+                if left_over {
+                    eprintln!("cockpit hub: stopped by a leftover cockpit hub stop marker: run cockpit hub start");
+                } else {
+                    eprintln!("cockpit hub: stopping on cockpit hub stop");
+                }
+                finish();
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
 
 /// SIGTERM (`cockpit hub stop`), SIGINT and SIGHUP end the hub: no new request is served and the socket goes, the
 /// sidebar's token is cleared while hub.json still names this hub, then hub.json and the store close.

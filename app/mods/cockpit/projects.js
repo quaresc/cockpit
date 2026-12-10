@@ -1,7 +1,7 @@
 // Where the side panel's Files and Changes look: the folder of the agent the chat reads and the git repositories it
 // works in, the latest first, so an agent started at a root of several projects shows the one it changed.
 
-import { exec, focused, panes, readTextFile, shared, setShared, spaces } from "herdr";
+import { exec, focused, panes, readTextFile, shared, setShared, spaces, window as win } from "herdr";
 import * as hub from "./hub.js";
 
 /** The shared key the chat writes its subject's place to: {cwd, repos: [{path, name, branch?, branches?}]}, or null for none. */
@@ -39,14 +39,17 @@ export function showWhere(where) {
   if (JSON.stringify(now ?? null) !== JSON.stringify(next)) setShared(WHERE, next);
 }
 
+/** Paths from the hub and git share separators on Windows. */
+const panelPath = (path) => win()?.platform === "windows" ? path?.replace(/\\/g, "/") : path;
+
 /** The folder and repositories the panels show: the chat's, else the focused pane's folder and no repositories. */
 export function where() {
   const w = shared(WHERE);
-  if (w?.cwd) return { cwd: w.cwd, repos: w.repos ?? [] };
+  if (w?.cwd) return { cwd: panelPath(w.cwd), repos: (w.repos ?? []).map((r) => ({ ...r, path: panelPath(r.path) })) };
   const space = spaces().find((s) => s.active);
   const f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
-  return { cwd: pane?.cwd || f?.cwd || space?.folder || null, repos: [] };
+  return { cwd: panelPath(pane?.cwd || f?.cwd || space?.folder || null), repos: [] };
 }
 
 /** A place as one string, to tell when it moved. */
@@ -57,7 +60,7 @@ export async function reposOf(w) {
   if (w.repos?.length) return w.repos;
   if (!w.cwd) return [];
   const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: w.cwd }).catch(() => null);
-  const path = top?.code === 0 ? top.stdout.trim() : null;
+  const path = top?.code === 0 ? panelPath(top.stdout.trim()) : null;
   return path ? [{ path, name: path.split("/").pop() }] : [];
 }
 

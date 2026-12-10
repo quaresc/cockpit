@@ -4,10 +4,11 @@ import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 import { test } from "node:test";
 
 /** link.js with config.js, on stubbed Herdr natives: `files` is what readTextFile finds, `calls` every exec. */
-async function load(files, exitCode = 0) {
+async function load(files, exitCode = 0, platform = "macos") {
   const calls = [];
   const herdr = {
     appHome: () => "/herdr",
+    window: () => ({ platform }),
     readTextFile: async (path) => files[path] ?? null,
     exec: async (...args) => (calls.push(args), { code: exitCode, stdout: "", stderr: "" }),
   };
@@ -66,4 +67,20 @@ test("files, other machines, remote installs and odd links stay Herdr's", async 
   assert.equal(link.routeOf(click("vscode://file/a.rs"), config, install), null);
   assert.equal(link.routeOf(click("https://acme.example"), null, install), null, "no config: the browser");
   assert.equal(link.routeOf(click("https://acme.example"), config, null), null, "cockpit not installed");
+});
+
+test("Windows side links pass environment pairs directly to cockpit", async () => {
+  const f = await load({ "/herdr/cockpit.json": INSTALL, "/home/me/.config/cockpit/config.json": JSON.stringify({ links: { open: "side" } }) }, 0, "windows");
+  assert.equal(await f.link.handleLink(click("https://acme.example/a")), "handled");
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls)), [["/bin/cockpit", ["--env", "HOME=/home/me", "--env", "HERDR_APP_HOME=/herdr", "--env", "COCKPIT_FRONTEND=app", "--env", "HC_TERMINAL_ID=t7", "browse", "https://acme.example/a"], { timeout: 25_000 }]]);
+});
+
+test("Windows side links hand a URL with &, % and quotes to cockpit as one untouched argument", async () => {
+  const url = `https://acme.example/a?x=1&y=%20"q"&z=%PATH%`;
+  const f = await load({ "/herdr/cockpit.json": INSTALL, "/home/me/.config/cockpit/config.json": JSON.stringify({ links: { open: "side" } }) }, 0, "windows");
+  assert.equal(await f.link.handleLink(click(url)), "handled");
+  const [program, args] = f.calls[0];
+  assert.equal(program, "/bin/cockpit");
+  assert.equal(args.at(-1), url);
+  assert.equal(args.at(-2), "browse");
 });

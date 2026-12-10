@@ -200,7 +200,7 @@ test("a 1 MB diff builds its rows in a few frames, faster with its large file he
 // call's arguments kept in `calls`; `stubs` stand in for the natives a test draws with.
 async function reviewModule(answers, { calls = [], stubs = {} } = {}) {
   const context = createContext({ console, performance });
-  const natives = { ...stubs, "./hub.js": { view: async (_name, args) => { calls.push(args); const a = answers.shift(); if (a instanceof Error) throw a; return a; } } };
+  const natives = { ...stubs, herdr: { window: () => ({ platform: "macos" }), ...stubs.herdr }, "./hub.js": { view: async (_name, args) => { calls.push(args); const a = answers.shift(); if (a instanceof Error) throw a; return a; } } };
   const sources = new Map();
   const folder = new URL("../mods/cockpit/", import.meta.url);
   for (const name of await readdir(folder)) {
@@ -328,4 +328,13 @@ test("a branch picked from the menu is taken by the copy reviewing that reposito
   assert.equal(api.branch, null);
   await settle();
   assert.equal(calls.at(-1).branch, null);
+});
+
+test("Windows review headings use the repository basename", async () => {
+  const state = new Map([["layout", "cockpit"], ["cockpit.panel.where", { cwd: "C:/acme", repos: [] }]]);
+  const d = drawing(state);
+  d.stubs.herdr.window = () => ({ platform: "windows" });
+  const { Review } = await reviewModule([], { stubs: d.stubs });
+  const r = copy(Review, String.raw`C:\acme\api`, { model: { scope: "uncommitted", files: [], about: {} } });
+  assert.ok(d.flat(r.header(new Proxy({}, { get: () => "#888888" }), false)).includes("api"));
 });

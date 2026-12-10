@@ -16,7 +16,7 @@ const VIEW = {
 };
 
 /** update.js on a fake hub and Herdr: `acts` every hub action, `ran` every Herdr command, `notices` the toasts. */
-async function fixture({ layout = "cockpit", view = VIEW, saveWait = null, read = null } = {}) {
+async function fixture({ layout = "cockpit", view = VIEW, saveWait = null, read = null, updateResult = { code: 0, stdout: "", stderr: "" } } = {}) {
   const acts = [], ran = [], notices = [], overlays = [], closed = [];
   const shared = { layout };
   const context = createContext({ console });
@@ -42,7 +42,7 @@ async function fixture({ layout = "cockpit", view = VIEW, saveWait = null, read 
       install: async () => ({ cache: "/tmp/acme-cache", version: "0.41.0" }),
       sleep: async () => {},
       openUrl: () => {},
-      cockpit: async (args) => (ran.push(["cockpit", ...args]), { code: 0, stdout: "", stderr: "" }),
+      cockpit: async (args) => (ran.push(["cockpit", ...args]), updateResult),
       within: (cx, promise, ms, what) => (cx.slow ? Promise.reject(new Error(`${what} did not answer`)) : promise),
     },
   };
@@ -295,4 +295,18 @@ test("the tag hands the dialog what it read, an up-to-date version included as n
   f.update.openUpdate({ person: true, known: { current: "0.40.3", latest: "0.41.0", notes: NOTES, cache: "/tmp/acme-cache" } });
   f.update.openUpdate({ known: { current: "0.41.0", latest: "0.41.0" } });
   assert.deepEqual(plain(f.overlays.map((o) => [o.props.known?.latest ?? null, o.props.out])), [["0.41.0", true], [null, false]]);
+});
+
+test("the update dialog shows a refused Windows update without following an install", async () => {
+  const message = "Automatic update unavailable on the Windows build";
+  const f = await fixture({ updateResult: { code: 1, stdout: "", stderr: `${message}\n` } });
+  const dialog = new f.update.default({});
+  dialog.phase = "notes";
+  dialog.state = { current: "0.40.3", latest: "0.41.0", notes: [] };
+  const c = cx();
+  dialog.start(c);
+  await Promise.all(c.tasks);
+  assert.equal(dialog.phase, "notes");
+  assert.equal(dialog.error, message);
+  assert.equal(f.shared["cockpit.update.flow"], null);
 });

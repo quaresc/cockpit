@@ -125,10 +125,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: herdr/tui
-      # Only the crates that build on Windows so far: the CLI and show join with the next PR, then this runs the workspace.
-      - run: cargo clippy -p cockpit-core -p cockpit-agents -p cockpit-connectors -p cockpit-update -p cockpit-hub --all-targets --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Test fixtures share processes and ports; serial runs avoid contention on Windows.
-      - run: cargo test -p cockpit-core -p cockpit-agents -p cockpit-connectors -p cockpit-update -p cockpit-hub --locked --no-fail-fast
+      - run: cargo test --workspace --locked --no-fail-fast
         env:
           RUST_TEST_THREADS: "1"
 

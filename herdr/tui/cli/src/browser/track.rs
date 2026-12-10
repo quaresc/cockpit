@@ -141,7 +141,11 @@ pub fn run(host: i64, once: bool) {
         }
         // The shell that started this is gone: nobody reads the next line.
         // SAFETY: getppid has no arguments and cannot fail.
-        if once || unsafe { libc::getppid() } == 1 {
+        #[cfg(unix)]
+        let parent_gone = unsafe { libc::getppid() } == 1;
+        #[cfg(windows)]
+        let parent_gone = true;
+        if once || parent_gone {
             return;
         }
         // A window on screen is followed frame by frame; one that is away is looked for a few times a second.

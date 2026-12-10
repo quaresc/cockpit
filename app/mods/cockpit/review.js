@@ -567,7 +567,7 @@ export default class Review {
   header(k, narrow) {
     const m = this.model;
     const about = m?.about ?? {};
-    const name = m?.name ?? (this.repo ? this.repo.split("/").pop() : "Review");
+    const name = m?.name ?? (this.repo ? this.repo.split(/[\\/]/).pop() : "Review");
     const facts = [
       about.branch,
       this.scope !== "uncommitted" && about.base ? `→ ${about.base}` : null,
@@ -587,7 +587,7 @@ export default class Review {
     const repos = this.fixed ? [] : this.repos();
     const current = repos.find((r) => r.path === this.reviewed() || r.path === this.repo)?.path ?? this.repo;
     const pills = repos.length > 1
-      ? Pills("review-repo", repos.map((r) => ({ value: r.path, label: r.name ?? r.path.split("/").pop(), tooltip: r.path })), current, (path, cx) => this.pick(path, cx)).flex_none().px(12).pb(6)
+      ? Pills("review-repo", repos.map((r) => ({ value: r.path, label: r.name ?? r.path.split(/[\\/]/).pop(), tooltip: r.path })), current, (path, cx) => this.pick(path, cx)).flex_none().px(12).pb(6)
       : null;
     const pr = about.pr;
     const elsewhere = this.elsewhere();

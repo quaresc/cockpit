@@ -1365,6 +1365,15 @@ fn type_into(handle: &str, arg: &Value) -> Result<String, String> {
         return Err(format!("{} shows a dialog: answer or close it first", title_of(&a)));
     }
     let clear = cockpit_core::agent::get(&a.live.agent).and_then(|x| x.clear).unwrap_or_else(|| vec!["ctrl+u".into()]);
+    // Half a command left in its box would prefix the next message pasted there: empty it, and the line goes in whole.
+    if !term::typable(handle, text) {
+        if !draft.is_empty() {
+            term::keys(handle, &clear)?;
+        }
+        mirrored().remove(handle);
+        touch();
+        return Err("its terminal cannot type every character of it: it goes in whole when sent".into());
+    }
     match text.strip_prefix(last.as_str()) {
         Some(more) if !last.is_empty() || !text.is_empty() => term::type_text(handle, more)?,
         _ => {

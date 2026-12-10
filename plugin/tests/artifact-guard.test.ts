@@ -6,7 +6,7 @@ const PUBLISH = { tool: 'Artifact', file_path: '/tmp/scratchpad/signups.html' } 
 function setUp(on: Parameters<TestBody>[1], config?: Record<string, unknown>) {
   on('env.get', (_, e) => ({ value: (e as { name?: string }).name === 'HOME' ? HOME : undefined }))
   on('fs.read', (_, e) => {
-    const path = (e as { path?: string }).path ?? ''
+    const path = ((e as { path?: string }).path ?? '').replace(/^[A-Za-z]:/, '').replaceAll('\\', '/')
     if (config && path === `${HOME}/.config/cockpit/config.json`) return { value: JSON.stringify(config) }
     throw new Error('ENOENT')
   })

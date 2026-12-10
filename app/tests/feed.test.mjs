@@ -41,7 +41,7 @@ function hub({ fail = 0 } = {}) {
   return { opened, open, live: () => opened.filter((s) => !s.stopped) };
 }
 
-const tick = (ms = 15) => new Promise((resolve) => setTimeout(resolve, ms));
+const tick = (ms = 15) => new Promise((resolve) => setTimeout(resolve, process.platform === "win32" ? Math.max(ms, 30) : ms));
 
 beforeEach(() => feedsNow().clear());
 

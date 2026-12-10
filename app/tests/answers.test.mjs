@@ -317,3 +317,34 @@ test("a plan opens in the side panel of its session, and its card names it in on
   const q = mod.questionOf({ question: { text: "Proceed?", kind: "single", permission: true, markdown: true, view: "plan-9d2e0000-2", preview: "# P", choices: [] } });
   assert.equal(q.view, "plan-9d2e0000-2");
 });
+
+test("a terminal mode confirmation names the Windows folder by its basename", async () => {
+  const { mod } = await fixture({ shown: "chat" });
+  const chat = Object.create(mod.Chat.prototype);
+  Object.assign(chat, {
+    session: () => null,
+    row: () => ({ terminal: "app:t41", title: "Fix ENG-412", cwd: "C:\\acme\\api" }),
+    value: { session: { switch: { mode: true } } },
+    cancelFocus: { focus() {} },
+  });
+  const { cx } = context();
+  chat.askMode("auto", null, cx);
+  assert.equal(chat.confirm.folder, "api");
+  assert.equal(chat.confirm.key, "app:t41");
+});
+
+
+test("driven mode confirmations name folders with either path separator", async () => {
+  const { mod } = await fixture({ shown: "chat" });
+  for (const cwd of ["C:\\acme\\api", "C:/acme\\api", "/acme/api"]) {
+    const chat = Object.create(mod.Chat.prototype);
+    Object.assign(chat, {
+      session: () => ({ key: "claude:demo-421", title: "Fix ENG-412", cwd }),
+      cancelFocus: { focus() {} },
+    });
+    const { cx } = context();
+    chat.askMode("auto", null, cx);
+    assert.equal(chat.confirm.folder, "api");
+    assert.equal(chat.confirm.key, "claude:demo-421");
+  }
+});

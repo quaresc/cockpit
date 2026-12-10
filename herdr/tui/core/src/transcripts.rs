@@ -1300,8 +1300,14 @@ impl ClaudeFold {
 
     /// Its title: the name given to it, its summary, the agent's own, else the first thing typed. None before that.
     fn title(&self) -> Option<String> {
-        let prompt = self.prompt.clone()?;
-        Some(self.named.clone().or_else(|| self.summary.clone()).or_else(|| self.ai_title.clone()).unwrap_or(prompt))
+        let first = self.first()?;
+        Some(self.named.clone().or_else(|| self.summary.clone()).or_else(|| self.ai_title.clone()).unwrap_or(first))
+    }
+
+    /// What it opened with: the first thing typed, else a slash command the agent answered. None before that.
+    fn first(&self) -> Option<String> {
+        let answered = || self.t.messages.iter().any(|m| m.role == Role::Assistant);
+        self.prompt.clone().or_else(|| self.opening.clone().filter(|_| answered()))
     }
 
     fn feed(&mut self, line: &[u8]) {
@@ -1479,7 +1485,7 @@ impl Follow {
             self.update(now)?;
         }
         match self.kind {
-            Transcripts::Claude => self.fold.as_ref().filter(|f| f.prompt.is_some() && !f.t.id.is_empty()).map(|f| &f.t),
+            Transcripts::Claude => self.fold.as_ref().filter(|f| f.first().is_some() && !f.t.id.is_empty()).map(|f| &f.t),
             _ => self.read.as_ref(),
         }
     }
@@ -2974,6 +2980,22 @@ mod tests {
         let path = write(dir.path(), "-r/c-2.jsonl", &[json!({"type": "user", "message": {"content": "<command-name>/clear</command-name>"}})]);
         assert_eq!(read(Transcripts::Claude, &path), None);
         assert_eq!(read(Transcripts::Claude, &dir.path().join("missing.jsonl")), None);
+    }
+
+    #[test]
+    fn a_slash_command_session_shows_once_the_agent_answers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = json!({"type": "user", "cwd": "/r/api", "sessionId": "c-3", "timestamp": "2026-11-03T10:00:00Z", "message": {"role": "user", "content": "<command-name>/cockpit:setup</command-name>"}});
+        let path = write(dir.path(), "-r-api/c-3.jsonl", std::slice::from_ref(&command));
+        std::fs::write(&path, format!("{command}\n")).unwrap();
+        let mut follow = Follow::new(Transcripts::Claude, &path, Detail::Tools);
+        assert!(follow.read().is_none(), "a command nothing answered yet");
+        let reply =
+            json!({"type": "assistant", "timestamp": "2026-11-03T10:00:05Z", "message": {"id": "m1", "content": [{"type": "text", "text": "Set up."}]}});
+        std::fs::write(&path, format!("{command}\n{reply}\n")).unwrap();
+        let read = follow.read().unwrap();
+        assert_eq!(read.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Set up."]);
+        assert_eq!(read.title, "cockpit:setup");
     }
 
     #[test]

@@ -5,6 +5,24 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.2 (2026-12-08)
+
+- Fix: an idle agent's row no longer shows the branch, PR and CI another session switched its checkout to (#158)
+- Fix: an agent that moved to another checkout keeps the path of its own transcript (#158)
+- Fix: past 60 review requests, the inbox leaves out the oldest instead of a set picked by relevance (#158)
+- Fix: Windows updates delete the folders they replace instead of leaving about 3 MB behind each time (#156)
+
+## 1.10.1 (2026-12-07)
+
+- Fix: Home's agent cards show their CPU and memory chip (#154)
+- Fix: a /todo or /cockpit of your own keeps working beside cockpit, and the session's refreshes still start (#154)
+- Fix: after /clear, pane answers, refreshes and the heartbeat start again (#154)
+- Fix: a / command with a colon, an underscore or an accent typed in the chat no longer leaves half of it in the terminal and swallows the next message (#154)
+- Fix: a chat opened with a slash command shows its conversation once the agent answers (#154)
+- Fix: a to-do file with Windows line endings keeps them (#147)
+- Fix: the runbook tells a live refresh from an ended one on every platform (#148)
+- New: experimental Windows builds of the CLI, hub, app mod and Claude plugin (#144, #146, #149)
+
 ## 1.10.0 (2026-12-01)
 
 - New: five of cockpit's views are mods of their own for the Herdr gallery, to put in a layout of your own: links, browser, show, review and hub (inbox, monitor, runbook, routines, todo, mail, meetings) (#142)
