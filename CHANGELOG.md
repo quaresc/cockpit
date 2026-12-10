@@ -5,6 +5,13 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.3 (2026-12-10)
+
+- Fix: the chat no longer shows "This view could not be re-rendered" on a conversation with a long line full of brackets (#162)
+- New: Start work picks the Claude Code account a session runs on, on a machine with several (#119)
+- Fix: on Windows, Files' Move to the Recycle Bin sends the file there instead of a hidden folder (#161)
+- Changed: the gallery cards are drawn, and the READMEs say what each mod gives you (#160)
+
 ## 1.10.2 (2026-12-08)
 
 - Fix: an idle agent's row no longer shows the branch, PR and CI another session switched its checkout to (#158)
