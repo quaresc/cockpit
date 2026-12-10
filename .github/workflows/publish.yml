@@ -106,9 +106,9 @@ jobs:
           name="cockpit-apps-$VERSION-$TARGET.tar.gz"
           binary=cockpit
           [ "$RUNNER_OS" != Windows ] || binary=cockpit.exe
-          # The Herdr app half (layout, mod, keys) travels with the binary, so `cockpit app install` has its own version,
+          # The Herdr app half (layout, mod, themes, keys) travels with the binary, so `cockpit app install` has its own version,
           # and so do the Chromium side browser's shell and pins, the licence and the third-party notices.
-          tar -czf "$name" -C "herdr/tui/target/$TARGET/release" "$binary" -C "$PWD" app/layouts app/mods app/keys.json \
+          tar -czf "$name" -C "herdr/tui/target/$TARGET/release" "$binary" -C "$PWD" app/layouts app/mods app/themes app/keys.json \
             browser/package.json browser/pins.json browser/main browser/ui \
             LICENSE THIRD_PARTY_NOTICES.md LICENSES herdr/tui/THIRD_PARTY_CRATES.md
           if command -v sha256sum >/dev/null; then sha256sum "$name"; else shasum -a 256 "$name"; fi > "$name.sha256"
