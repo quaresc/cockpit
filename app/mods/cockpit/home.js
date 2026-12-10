@@ -1005,7 +1005,7 @@ export default class Home {
             .bg(on ? alpha(k.blocked, 0.14) : k.background)
             .cursor_pointer()
             .hover((s) => s.bg(alpha(k.blocked, 0.18)).border_color(alpha(k.blocked, 0.6)))
-            .when(Boolean(c.description), (e) => e.tooltip(c.description))
+            .tooltip(`${c.label}${c.detail ? `\n${c.detail}` : ""}`)
             .on_click((_e, cx) => {
               cx.stop_propagation();
               this.pick(cx, a, i);

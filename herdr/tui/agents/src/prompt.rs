@@ -59,6 +59,15 @@ pub struct Question {
     pub limit: Option<Limit>,
     /// The person's own words are the last thing above its input box: what it asked was answered there.
     pub replied: bool,
+    /// The questions of a form asked several at once, from the strip above them: each one's header and whether it is answered.
+    pub tabs: Vec<Tab>,
+}
+
+/// One question of a form, as its strip shows it: "☐ Invoice date" is still to answer, "☒ Invoice date" answered.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Tab {
+    pub label: String,
+    pub done: bool,
 }
 
 /// A usage or rate limit an agent says it reached.
@@ -145,7 +154,8 @@ impl Question {
         let cut = self.permission && self.cut;
         json!({"text": self.text, "kind": self.kind(), "choices": choices, "cursor": cursor, "submit": self.submit_after.is_some(), "preview": self.preview,
                "permission": self.permission, "cut": cut, "terminal_only": if cut { json!(CUT) } else { Value::Null }, "unasked": self.unasked(),
-               "markdown": self.markdown, "view": self.view})
+               "markdown": self.markdown, "view": self.view,
+               "tabs": self.tabs.iter().map(|t| json!({"label": t.label, "done": t.done})).collect::<Vec<_>>()})
     }
 
     /// Shows the whole plan a plan approval asks about, from the transcript, where the screen scrolls only part of it:
@@ -295,6 +305,7 @@ pub fn read_for(screen: &str, shapes: &Shapes) -> Question {
     };
     let asks = &shapes.permission;
     q.text = question_above(&lines, first);
+    q.tabs = tabs_above(&lines, first);
     q.free = free_option(&q);
     // In display columns: combining marks and wide characters count as the screen draws them.
     let width = raw.iter().map(|l| cockpit_core::text::width(l.trim_end())).max().unwrap_or(0);
@@ -692,6 +703,19 @@ fn question_above(lines: &[String], first: usize) -> String {
     out.join("\n")
 }
 
+/// The strip of a form's questions, a few lines above its choices: "← ☒ Invoice date  ☐ Timezone  ✔ Submit →".
+fn tabs_above(lines: &[String], first: usize) -> Vec<Tab> {
+    static TAB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([☐☒☑✔✓])\s*([^☐☒☑✔✓←→]+)").unwrap());
+    let from = first.saturating_sub(8);
+    let Some(strip) = lines[from..first].iter().rev().map(|l| l.trim()).find(|l| l.contains('☐') || l.contains('☒') || l.contains('☑')) else {
+        return Vec::new();
+    };
+    TAB.captures_iter(strip)
+        .map(|c| Tab { label: c[2].trim().to_string(), done: &c[1] != "☐" })
+        .filter(|t| !t.label.is_empty() && !t.label.eq_ignore_ascii_case("submit"))
+        .collect()
+}
+
 /// The box drawn beside the choices shows the one under the cursor: its inner text, or "".
 fn preview_beside(screen: &str) -> String {
     static TOP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d\.\s.*\s{3,}┌─+┐\s*$").unwrap());
@@ -864,6 +888,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel";
     fn a_single_choice_reads_with_its_cursor_details_and_free_field() {
         let q = read(SINGLE);
         assert_eq!(q.text, "Which date should old invoices keep?");
+        assert_eq!(q.tabs, [Tab { label: "Invoice date".into(), done: false }]);
         assert_eq!(q.kind(), "single");
         assert_eq!(q.choices.len(), 4);
         assert_eq!((q.choices[0].label.as_str(), q.choices[0].detail.as_str()), ("Issue date", "Matches the PDFs"));
@@ -1258,5 +1283,23 @@ Enter to select · ↑/↓ to navigate · Esc to cancel";
         let q = read(&boxed("", "? for shortcuts"));
         assert_eq!(q.text, "⏺ Ship it now?");
         assert_eq!(q.fingerprint(count), read(&boxed("yes, ship", "41% context left")).fingerprint(count));
+    }
+
+    #[test]
+    fn a_form_of_several_questions_says_which_are_answered() {
+        let screen = "←  ☒ Invoice date  ☐ Timezone  ☐ Rounding  ✔ Submit  →
+
+Which timezone should reports use?
+
+❯ 1. UTC
+  2. Europe/Paris
+  3. Type something.
+
+Enter to select · Tab/Arrow keys to navigate · Esc to cancel";
+        let q = read(screen);
+        assert_eq!(q.text, "Which timezone should reports use?");
+        let tabs: Vec<(&str, bool)> = q.tabs.iter().map(|t| (t.label.as_str(), t.done)).collect();
+        assert_eq!(tabs, [("Invoice date", true), ("Timezone", false), ("Rounding", false)]);
+        assert_eq!(q.json()["tabs"][0], json!({"label": "Invoice date", "done": true}));
     }
 }

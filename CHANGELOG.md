@@ -5,6 +5,14 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## Unreleased
+
+- Changed: Cockpit Chat types and scrolls smoothly on long conversations, laying out only the messages near the screen
+- Fix: Earlier messages loads the next page every time it is clicked
+- Changed: Runbooks list the runbooks beside their steps with their ticket and title, and group the steps into now, next and done
+- Changed: a step's status is one word with its detail under the step; the details panel shows it whole, and notes render their code
+- Changed: a question's choices show their whole label and detail, and a form asking several questions says how many are left
+
 ## 1.10.3 (2026-12-10)
 
 - Fix: the chat no longer shows "This view could not be re-rendered" on a conversation with a long line full of brackets (#162)

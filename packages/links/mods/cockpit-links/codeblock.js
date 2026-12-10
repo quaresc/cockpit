@@ -111,10 +111,13 @@ export class CodeBlocks {
     return any;
   }
 
-  /** Releases the editors of blocks the last frame did not draw, and starts counting the next frame's. */
-  sweep() {
+  /**
+   * Releases the editors of blocks the last frame did not draw, and starts counting the next frame's. With `keep`, the
+   * blocks it says yes to stay instead: a view that draws only what changed does not draw every block each frame.
+   */
+  sweep(keep = null) {
     for (const [id, got] of this.made) {
-      if (this.drawn.has(id)) continue;
+      if (keep ? keep(id) : this.drawn.has(id)) continue;
       got.state?.release();
       this.made.delete(id);
     }

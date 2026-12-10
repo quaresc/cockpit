@@ -2,6 +2,7 @@
 // what you said, one folded row for everything the agent did, the answer under a rule, and the box you answer in.
 
 import { div, image } from "gpui-kit";
+import * as kit from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, Input, InputState, TextView } from "gpui-base";
 import { CodeBlocks, segments } from "./codeblock.js";
 import * as base from "gpui-base";
@@ -15,7 +16,7 @@ import { take, testKeys } from "./person.js";
 import { openUrl } from "./hub.js";
 import { openPanel } from "./status.js";
 import { AgentsModel, QuestionCard, DialogCard, UndoRow, oneTimeKey, pendView } from "./agentsui.js";
-import { inFront } from "./front.js";
+import { inFront, windowHidden } from "./front.js";
 import { CHAT_SUBJECT, CHAT_PIN, CHAT_ASK, pinChat, frontAgent } from "./screens.js";
 import { childTerminals } from "./fleet.js";
 import { followInReview } from "./review.js";
@@ -316,9 +317,51 @@ function prReadiness(row) {
 /** How high an image an answer names is drawn under it. */
 const PICTURE_H = 220;
 
+/** A Herdr older than nested views draws the whole conversation in the chat's own view. */
+const ViewBase = typeof kit.View === "function" && kit.View.prototype ? kit.View : class {};
+
+/** Each chat by number: a nested view's props carry plain data, so its parts find their chat here. */
+const CHATS = new Map();
+let chats = 0;
+
+/** The conversation's scrolling column: drawn again only when its rows or its pills change, never as the box is typed in. */
+class ChatList extends ViewBase {
+  init(props) {
+    this.chat = CHATS.get(props?.chat) ?? null;
+  }
+
+  render(cx) {
+    return this.chat ? this.chat.listEl(cx) : div();
+  }
+}
+
+/** One row of the conversation: drawn again only when what it shows changed, so a reply streaming in redraws itself alone. */
+class ChatRow extends ViewBase {
+  init(props) {
+    this.chat = CHATS.get(props?.chat) ?? null;
+    this.key = props?.key;
+  }
+
+  render(cx) {
+    return this.chat ? this.chat.rowView(this.key, cx) : div();
+  }
+}
+
 export default class Chat {
   init(_props, cx) {
     this.model = new AgentsModel("chat");
+    this.id = ++chats;
+    CHATS.set(this.id, this);
+    // The conversation draws in views of its own, one per row, each drawn again only when it changed (`sync`).
+    this.rowViews = new Map();
+    this.prints = new WeakMap();
+    this.printsByKey = new Map();
+    this.listView = null;
+    if (ViewBase === kit.View && typeof cx.new === "function") {
+      try {
+        this.listView = cx.new(ChatList, { chat: this.id });
+      } catch {}
+    }
     this.codes = new CodeBlocks();
     this.model.follow(cx);
     // The chat's own keyboard: a digit answers only from a key the person pressed here.
@@ -349,6 +392,10 @@ export default class Chat {
     // Which turns the reader has folded open or shut by hand; the rest follow whether the turn is over.
     this.folds = new Map();
     this.scroll = ScrollHandle ? ScrollHandle.new() : null;
+    this.widths = new Map();
+    this.spaced = new Set();
+    // Where the reader is, read a few times a second: the scrollbar and the jumps move it without a wheel event.
+    if (this.listView && this.scroll) this.bandTimer = cx.timer.every(50, (later) => windowHidden() || this.keepBand(later ?? cx));
     // Pinned, the newest row stays in view as more come; else the reader stays put and what came after `seenMsg` is
     // counted, `top` saying how far down they are from the wheel and the rows' measured heights.
     this.pinned = true;
@@ -509,7 +556,7 @@ export default class Chat {
     this.stale = false;
     this.folds = new Map();
     this.watch(this.target, cx, true);
-    cx.notify();
+    this.refresh(cx);
   }
 
   /** Back from a subagent to its parent's conversation. */
@@ -681,6 +728,11 @@ export default class Chat {
     this.model.stop();
     this.scroll?.release();
     this.codes.clear();
+    for (const got of this.rowViews?.values() ?? []) got.view.release();
+    this.rowViews?.clear();
+    this.listView?.release();
+    this.bandTimer?.cancel?.();
+    CHATS.delete(this.id);
     followInReview(null);
     showWhere(null);
   }
@@ -725,7 +777,7 @@ export default class Chat {
       this.restoring = { anchor: first };
       this.pinned = false;
       this.seenMsg ??= this.lastMessage();
-      return cx.notify();
+      return this.refresh(cx);
     }
     if (!this.hasEarlier()) return;
     this.loadingEarlier = true;
@@ -748,9 +800,9 @@ export default class Chat {
         this.restoring = null;
       }
       this.loadingEarlier = false;
-      cx.notify();
+      this.refresh(cx);
     });
-    cx.notify();
+    this.refresh(cx);
   }
 
   /**
@@ -771,7 +823,7 @@ export default class Chat {
       this.filling = false;
       // The live page may have moved again while this was on its way.
       this.fillGap(cx);
-      cx.notify();
+      this.refresh(cx);
     });
   }
 
@@ -905,6 +957,8 @@ export default class Chat {
           this.fillGap(cx);
         }
         this.follows(cx);
+        // New words go to the rows that show them in the same frame as the rest.
+        this.sync(cx);
         cx.notify();
       },
       (state, cx) => {
@@ -1594,7 +1648,7 @@ export default class Chat {
     this.seenMsg = null;
     this.top = this.maxTop();
     this.jump(cx, [this.rows.length]);
-    cx.notify();
+    this.refresh(cx);
   }
 
   /** How far down the rows can go: their measured heights past the height of the view. */
@@ -1634,9 +1688,12 @@ export default class Chat {
       this.pinned = atEnd;
       this.windowTop = atEnd ? null : (this.rows[0]?.ids?.[0] ?? null);
       this.seenMsg = atEnd ? null : this.lastMessage();
-      cx.notify();
+      this.refresh(cx);
     }
     if (this.top <= 0 && dy > 0) this.earlier(cx);
+    // The pills follow the reader: "Earlier messages" near the top, and the rows near it are drawn for real.
+    if (this.listView) this.keepBand(cx);
+    else this.touchList(cx);
   }
 
   /** Slides the drawn window down over later rows, the message at the top of the view kept where it is. */
@@ -1646,7 +1703,7 @@ export default class Chat {
     const next = Math.max(0, Math.min(this.all.length - DRAW, start + DRAW / 2));
     this.restoring = { anchor: this.topMessage() };
     this.windowTop = this.all[next]?.ids?.[0] ?? null;
-    cx.notify();
+    this.refresh(cx);
   }
 
   /** The index of the row holding this message, -1 when none does. */
@@ -1660,7 +1717,8 @@ export default class Chat {
    * keeps its views while the window moves and the pool never holds more than a window.
    */
   drawn(all) {
-    if (this.windowAround) {
+    // The rows read further back are not in yet while they load: the window moves once they are.
+    if (this.windowAround && !this.loadingEarlier) {
       const i = Chat.at(all, this.windowAround);
       if (i >= 0) {
         this.windowTop = all[Math.max(0, i - DRAW / 2)].ids?.[0] ?? null;
@@ -1674,6 +1732,7 @@ export default class Chat {
       else this.windowTop = null;
     }
     start = Math.max(0, start);
+    this.drawnFrom = start;
     const rows = all.slice(start, start + DRAW);
     const pool = (this.pool ??= new Map());
     const keys = new Set(rows.map((r) => r.key));
@@ -1704,7 +1763,11 @@ export default class Chat {
   }
 
   /** A row measured: the view follows the newest when it is pinned there, as the last row grows while it streams. */
-  measured(key, height, cx) {
+  measured(key, height, cx, width = null) {
+    if (width !== null) {
+      this.widths.set(key, width);
+      this.rowW = width;
+    }
     if (this.heights.get(key) === height) return;
     const fitted = this.maxTop() <= 0;
     this.heights.set(key, height);
@@ -1713,7 +1776,8 @@ export default class Chat {
       this.redraw = true;
       cx.timer.after(30, (later) => {
         this.redraw = false;
-        (later ?? cx).notify();
+        if (this.listView) this.touchList(later ?? cx);
+        else (later ?? cx).notify();
       });
     }
     if (this.pinned && !this.restoring && !this.following && this.scroll) {
@@ -1797,6 +1861,270 @@ export default class Chat {
     if (this.pinned && rows.length > 0) this.jump(cx, [rows.length]);
   }
 
+
+  /** The conversation as rows: made again only when its messages, or how its last turn stands, changed. */
+  conversation() {
+    const live = this.session();
+    const row = this.row();
+    // A subagent read works while its task runs, whatever its parent does.
+    const working = this.subagent ? this.value?.session?.subagent?.state === "running" : live ? live.working === true : row?.status === "working";
+    const failed = live ? Boolean(live.failed) : row?.status === "failed";
+    const end = { stopped: live ? live.interrupted === true : false, failed, error: live ? live.failed : row?.error };
+    const messages = this.messagesOf(live) ?? [];
+    this.messagesNow = messages;
+    const tasks = this.subagent ? EMPTY : (this.value?.tasks ?? EMPTY);
+    const shape = `${working}|${end.stopped}|${end.failed}|${end.error ?? ""}|${tasks.map((t) => `${t.tool_use_id}=${t.state}${t.open ? "+" : ""}`).join(",")}`;
+    const memo = this.made;
+    const all = memo?.messages === messages && memo.length === messages.length && memo.shape === shape ? memo.rows : rowsOf(messages, { working, ...end, tasks });
+    this.made = { messages, length: messages.length, shape, rows: all };
+    return { all, working };
+  }
+
+  /** The image files a row names, which it shows as pictures. */
+  picsOf(row) {
+    if (row.kind === "said") return String(row.text).split("\n").filter((l) => IMAGE_LINE.test(l));
+    if (row.kind === "answered") return imagesIn(row.text, home());
+    return [];
+  }
+
+  /**
+   * Brings the conversation's views up to date, outside render where Herdr lets a view be told to draw again: a row is
+   * drawn again only when what it shows changed, the column only when its rows or its pills did.
+   */
+  sync(cx) {
+    if (!this.listView) return;
+    const { all } = this.conversation();
+    const rows = this.drawn(all);
+    const kept = new Set();
+    rows.forEach((r, i) => {
+      kept.add(r.key);
+      const base = all[this.drawnFrom + i] ?? r;
+      const own = this.printOf(base);
+      const pics = own.pics.map((p) => this.thumbs.get(p)?.rel ?? String(this.thumbs.get(p))).join(",");
+      const step = r.kind === "work" && !r.done ? JSON.stringify([this.value?.session?.task ?? null, this.value?.session?.detail ?? null]) : "";
+      const print = `${r.slot}|${own.words}|${r.kind === "work" ? this.folded(r) : ""}|${pics}|${step}`;
+      const got = this.rowViews.get(r.key);
+      if (!got) {
+        this.rowViews.set(r.key, { row: r, pics: own.pics, print, view: cx.new(ChatRow, { chat: this.id, key: r.key }) });
+        return;
+      }
+      got.row = r;
+      got.pics = own.pics;
+      if (got.print === print) return;
+      got.print = print;
+      // Its height may change with it: drawn for real until measured again.
+      this.widths.delete(r.key);
+      cx.notify(got.view);
+    });
+    for (const [key, got] of this.rowViews) {
+      if (kept.has(key)) continue;
+      got.view.release();
+      this.rowViews.delete(key);
+    }
+    if (this.printsByKey.size > 2 * all.length + DRAW) this.printsByKey = new Map(all.map((r) => [r.key, this.printOf(r)]));
+    // The code blocks of the rows drawn keep their editors; the rows that left take theirs with them.
+    const slots = new Set(rows.map((r) => r.slot));
+    this.codes.sweep((id) => slots.has(Number(/^chat-s(\d+)-/.exec(id)?.[1])));
+    this.settle(rows, cx);
+    this.rows = rows;
+    this.all = all;
+    this.keepBand(cx, true);
+  }
+
+  /**
+   * What a row shows, as words to compare, and the pictures it names: kept by row, and by key for a row whose words
+   * did not change, so a new page of a long conversation costs only its new rows.
+   */
+  printOf(base) {
+    const got = this.prints.get(base);
+    if (got) return got;
+    const last = this.printsByKey.get(base.key);
+    let own;
+    if (base.kind === "work") own = { words: JSON.stringify(base), pics: EMPTY };
+    else {
+      const words = `${base.kind}|${base.pending ? 1 : 0}|${base.failed ? 1 : 0}|${base.error ?? ""}|${base.text ?? ""}`;
+      own = last?.words === words ? last : { words, pics: this.picsOf(base) };
+    }
+    this.prints.set(base, own);
+    this.printsByKey.set(base.key, own);
+    return own;
+  }
+
+  /** Whether "Earlier messages" shows: there is more before, and the reader is at the top or it all fits. */
+  earlierShown() {
+    return (this.hasEarlier() || this.all[0]?.key !== this.rows[0]?.key) && (this.loadingEarlier || this.maxTop() <= 0 || (!this.pinned && this.top <= 40));
+  }
+
+  /**
+   * The rows far from the view are drawn as empty boxes of their measured height, so each frame lays out only the
+   * rows near the reader. The band of real rows moves once the view nears its edge, not at every pixel.
+   */
+  keepBand(cx, force = false) {
+    if (!this.listView || !this.scroll) return;
+    const near = this.bandAt(0.5);
+    if (force || !this.band || near.from < this.band.from || near.to > this.band.to) this.band = this.bandAt(1.5);
+    // A row whose code editors are still coming will grow: it stays drawn until they are in.
+    const coming = new Set([...(this.codes.wanted?.keys() ?? [])].map((id) => /^chat-s(\d+)-/.exec(id)?.[1]));
+    const spaced = new Set();
+    let sig = "";
+    this.rows.forEach((r, i) => {
+      const far = (i < this.band.from || i > this.band.to) && this.heights.has(r.key) && this.widths.get(r.key) === this.rowW && !coming.has(String(r.slot));
+      if (far) spaced.add(r.key);
+      sig += far ? "1" : "0";
+    });
+    this.spaced = spaced;
+    this.spacedSig = sig;
+    this.touchList(cx);
+  }
+
+  /** The rows within `margin` views of what is on screen, by index: all of them while the view is not laid out. */
+  bandAt(margin) {
+    const all = { from: 0, to: this.rows.length };
+    const vh = this.scroll.viewport_size?.()?.height ?? 0;
+    if (!(vh > 0)) return all;
+    // Heights are measured in window pixels, the scroll position in the script's: the view's own size gives the ratio.
+    this.zoom = this.viewH > 0 ? this.viewH / vh : 1;
+    const view = vh * this.zoom;
+    const y = (this.scroll.offset?.()?.y ?? 0) * this.zoom;
+    const lo = y - margin * view;
+    const hi = y + view + margin * view;
+    let pos = 0;
+    let from = -1;
+    let to = -1;
+    this.rows.forEach((r, i) => {
+      const h = this.heights.get(r.key) ?? 0;
+      if (pos + h >= lo && pos <= hi) {
+        if (from < 0) from = i;
+        to = i;
+      }
+      pos += h;
+    });
+    return from < 0 ? all : { from, to };
+  }
+
+  /** The column drawn again, once its rows or its pills changed. */
+  touchList(cx) {
+    if (!this.listView) return;
+    const sig = `${this.rows.map((r) => r.key).join(" ")}|${this.earlierShown()}|${this.loadingEarlier}|${this.pinned}|${this.pinned ? 0 : this.unseen()}|${this.spacedSig ?? ""}`;
+    if (sig === this.listSig) return;
+    this.listSig = sig;
+    cx.notify(this.listView);
+  }
+
+  /** Runs `fn` as the chat's own work, whichever of its views the event came to: what it starts lasts as long as the chat. */
+  asChat(cx, fn) {
+    try {
+      cx.spawn((cx) => fn(cx), { owner: this });
+    } catch {
+      fn(cx);
+    }
+  }
+
+  /** The chat drawn again after a change, and the parts of its conversation that changed with it. */
+  refresh(cx) {
+    this.asChat(cx, (cx) => {
+      this.sync(cx);
+      cx.notify();
+    });
+  }
+
+  /** A row as the column lays it: measured, so the reader's place is known. */
+  rowWrap(r, k) {
+    return div().id(`row-${r.key}`).w_full().on_size_change((size, cx) => this.measured(r.key, size.height, cx, size.width)).child(this.rowEl(r, k));
+  }
+
+  /** A row far from the view: an empty box as tall as the row was. */
+  gap(r) {
+    return div().id(`gap-${r.key}`).w_full().flex_none().h(this.heights.get(r.key) / (this.zoom || 1));
+  }
+
+  /** One row's own view: its code blocks' editors and its pictures come after the frame, a running turn ticks each second. */
+  rowView(key, cx) {
+    const got = this.rowViews.get(key);
+    if (!got) return div();
+    const r = got.row;
+    const el = this.rowWrap(r, tokens());
+    const mine = `chat-s${r.slot}-`;
+    if ([...this.codes.wanted.keys()].some((id) => id.startsWith(mine))) {
+      cx.timer.after(0, (cx) => {
+        this.codes.make();
+        if (this.rowViews.get(key) === got) cx.notify();
+      });
+    }
+    this.thumbsFor(got.pics ?? [], cx);
+    // A turn still running counts its own seconds: its row alone is drawn again, once a second.
+    if (r.kind === "work" && !r.done && !(Date.now() - (got.ticking ?? 0) < 2000)) {
+      const at = (got.ticking = Date.now());
+      cx.timer.after(1000, (cx) => {
+        if (got.ticking === at) got.ticking = 0;
+        if (this.rowViews.get(key) === got) cx.notify();
+      });
+    }
+    return el;
+  }
+
+  /** The whole conversation drawn in the chat's own view, by a Herdr without nested views. */
+  inline(cx) {
+    this.codes.sweep();
+    // Code blocks get their editors right after this frame: Herdr makes none while a view is drawn.
+    cx.timer.after(0, (cx) => this.codes.make() && cx.notify());
+    const { all, working } = this.conversation();
+    const rows = this.drawn(all);
+    this.thumbsFor(rows.flatMap((r) => this.picsOf(r)), cx);
+    // A turn still running counts its own seconds, so the row is redrawn while nothing else moves: one redraw a second,
+    // however often something else draws it. `ticking` is when it was armed: one that never fired is armed again.
+    if (working && !(Date.now() - (this.ticking ?? 0) < 2000)) {
+      const at = (this.ticking = Date.now());
+      // The timer's own context redraws: the drawing's is gone by the time it fires.
+      cx.timer.after(1000, (cx) => {
+        if (this.ticking === at) this.ticking = 0;
+        cx.notify();
+      });
+    }
+    this.settle(rows, cx);
+    this.rows = rows;
+    this.all = all;
+    return this.listEl(cx);
+  }
+
+  /** The conversation's scrolling column, its rows each in a view of its own where Herdr has them, and its pills. */
+  listEl(_cx) {
+    const k = tokens();
+    const rows = this.rows;
+    return div()
+      .id("chat-body")
+      .relative()
+      .flex_1()
+      .min_h(0)
+      .pt(8)
+      .on_scroll_wheel((e, cx) => this.wheeled(e, cx))
+      // A press on the scrollbar's strip: the reader takes the view, and where it ends up is not known.
+      .on_mouse_down("left", (e, cx) => {
+        if (!(e?.local_position && e?.bounds && e.local_position.x > e.bounds.width - 16)) return;
+        this.lost = true;
+        if (this.pinned) {
+          this.pinned = false;
+          this.windowTop = this.rows[0]?.ids?.[0] ?? null;
+          this.seenMsg = this.lastMessage();
+          this.refresh(cx);
+        }
+      })
+      .child(
+        ((area) => (this.scroll ? area.track_scroll(this.scroll) : area))(
+          v_flex()
+            .id("chat-rows")
+            .size_full()
+            .overflow_y_scrollbar()
+            .on_size_change((size) => (this.viewH = size.height)),
+        )
+          .children(rows.map((r) => (this.spaced.has(r.key) ? this.gap(r) : (this.rowViews.get(r.key)?.view ?? this.rowWrap(r, k)))))
+          // The end of the conversation: revealing it shows the bottom of the last row, however tall that is.
+          .child(div().id("chat-end").w_full().h(1)),
+      )
+      .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
+      .when(this.earlierShown(), (e) => e.child(this.earlierPill(k)))
+      .when(!this.pinned, (e) => e.child(this.newPill(k, this.unseen())));
+  }
 
   /**
    * ⏎ in the box: an answer when it waits on a question, else a prompt — sent when the agent is free, queued after the
@@ -2292,7 +2620,7 @@ export default class Chat {
     const toggle = (_e, cx) => {
       for (const id of row.ids ?? []) this.folds.delete(id);
       if (row.ids?.[0]) this.folds.set(row.ids[0], open);
-      cx.notify();
+      this.refresh(cx);
     };
     // A call that started a task shows how the task stands, not how the call went: it is over long before the task.
     const done = (c) => (c.task ? (c.task.state === "failed" ? false : c.task.state === "done" ? true : null) : c.ok);
@@ -2313,7 +2641,7 @@ export default class Chat {
             : div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.mutedFg).child(c.summary || "—"),
         )
         .when(Boolean(c.task?.open), (e) =>
-          e.child(Button(`work-open-${row.key}-${c.task.id}`, { label: "Open", icon: "external", variant: "ghost", size: "sm", tooltip: "Read its conversation", onClick: (_e, cx) => (cx.stop_propagation?.(), this.openTask(c.task, cx)) })),
+          e.child(Button(`work-open-${row.key}-${c.task.id}`, { label: "Open", icon: "external", variant: "ghost", size: "sm", tooltip: "Read its conversation", onClick: (_e, cx) => (cx.stop_propagation?.(), this.asChat(cx, (cx) => this.openTask(c.task, cx))) })),
         )
         .child(div().flex_none().child(mark(c)));
     const note = (n, i) =>
@@ -2586,7 +2914,7 @@ export default class Chat {
       this.thumbs.set(path, null);
       cx.spawn(async (cx) => {
         this.thumbs.set(path, (await thumbnail(path, appHome())) ?? false);
-        cx.notify();
+        this.refresh(cx);
       });
     }
   }
@@ -2737,7 +3065,7 @@ export default class Chat {
   }
 
   /** The box: what you type, and under it what the agent may do, which model answers, and the way to send it. */
-  composer(k) {
+  composer(k, hints = this.hints()) {
     const live = this.session();
     const row = this.row();
     // Where its work lives, built once a drawing.
@@ -2747,7 +3075,6 @@ export default class Chat {
     // A driven session stops through its own interrupt; a terminal only where its agent says which keys stop it.
     const stoppable = this.stoppable();
     const empty = !this.input.value().trim();
-    const hints = this.hints();
     const dialog = this.dialog();
     // Not over the hints: a "/" typed is the box's own.
     const offer = hints.items.length || dialog ? null : this.nextOffer();
@@ -2952,43 +3279,16 @@ export default class Chat {
 
   render(cx) {
     const k = tokens();
-    this.codes.sweep();
-    // Code blocks get their editors right after this frame: Herdr makes none while a view is drawn.
-    cx.timer.after(0, (cx) => this.codes.make() && cx.notify());
     const live = this.session();
     // The confirm was asked for one session or terminal: another one in front takes it away.
     if (this.confirm && (live?.key ?? this.row()?.terminal) !== this.confirm.key) this.confirm = null;
     const row = this.row();
-    // A subagent read works while its task runs, whatever its parent does.
-    const working = this.subagent ? this.value?.session?.subagent?.state === "running" : live ? live.working === true : row?.status === "working";
     if (this.wantFiles) this.loadFiles(cx);
-    const failed = live ? Boolean(live.failed) : row?.status === "failed";
-    const end = { stopped: live ? live.interrupted === true : false, failed, error: live ? live.failed : row?.error };
-    // The rows of the conversation are made again only when its messages or its end changed, not on every redraw.
-    const messages = this.messagesOf(live) ?? [];
-    this.messagesNow = messages;
-    const tasks = this.subagent ? EMPTY : (this.value?.tasks ?? EMPTY);
-    const shape = `${working}|${end.stopped}|${end.failed}|${end.error ?? ""}|${tasks.map((t) => `${t.tool_use_id}=${t.state}${t.open ? "+" : ""}`).join(",")}`;
-    const memo = this.made;
-    const all = memo?.messages === messages && memo.length === messages.length && memo.shape === shape ? memo.rows : rowsOf(messages, { working, ...end, tasks });
-    this.made = { messages, length: messages.length, shape, rows: all };
-    const rows = this.drawn(all);
-    const named = (r) => (r.kind === "said" ? String(r.text).split("\n") : r.kind === "answered" ? imagesIn(r.text, home()) : []);
-    this.thumbsFor([...this.files, ...rows.flatMap(named)], cx);
-    // A turn still running counts its own seconds, so the row is redrawn while nothing else moves: one redraw a second,
-    // however often something else draws it. `ticking` is when it was armed: one that never fired is armed again.
-    if (working && !(Date.now() - (this.ticking ?? 0) < 2000)) {
-      const at = (this.ticking = Date.now());
-      // The timer's own context redraws: the drawing's is gone by the time it fires.
-      cx.timer.after(1000, (cx) => {
-        if (this.ticking === at) this.ticking = 0;
-        cx.notify();
-      });
-    }
-    this.settle(rows, cx);
-    this.rows = rows;
-    this.all = all;
-    const unseen = this.unseen();
+    const { all } = this.conversation();
+    this.thumbsFor(this.files, cx);
+    // The conversation's views catch up after this frame: Herdr lets a view be told to draw again only outside render.
+    if (this.listView) cx.timer.after(0, (cx) => this.sync(cx));
+    const hints = this.hints();
     const down = Boolean(this.hubWasDown);
     // No agent to read: the empty state, and what is still to set up when cockpit is new here.
     const nobody = () => {
@@ -3002,45 +3302,13 @@ export default class Chat {
       ? v_flex().flex_1().min_h(0).items_center().justify_center().when(!down || !(live || this.value), (e) => e.child(down ? this.hubDown(k) : Spinner({ size: 18, color: k.mutedFg })))
       : !row
         ? nobody()
-        : rows.length === 0
+        : all.length === 0
           ? v_flex().flex_1().min_h(0).items_center().justify_center().child(
               elsewhere(row)
                 ? Empty({ icon: "message-square", title: `Runs on ${elsewhere(row)}`, description: "Its transcript is on that machine, not this one." })
                 : Empty({ icon: "message-square", title: "Nothing said yet", description: "Its transcript is empty, or it has only just started." }),
             )
-          : div()
-              .id("chat-body")
-              .relative()
-              .flex_1()
-              .min_h(0)
-              .pt(8)
-              .on_scroll_wheel((e, cx) => this.wheeled(e, cx))
-              // A press on the scrollbar's strip: the reader takes the view, and where it ends up is not known.
-              .on_mouse_down("left", (e, cx) => {
-                if (!(e?.local_position && e?.bounds && e.local_position.x > e.bounds.width - 16)) return;
-                this.lost = true;
-                if (this.pinned) {
-                  this.pinned = false;
-                  this.windowTop = rows[0]?.ids?.[0] ?? null;
-                  this.seenMsg = this.lastMessage();
-                  cx.notify();
-                }
-              })
-              .child(
-                ((area) => (this.scroll ? area.track_scroll(this.scroll) : area))(
-                  v_flex()
-                    .id("chat-rows")
-                    .size_full()
-                    .overflow_y_scrollbar()
-                    .on_size_change((size) => (this.viewH = size.height)),
-                )
-                  .children(rows.map((r) => div().id(`row-${r.key}`).w_full().on_size_change((size, cx) => this.measured(r.key, size.height, cx)).child(this.rowEl(r, k))))
-                  // The end of the conversation: revealing it shows the bottom of the last row, however tall that is.
-                  .child(div().id("chat-end").w_full().h(1)),
-              )
-              .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
-              .when((this.hasEarlier() || all[0]?.key !== rows[0]?.key) && (this.loadingEarlier || this.maxTop() <= 0 || (!this.pinned && this.top <= 40)), (e) => e.child(this.earlierPill(k)))
-              .when(!this.pinned, (e) => e.child(this.newPill(k, unseen)));
+          : (this.listView ?? this.inline(cx));
     return v_flex()
       .id("chat")
       .relative()
@@ -3056,8 +3324,8 @@ export default class Chat {
         chatContext({
           front: inFront("chat"),
           holds: this.boxFocused || this.handle.is_focused() || this.cardFocus.is_focused() || this.cancelFocus.is_focused(),
-          hints: this.hints().items.length > 0,
-          dialog: Boolean(this.dialog()) || this.hints().kind === "mirror",
+          hints: hints.items.length > 0,
+          dialog: Boolean(this.dialog()) || hints.kind === "mirror",
           question: Boolean(row && this.model.shown(row)),
           live: Boolean(live),
           closes: Boolean(this.ending || this.handing || this.stoppable()),
@@ -3123,7 +3391,7 @@ export default class Chat {
         e.child(h_flex().w_full().px(GUTTER).pt(8).justify_center().child(div().w_full().max_w(READ_W).child(QuestionCard(`chat-card-${row.terminal}-${row.question?.ask ?? row.question?.text?.length ?? ""}`, row, this.model, { wide: true, focus: this.cardFocus })))),
       )
       .when(!this.subagent && Boolean(row) && Boolean(this.taskStrip(k)), (e) => e.child(this.taskStrip(k)))
-      .child(this.subagent ? this.subagentNote(k) : this.composer(k))
+      .child(this.subagent ? this.subagentNote(k) : this.composer(k, hints))
       .when(Boolean(this.confirm), (e) => e.child(this.fullAccess(k, this.confirm)));
   }
 
