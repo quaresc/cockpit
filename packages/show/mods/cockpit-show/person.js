@@ -84,7 +84,7 @@ export const MOVE_FIRST = "Move to it first (j/k), or click it";
 const MOVES = new Set(["j", "k", "up", "down", "pageup", "pagedown", "ctrl-d", "ctrl-u", "g", "home", "shift-g", "end", "[", "]"]);
 
 /** The keys that only look, open or close something, whatever row is selected. */
-const LOOKS = new Set(["escape", "tab", "shift-tab", "space", "/", "?", "shift-/", "ctrl-p", "cmd-shift-p", "shift-r", "shift-l", "shift-f10", "w", "q"]);
+const LOOKS = new Set(["escape", "tab", "shift-tab", "space", "/", "?", "shift-/", "ctrl-p", "cmd-shift-p", "ctrl-shift-p", "shift-r", "shift-l", "shift-f10", "w", "q"]);
 
 /**
  * Whether a key waits while `view.pointed` (a row a hub focus or a window command selected): true for one that would act

@@ -9,13 +9,14 @@ import { h_flex, v_flex, Scrollbar, InputState, Input } from "gpui-base";
 import { exec, watchFolder, shared, setShared, settings, window as win } from "herdr";
 import * as hub from "./hub.js";
 import { windowHidden } from "./front.js";
-import { tokens, TEXT, RADIUS, Icon, Button, Empty, Skeleton, Toaster, AlertDialog, SearchField, openMenu, dragPaths, keysIn } from "./ui.js";
+import { tokens, TEXT, RADIUS, Icon, Button, Empty, Skeleton, Toaster, AlertDialog, SearchField, openMenu, dragPaths, ownKeystroke } from "./ui.js";
 import { openCode, openOutside, CODE_PANEL, REVEAL, askTarget } from "./code.js";
 import { where, whereKey, reposOf, statusOf } from "./projects.js";
 import { projectFiles, forgetListing } from "./goto.js";
 import { rank, pieces } from "./match.js";
 import { openPanel } from "./status.js";
 import { take } from "./person.js";
+import { hint } from "./keymap.js";
 
 /** The most entries listed in one folder. */
 const PER_FOLDER = 500;
@@ -439,7 +440,7 @@ export default class Files {
     if (k === "escape" && this.naming) return (this.naming = null), true;
     if (k === "escape" && this.filter.value()) return this.filter.set_value(""), (this.found = null), true;
     if (k === "escape" && this.asking) return (this.asking = null), true;
-    if (k === "cmd-f") return this.filter.focus(), true;
+    if (ownKeystroke(k) === "cmd-f") return this.filter.focus(), true;
     return false;
   }
 
@@ -566,7 +567,7 @@ export default class Files {
           .child(div().flex_1().min_w(0).pl(4).truncate().text_size(TEXT.xs).text_color(k.dim).child(this.root ? this.root.split("/").pop() : ""))
           .child(Button("files-new", { icon: "file-plus", variant: "ghost", size: "icon-sm", tooltip: "New file", onClick: (_e, cx) => this.root && this.startNaming("file", this.root, cx) }))
           .child(Button("files-reveal", { icon: "scan-eye", variant: "ghost", size: "icon-sm", tooltip: "Show the file open in the editor", onClick: (_e, cx) => shown && this.reveal(shown, cx) }))
-          .child(Button("files-search", { icon: "search", variant: "ghost", size: "icon-sm", tooltip: keysIn("Search the project  ⌘⇧F"), onClick: () => openPanel("search") })),
+          .child(Button("files-search", { icon: "search", variant: "ghost", size: "icon-sm", tooltip: hint("Search the project", "cockpit.search"), onClick: () => openPanel("search") })),
       )
       .child(h_flex().flex_none().px(8).py(6).child(SearchField(this.filter, { active: Boolean(this.filter.value()) })))
       .child(

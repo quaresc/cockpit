@@ -332,11 +332,11 @@ pub const ALL: &[Setting] = &[
     choice(
         "keyboard",
         "Apps",
-        "Keys written as",
-        "How the window writes its keys: as a Mac keyboard does (⌘⇧P) or a PC one (Super+Shift+P, Super being the Windows key). \
-         By default, as this computer's.",
+        "Keyboard",
+        "The keys the window binds and how it writes them: a Mac's, on ⌘ (⌘⇧P), or a PC's, on Ctrl (Ctrl+⇧+P), which leaves the \
+         Windows (Super) key to the desktop. By default, this computer's.",
         "auto",
-        &[("auto", "As this computer's"), ("mac", "Mac: ⌘⇧P"), ("pc", "PC: Super+Shift+P")],
+        &[("auto", "This computer's"), ("mac", "Mac: ⌘⇧P"), ("pc", "PC: Ctrl+⇧+P")],
     ),
     text("editor", "Apps", "Editor", "The command Open in editor runs, such as code, cursor or zed.", "", Check::Word, Some("code")),
     choice(

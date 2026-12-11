@@ -7,7 +7,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { exec, readTextFile, writeTextFile, settings, shared, setShared } from "herdr";
 import * as hub from "./hub.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Button, Checkbox, Spinner, Empty, CountPill, Hover, Toaster, openMenu, keysIn } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Button, Checkbox, Spinner, Empty, CountPill, Hover, Toaster, openMenu } from "./ui.js";
 import { args, gitArgs, parse, parseGit, apply, around, pattern } from "./grep.js";
 import { previewModel } from "./grep.js";
 import { openCode, openOutside, askTarget } from "./code.js";
@@ -16,6 +16,7 @@ import { fileIcon, SEARCH_IN } from "./files.js";
 import { DiffView } from "./diff.js";
 import { openPanel } from "./status.js";
 import { take } from "./person.js";
+import { hint } from "./keymap.js";
 
 /** The rows drawn before "Show more". */
 const PAGE = 300;
@@ -647,7 +648,7 @@ export default class Search {
           },
         }),
       )
-      .child(Button("search-files", { icon: "folder", variant: "ghost", size: "icon-sm", tooltip: keysIn("Files  ⌃⌘4"), onClick: () => openPanel("files") }));
+      .child(Button("search-files", { icon: "folder", variant: "ghost", size: "icon-sm", tooltip: hint("Files", "cockpit.panel:files"), onClick: () => openPanel("files") }));
     return v_flex()
       .id("cockpit-search")
       .size_full()

@@ -22,7 +22,7 @@ tools are not mapped.
 | `spaces` | inbox, terminal, actions, to-do, runbook, meetings | The pinned herdr spaces, in order. A string, or `{name, cwd, icon, key}` for one of your own. `monitor`, `routines`, `review` and `mail` are the other built-in ones. |
 | `editor` | `code` | The command the palette's "open in your editor" runs. |
 | `density` | `comfortable` | `compact` puts a row's buttons on the row itself and fits more rows. |
-| `keyboard` | `auto` | How the Herdr app writes keys: `mac` (⌘⇧P) or `pc` (Super+Shift+P); `auto` follows the platform. |
+| `keyboard` | `auto` | The keys the Herdr app binds and how it writes them: `mac` (⌘⇧P, app/keys.json) or `pc` (Ctrl+⇧+P, app/keys.pc.json, the Windows/Super key left to the desktop); `auto` is `mac` on macOS, `pc` elsewhere. Setting it rebinds the window's keys at once. |
 | `herdrPluginRoot` | `""` | The herdr plugin folder; empty lets the mod find it in herdr's registry. |
 | `frontend` | unset | Forces `tui` or `app` when cockpit cannot tell which it runs in. |
 

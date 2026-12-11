@@ -14,7 +14,7 @@ import { openSettings } from "./doctor.js";
 import { openUsage } from "./usage.js";
 import { openStart } from "./start.js";
 import { keyed, take } from "./person.js";
-import { openMenu, keyStyle, modifierCaps, joinCaps } from "./ui.js";
+import { openMenu } from "./ui.js";
 import { undoToast } from "./agentsui.js";
 import { projectPanels } from "./projects.js";
 import { MOD } from "./mod.js";
@@ -25,55 +25,8 @@ export const RUNNER = { cockpit: "status", "cockpit-chat": "chat-top" };
 // ---------------------------------------------------------------------------------------------------------------------
 // Keys
 
-const MODIFIERS = new Set(["cmd", "ctrl", "alt", "shift"]);
-const SYMBOL = { enter: "↵", escape: "Esc", backspace: "⌫", space: "Space", tab: "⇥", up: "↑", down: "↓", left: "←", right: "→" };
-const PC_SYMBOL = { enter: "Enter", backspace: "Backspace", tab: "Tab" };
-
-/** "cmd-shift-p" as the caps ⌘ ⇧ P, or Super Shift P on a PC keyboard (ui.js's keyStyle). */
-export function keyCaps(k) {
-  const style = keyStyle();
-  const parts = k.endsWith("--") ? [...k.slice(0, -2).split("-"), "-"] : k.split("-");
-  const mods = parts.slice(0, -1).filter((p) => MODIFIERS.has(p));
-  const rest = parts.filter((p, i) => i === parts.length - 1 || !MODIFIERS.has(p));
-  const word = (p) => (style === "pc" && PC_SYMBOL[p]) || SYMBOL[p] || (p.length === 1 ? p.toUpperCase() : p.charAt(0).toUpperCase() + p.slice(1));
-  const caps = modifierCaps(mods, word(rest.pop()), style);
-  return [...caps.slice(0, -1), ...rest.map(word), caps.at(-1)];
-}
-
-/** A key as one string of caps: "⌘⌥0", or "Super+Alt+0" on a PC keyboard. */
-export const keyText = (k) => joinCaps(keyCaps(k));
-
-/** The keys that work in a layout: its own section's, then Herdr's global ones it does not take over. */
-export function bindings(layout = shownLayout(), bound = keys()) {
-  const own = bound.filter((b) => b.section === `layout:${layout}`);
-  const taken = new Set(own.map((b) => b.keys));
-  return [...own, ...bound.filter((b) => b.section === "global" && !taken.has(b.keys))];
-}
-
-// The shown layout's keys by action, read from Herdr once per turn: a render asks for a tooltip per button, and each
-// read of keys() copies every binding (dozens of them ran the sidebar past its deadline: "interrupted"). A change of
-// layout or keys shows from the next turn on.
-let shown = null;
-function shownKeys() {
-  if (!shown) {
-    shown = new Map();
-    for (const b of [...bindings(shownLayout(), keys())].reverse()) shown.set(b.action, b.keys);
-    Promise.resolve().then(() => (shown = null));
-  }
-  return shown;
-}
-
-/** The key an action is bound to in a layout (the shown one by default), or null. */
-export function keyFor(action, layout, bound) {
-  if (layout === undefined && bound === undefined) return shownKeys().get(action) ?? null;
-  return bindings(layout ?? shownLayout(), bound ?? keys()).find((b) => b.action === action)?.keys ?? null;
-}
-
-/** A tooltip with its key after two spaces when the shown layout binds one: "Home  ⌘⌥0". */
-export function hint(label, action) {
-  const k = action ? keyFor(action) : null;
-  return k ? `${label}  ${keyText(k)}` : label;
-}
+export { keyCaps, keyText, bindings, keyFor, hint } from "./keymap.js";
+import { keyFor, keyText, bindings } from "./keymap.js";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What the commands are called

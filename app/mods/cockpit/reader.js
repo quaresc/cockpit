@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { props, readTextFile, openOverlay, closeOverlay } from "herdr";
-import { tokens, TEXT, RADIUS, Icon, Button, Toaster, Skeleton, Markdown } from "./ui.js";
+import { tokens, TEXT, RADIUS, Icon, Button, Toaster, Skeleton, Markdown, ownKeystroke } from "./ui.js";
 import { MOD } from "./mod.js";
 
 /** Opens the reader window on a file or a text. */
@@ -26,7 +26,7 @@ export default class Reader {
 
   key(e, cx) {
     if (e.keystroke === "escape") closeOverlay(props().overlay);
-    else if (e.keystroke === "c" || e.keystroke === "cmd-c") this.copy(cx);
+    else if (e.keystroke === "c" || ownKeystroke(e.keystroke) === "cmd-c") this.copy(cx);
     else return false;
     return true;
   }

@@ -13,8 +13,9 @@ import { MOVE_FIRST } from "./person.js";
 import { openInEditor, editorLabel } from "./editor.js";
 import { versions, checkNow, versionLine, openUpdate } from "./update.js";
 import { layoutName } from "./screens.js";
-import { tokens, TEXT, RADIUS, Icon, Button, Badge, Tabs, Skeleton, Spinner, Toaster, Mono, Card, AlertDialog, Toggle, AgentLogo, Pills, TextField, viewport, keysIn } from "./ui.js";
+import { tokens, TEXT, RADIUS, Icon, Button, Badge, Tabs, Skeleton, Spinner, Toaster, Mono, Card, AlertDialog, Toggle, AgentLogo, Pills, TextField, viewport } from "./ui.js";
 import { MOD } from "./mod.js";
+import { keyFor, keyText } from "./keymap.js";
 
 // A Herdr without ScrollHandle still draws the sheet; j/k then move without scrolling.
 const ScrollHandle = base.ScrollHandle ?? null;
@@ -136,7 +137,7 @@ export function SettingsLink(id, { rail = false } = {}) {
     .text_color(k.mutedFg)
     .hover((s) => s.bg(k.accent).text_color(k.foreground))
     .on_click(() => openSettings({ tab: failing ? "health" : null, person: true }))
-    .tooltip(chat() ? tip : keysIn(`${tip}  ⌘⇧P, then Cockpit settings`))
+    .tooltip(chat() || !keyFor("cockpit.palette") ? tip : `${tip}  ${keyText(keyFor("cockpit.palette"))}, then Cockpit settings`)
     .child(Icon("sliders-horizontal", { size: 14, color: failing && !chat() ? k.destructive : undefined }));
   if (rail) return row.justify_center();
   return row

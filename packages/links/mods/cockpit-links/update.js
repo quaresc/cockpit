@@ -10,8 +10,12 @@ import * as hub from "./hub.js";
 import { take } from "./person.js";
 import { layoutName } from "./screens.js";
 import { ago } from "./fresh.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Button, Spinner, Mono, Toggle, Badge, keysIn } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Button, Spinner, Mono, Toggle, Badge } from "./ui.js";
 import { MOD } from "./mod.js";
+
+/** The key of Herdr's layout switch, as bound: ⌘⇧L on a Mac, Ctrl+⇧+L on a PC. */
+const layoutKey = () => keyText(keyFor("layout.switch") ?? "cmd-shift-l");
+import { keyFor, keyText } from "./keymap.js";
 
 const RELEASES = "https://github.com/quaresc/cockpit/releases/tag/v";
 
@@ -450,7 +454,7 @@ export default class Update {
   tryLayout() {
     const name = this.after?.layout;
     if (this.phase !== "after" || !name) return;
-    notify({ title: `This is ${LAYOUT_TITLES[name] ?? name}`, body: keysIn("⌘⇧L switches back to Cockpit."), level: "info", timeout: 8000 });
+    notify({ title: `This is ${LAYOUT_TITLES[name] ?? name}`, body: `${layoutKey()} switches back to Cockpit.`, level: "info", timeout: 8000 });
     this.dismiss();
     run("layout.switch", { name });
   }
@@ -579,7 +583,7 @@ export default class Update {
       .child(div().whitespace_normal().text_size(TEXT.base).text_color(k.mutedFg).child("Cockpit Chat reads one agent at a time, like a conversation. Your Cockpit layout stays as it is."))
       .child(line("message-square", "Your prompt, one folded line for the work the agent did, then its answer."))
       .child(line("panel-right", "The sidebar and the side panel slide in when you need them, and stay when you pin them."))
-      .child(line("keyboard", keysIn("⌘⇧L switches back to Cockpit at any time, as do the palette's Layout entries and Cockpit settings, under Layout.")));
+      .child(line("keyboard", `${layoutKey()} switches back to Cockpit at any time, as do the palette's Layout entries and Cockpit settings, under Layout.`));
   }
 
   /** The header's title and the line under it, for the phase and step shown. */
@@ -644,7 +648,7 @@ export default class Update {
       }
       if (step === "layout") {
         return row
-          .child(said(keysIn("⌘⇧L brings Cockpit back.")))
+          .child(said(`${layoutKey()} brings Cockpit back.`))
           .child(Button("update-keep", { label: "Keep Cockpit", variant: "ghost", size: "sm", onClick: () => this.dismiss() }))
           .child(Button("update-try", { label: `Try ${LAYOUT_TITLES[a.layout] ?? a.layout}`, iconRight: "chevron-right", size: "sm", kbd: "⏎", onClick: () => this.tryLayout() }));
       }

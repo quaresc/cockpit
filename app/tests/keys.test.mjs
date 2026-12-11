@@ -82,7 +82,7 @@ async function fixture({ layout = "cockpit", bound = [], agents = [], focused = 
     'export { emptyRows, keepSelection, PALETTE_KEYS, default as Palette } from "./palette.js";',
     'export { default as Sidebar, takesAgentCommands } from "./sidebar.js";',
     'export { baseOf, screens, screensOf, layoutName } from "./screens.js";',
-    'export { keyLabel, keysIn } from "./ui.js";',
+    'export { keyLabel, keysIn, ownKey, ownKeystroke } from "./ui.js";',
   ].join(" ");
   const module = new SourceTextModule(entry, { context });
   await module.link(load);
@@ -101,11 +101,28 @@ function context() {
 }
 
 /** keys.json as Herdr's keys() lists it, with Herdr's global keys this test leans on. */
-async function bound() {
-  const keys = await json(new URL("keys.json", app));
-  const global = { "cmd-/": "app.help", "cmd-b": "layout.toggle:sidebar", "cmd-n": "space.new", "cmd-shift-p": "app.palette" };
+async function bound(file = "keys.json") {
+  const keys = await json(new URL(file, app));
+  const global = file === "keys.json" ? { "cmd-/": "app.help", "cmd-b": "layout.toggle:sidebar", "cmd-n": "space.new", "cmd-shift-p": "app.palette" } : HERDR_PC.global;
   return [...Object.entries({ global, ...keys }).flatMap(([section, map]) => Object.entries(map).map(([k, action]) => ({ section, keys: k, action })))];
 }
+
+/** Herdr's own keys on Linux and Windows, as it writes them into a new keys.json: what cockpit's PC keymap meets. */
+const HERDR_PC = {
+  global: {
+    "alt-1": "space.select:1", "alt-9": "space.select:9", "alt-[": "tab.prev", "alt-]": "tab.next", "alt-down": "agent.next", "alt-up": "agent.prev",
+    "alt-h": "pane.go:left", "alt-j": "pane.go:down", "alt-k": "pane.go:up", "alt-l": "pane.go:right", "alt-left": "pane.go:left", "alt-right": "pane.go:right",
+    "alt-shift-h": "pane.swap:left", "alt-shift-j": "pane.swap:down", "alt-shift-k": "pane.swap:up", "alt-shift-l": "pane.swap:right",
+    "ctrl-+": "app.zoom_in", "ctrl-,": "app.settings", "ctrl--": "app.zoom_out", "ctrl-0": "app.zoom_reset", "ctrl-1": "tab.select:1", "ctrl-9": "tab.select:9",
+    "ctrl-=": "app.zoom_in", "ctrl-?": "app.help", "ctrl-alt-z": "mod.open:agent-sleep", "ctrl-pagedown": "tab.next", "ctrl-pageup": "tab.prev",
+    "ctrl-shift-/": "app.help", "ctrl-shift-?": "app.help", "ctrl-shift-b": "layout.toggle:sidebar", "ctrl-shift-e": "pane.split:down",
+    "ctrl-shift-k": "mod.open:picker", "ctrl-shift-l": "layout.switch", "ctrl-shift-n": "space.new", "ctrl-shift-o": "pane.split:right",
+    "ctrl-shift-p": "app.palette", "ctrl-shift-pagedown": "space.next", "ctrl-shift-pageup": "space.prev", "ctrl-shift-t": "tab.new",
+    "ctrl-shift-tab": "tab.prev", "ctrl-shift-w": "tab.close", "ctrl-shift-x": "pane.close", "ctrl-shift-z": "pane.zoom", "ctrl-tab": "tab.next",
+    "f2": "tab.rename", "shift-f2": "space.rename",
+  },
+  terminal: { "ctrl-backspace": "send:\u0017", "ctrl-insert": "terminal.copy", "ctrl-shift-c": "terminal.copy", "ctrl-shift-f": "terminal.search", "ctrl-shift-v": "terminal.paste", "ctrl-v": "terminal.paste_image", "shift-insert": "terminal.paste" },
+};
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What each view handles, read from its source
@@ -285,11 +302,13 @@ test("every window command a view of a layout runs by name reaches a handler the
 
 test("the views' own keys stay free of window bindings", async () => {
   const { mod } = await fixture();
-  const keys = await json(new URL("keys.json", app));
   const ui = await read(new URL("ui.js", folder));
   const taken = new Set([...ui.matchAll(/e\.keystroke === "([^"]+)"/g)].map((m) => m[1]));
   for (const [k] of mod.VIEW_KEYS) assert.ok(taken.has(k), `${k} is a key the page header takes`);
-  for (const [section, map] of Object.entries(keys)) for (const k of Object.keys(map)) assert.ok(!mod.VIEW_KEYS.some(([v]) => v === k), `${section} binds ${k}, a view's own key`);
+  for (const file of ["keys.json", "keys.pc.json"]) {
+    const keys = await json(new URL(file, app));
+    for (const [section, map] of Object.entries(keys)) for (const k of Object.keys(map)) assert.ok(!mod.VIEW_KEYS.some(([v]) => v === k), `${file}: ${section} binds ${k}, a view's own key`);
+  }
 });
 
 test("the keys sheet lists the shown layout's keys, grouped, Herdr's last", async () => {
@@ -600,44 +619,84 @@ test("every node of a cockpit layout has an id of its own, so Herdr finds the on
   }
 });
 
-test("keys read as a PC keyboard writes them off macOS, and as the Mac does on it", async () => {
-  const keys = await bound();
+test("keys read as a PC keyboard writes them off macOS, ⇧ for Shift and ⊞ for the Windows key, and as the Mac does on it", async () => {
+  const keys = await bound("keys.pc.json");
   const linux = await fixture({ layout: "cockpit", bound: keys, platform: "linux" });
-  assert.equal(linux.mod.keyText("cmd-alt-0"), "Super+Alt+0");
-  assert.equal(linux.mod.keyText("ctrl-cmd-1"), "Super+Ctrl+1", "Super leads, then Ctrl, Alt and Shift");
-  assert.equal(linux.mod.keyText("cmd-shift-enter"), "Super+Shift+Enter");
-  assert.equal(linux.mod.keyText("shift-tab"), "Shift+Tab");
+  assert.equal(linux.mod.keyText("ctrl-alt-0"), "Ctrl+Alt+0");
+  assert.equal(linux.mod.keyText("ctrl-shift-p"), "Ctrl+⇧+P");
+  assert.equal(linux.mod.keyText("cmd-ctrl-1"), "Super+Ctrl+1", "the Super key leads, then Ctrl, Alt and ⇧");
+  assert.equal(linux.mod.keyText("cmd-shift-enter"), "Super+⇧+Enter");
+  assert.equal(linux.mod.keyText("ctrl-shift-f3"), "Ctrl+⇧+F3");
+  assert.equal(linux.mod.keyText("shift-tab"), "⇧+Tab");
   assert.equal(linux.mod.keyText("escape"), "Esc");
-  assert.deepEqual(plain(linux.mod.keyCaps("cmd-shift-p")), ["Super", "Shift", "P"]);
-  assert.equal(linux.mod.hint("Home", "cockpit.home"), "Home  Super+Alt+0");
-  const mac = await fixture({ layout: "cockpit", bound: keys, platform: "macos" });
+  assert.deepEqual(plain(linux.mod.keyCaps("ctrl-shift-p")), ["Ctrl", "⇧", "P"]);
+  assert.equal(linux.mod.hint("Home", "cockpit.home"), "Home  Ctrl+Alt+0");
+  const windows = await fixture({ layout: "cockpit", bound: keys, platform: "windows" });
+  assert.equal(windows.mod.keyText("cmd-shift-s"), "⊞+⇧+S");
+  const mac = await fixture({ layout: "cockpit", bound: await bound(), platform: "macos" });
   assert.equal(mac.mod.keyText("cmd-alt-0"), "⌘⌥0");
   assert.equal(mac.mod.hint("Home", "cockpit.home"), "Home  ⌘⌥0");
 });
 
 test("the keyboard option writes keys the Mac's way or the PC's whatever the platform", async () => {
-  const keys = await bound();
   const settle = async (f) => (f.mod.keyText("cmd-p"), await new Promise((r) => setTimeout(r, 0)), f);
-  const mac = await settle(await fixture({ layout: "cockpit", bound: keys, platform: "linux", config: { keyboard: "mac" } }));
+  const mac = await settle(await fixture({ layout: "cockpit", platform: "linux", config: { keyboard: "mac" } }));
   assert.equal(mac.mod.keyText("cmd-shift-p"), "⌘⇧P");
-  const pc = await settle(await fixture({ layout: "cockpit", bound: keys, platform: "macos", config: { keyboard: "pc" } }));
-  assert.equal(pc.mod.keyText("cmd-shift-p"), "Super+Shift+P");
-  const auto = await settle(await fixture({ layout: "cockpit", bound: keys, platform: "linux", config: { keyboard: "auto" } }));
-  assert.equal(auto.mod.keyText("cmd-shift-p"), "Super+Shift+P");
+  const pc = await settle(await fixture({ layout: "cockpit", platform: "macos", config: { keyboard: "pc" } }));
+  assert.equal(pc.mod.keyText("ctrl-shift-p"), "Ctrl+⇧+P");
+  const auto = await settle(await fixture({ layout: "cockpit", platform: "linux", config: { keyboard: "auto" } }));
+  assert.equal(auto.mod.keyText("ctrl-shift-p"), "Ctrl+⇧+P");
 });
 
-test("keys written by hand in Mac glyphs read the PC's way there, alone or within words", async () => {
+test("a view's own keys are Ctrl where the Mac has ⌘ on a PC keyboard, and keys written by hand read its way", async () => {
   const pc = await fixture({ layout: "cockpit", platform: "linux" });
-  assert.equal(pc.mod.keysIn("Close the panel  ⌘⌥B"), "Close the panel  Super+Alt+B");
-  assert.equal(pc.mod.keysIn("Files  ⌃⌘4"), "Files  Super+Ctrl+4");
-  assert.equal(pc.mod.keysIn("⏎ open · ⌘⏎ @ in chat · ⇧⏎ outside"), "⏎ open · Super+Enter @ in chat · Shift+Enter outside");
-  assert.equal(pc.mod.keysIn("⇧⇥ in its terminal"), "Shift+Tab in its terminal");
+  assert.equal(pc.mod.ownKey("cmd-s"), "Ctrl+S");
+  assert.equal(pc.mod.ownKey("cmd-enter"), "Ctrl+Enter");
+  assert.equal(pc.mod.ownKey("shift-enter"), "⇧+Enter");
+  assert.equal(pc.mod.ownKeystroke("ctrl-f"), "cmd-f");
+  assert.equal(pc.mod.ownKeystroke("ctrl-shift-v"), "cmd-shift-v");
+  assert.equal(pc.mod.ownKeystroke("ctrl-tab"), "ctrl-tab", "Ctrl+Tab stays the tab switch it is everywhere");
+  assert.equal(pc.mod.ownKeystroke("cmd-f"), "cmd-f");
+  assert.equal(pc.mod.keysIn("⇧⇥ in its terminal"), "⇧+Tab in its terminal");
   assert.equal(pc.mod.keysIn("⌃R insert, ⌃A ask"), "Ctrl+R insert, Ctrl+A ask");
   assert.equal(pc.mod.keysIn("no keys here"), "no keys here");
   assert.equal(pc.mod.keyLabel("ctrl p"), "Ctrl+P");
-  assert.equal(pc.mod.keyLabel("⌘K"), "Super+K");
   assert.equal(pc.mod.keyLabel("⏎"), "⏎");
   const mac = await fixture({ layout: "cockpit", platform: "macos" });
+  assert.equal(mac.mod.ownKey("cmd-s"), "⌘S");
+  assert.equal(mac.mod.ownKeystroke("ctrl-f"), "ctrl-f", "on a Mac Ctrl is not ⌘");
   assert.equal(mac.mod.keysIn("Close the panel  ⌘⌥B"), "Close the panel  ⌘⌥B");
   assert.equal(mac.mod.keyLabel("ctrl p"), "⌃P");
+});
+
+test("the PC keymap binds every action the Mac's does, layout by layout", async () => {
+  const mac = await json(new URL("keys.json", app));
+  const pc = await json(new URL("keys.pc.json", app));
+  assert.deepEqual(Object.keys(pc), Object.keys(mac));
+  for (const section of Object.keys(mac)) assert.deepEqual(new Set(Object.values(pc[section])), new Set(Object.values(mac[section])), section);
+});
+
+test("the PC keymap leaves the desktop's Windows key, typing and Herdr's own keys alone", async () => {
+  const pc = await json(new URL("keys.pc.json", app));
+  // Herdr's keys a cockpit key may take over in its layouts, because it does the same there.
+  const same = { "app.palette": "cockpit.palette", "layout.toggle:sidebar": "cockpit.sidebar", "tab.new": "cockpit.new", "app.help": "cockpit.keys" };
+  for (const [section, map] of Object.entries(pc)) {
+    for (const [key, action] of Object.entries(map)) {
+      const where = `${section} ${key} (${action})`;
+      assert.ok(!/(^|-)cmd-/.test(key), `${where}: the Windows (Super) key belongs to the desktop`);
+      assert.ok(!/^ctrl-[a-z]$/.test(key), `${where}: a plain Ctrl+letter belongs to the program in the terminal`);
+      assert.ok(!/^ctrl-alt-(shift-)?[a-z]$/.test(key), `${where}: Ctrl+Alt+letter is AltGr on Windows and types a letter`);
+      assert.ok(!(key in HERDR_PC.terminal), `${where}: a focused terminal keeps ${HERDR_PC.terminal[key]}`);
+      const herdr = HERDR_PC.global[key];
+      assert.ok(!herdr || same[herdr] === action, `${where}: Herdr binds it to ${herdr}`);
+    }
+  }
+});
+
+test("the views' own keys read on a PC keymap as the tooltips name them", async () => {
+  const keys = await bound("keys.pc.json");
+  const pc = await fixture({ layout: "cockpit-chat", bound: keys, platform: "linux" });
+  assert.equal(pc.mod.hint("Keys", "cockpit.keys"), "Keys  Ctrl+⇧+/");
+  assert.equal(pc.mod.hint("Go to file", "cockpit.goto"), "Go to file  Ctrl+⇧+G");
+  assert.equal(pc.mod.hint("Files", "cockpit.panel:files"), "Files  Ctrl+⇧+F4");
 });

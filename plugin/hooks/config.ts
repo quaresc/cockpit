@@ -184,7 +184,7 @@ export type Config = {
   worktrees: boolean
   // How tight the space apps lay out their rows: compact puts a row's buttons on the row itself.
   density: 'comfortable' | 'compact'
-  // How the Herdr app writes keys: a Mac's ⌘⇧P or a PC's Super+Shift+P; auto follows the platform.
+  // The keys the Herdr app binds and how it writes them: a Mac's ⌘⇧P or a PC's Ctrl+⇧+P; auto follows the platform.
   keyboard: 'auto' | 'mac' | 'pc'
 }
 

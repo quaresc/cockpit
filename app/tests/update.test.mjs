@@ -28,6 +28,7 @@ async function fixture({ layout = "cockpit", view = VIEW, saveWait = null, read 
       run: (...args) => ran.push(args),
       notify: (n) => notices.push(n),
       window: () => ({ platform: "macos" }),
+      keys: () => [],
       openOverlay: (o) => overlays.push(o),
       closeOverlay: (id) => closed.push(id),
       exec: async () => ({ code: 1, stdout: "" }),

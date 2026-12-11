@@ -6,19 +6,20 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { run, layout, shared, setShared, panes, focused } from "herdr";
-import { tokens, RADIUS, Icon, CornerCount, keysIn } from "./ui.js";
+import { tokens, RADIUS, Icon, CornerCount } from "./ui.js";
 import { findNode, PANELS, closePanel } from "./status.js";
 import { panelChild } from "./commands.js";
+import { hint } from "./keymap.js";
 import { BROWSER, browserIn } from "./browser.js";
 import { WEB } from "./web.js";
 
 const ITEMS = [
-  { name: "show", icon: "layers", label: "Documents", key: "⌃⌘1" },
-  { name: "review", icon: "message-square", label: "Review", key: "⌃⌘2" },
-  { name: "runbook", icon: "book", label: "Runbook", key: "⌃⌘3" },
-  { name: "files", icon: "folder", label: "Files", key: "⌃⌘4" },
-  { name: "changes", icon: "git-commit", label: "Git", key: "⌃⌘5" },
-  { name: "search", icon: "search", label: "Search", key: "⌃⌘6" },
+  { name: "show", icon: "layers", label: "Documents", action: "cockpit.panel:show" },
+  { name: "review", icon: "message-square", label: "Review", action: "cockpit.panel:review" },
+  { name: "runbook", icon: "book", label: "Runbook", action: "cockpit.panel:runbook" },
+  { name: "files", icon: "folder", label: "Files", action: "cockpit.panel:files" },
+  { name: "changes", icon: "git-commit", label: "Git", action: "cockpit.panel:changes" },
+  { name: "search", icon: "search", label: "Search", action: "cockpit.panel:search" },
   { name: BROWSER, icon: "globe", label: "The browser beside the agent" },
   { name: WEB, icon: "globe", label: "The browser" },
 ];
@@ -64,7 +65,7 @@ export default class Activity {
         .cursor_pointer()
         .text_color(on ? k.foreground : k.mutedFg)
         .hover((s) => s.text_color(k.foreground))
-        .tooltip(item.key ? `${item.label}  ${keysIn(item.key)}` : item.label)
+        .tooltip(hint(item.label, item.action))
         .on_click(() => run("layout.select", { stack: "panel-body", child }))
         .when(on, (e) => e.child(div().absolute().left(0).top(10).bottom(10).w(2).rounded(1).bg(k.ring)))
         .child(h_flex().size(30).items_center().justify_center().rounded(RADIUS.md).when(on, (e) => e.bg(k.selected)).child(Icon(item.icon, { size: 17 })))
@@ -90,7 +91,7 @@ export default class Activity {
           .cursor_pointer()
           .text_color(k.mutedFg)
           .hover((s) => s.text_color(k.foreground))
-          .tooltip(keysIn("Close the panel  ⌘⌥B"))
+          .tooltip(hint("Close the panel", "cockpit.panel"))
           .on_click(() => closePanel())
           .child(Icon("panel-right", { size: 16 })),
       );
