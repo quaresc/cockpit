@@ -112,7 +112,7 @@ export async function callRecipe($: $, server: string, recipe: Recipe, values: R
   if (result.isError) throw new Error(`${server} ${recipe.tool}: ${answered.slice(0, 160)}`)
   // Claude Code saves an answer too long for the model to a file and answers with its path: the whole answer is there.
   // Older versions say so in one sentence, newer ones in a <persisted-output> block ("Full output saved to: <path>").
-  const saved = answered.match(/(?:exceeds maximum allowed tokens\. Output has been saved to|Full output saved to:) (\/\S+?\.(?:txt|json))/)?.[1]
+  const saved = answered.match(/(?:exceeds maximum allowed tokens\. Output has been saved to|Full output saved to:) ((?:\/|[A-Za-z]:[\\/])\S+?\.(?:txt|json))/)?.[1]
   const body = saved ? await $.fs.read(saved).catch(() => answered) : answered
   try {
     return body ? (JSON.parse(body) as unknown) : {}
