@@ -8,7 +8,7 @@ import { run, shared, setShared, focused, spaces, agents, machines, hc, panes, t
 import * as hub from "./hub.js";
 import { followBrowser } from "./web.js";
 import { deliver } from "./notify.js";
-import { rowsOf, countsOf, agentStatus, needing, showBadge, childTerminals } from "./fleet.js";
+import { rowsOf, countsOf, agentStatus, needing, showBadge } from "./fleet.js";
 import { option } from "./config.js";
 import { show, showWork, showPanes, screens, layoutName } from "./screens.js";
 import { togglePalette, openRecap, hint, keyFor, keyText, lend } from "./commands.js";
@@ -189,6 +189,9 @@ export default class Sidebar {
     const active = shared("cockpit.app") ?? "work";
     // A space or tab picked anywhere brings the work area back (Home keeps its own focused agent).
     const f = focused();
+    // The host's focus and live terminals, read once per render: every agent row asked for them again, which with
+    // dozens of agents ran the render past its deadline ("This view could not be re-rendered … interrupted").
+    this.frame = { focused: f, live: (terminals() ?? []).filter((t) => t.state === "live" && t.parent) };
     const place = f ? `${f.space}/${f.tab}` : null;
     if (this.place !== null && place !== this.place && active !== screens().work && active !== "home" && active !== "tab") cx.timer.after(1, () => showWork());
     this.place = place;
@@ -451,7 +454,7 @@ export default class Sidebar {
     const id = `ag-${r.terminal}`;
     const hovered = this.hover.is(id);
     const pinned = this.agents.pins.includes(r.terminal);
-    const focusedNow = focused()?.terminal === r.address;
+    const focusedNow = this.frame.focused?.terminal === r.address;
     const parts = [];
     if (r.ci?.state === "fail") parts.push(div().text_color(k.destructive).child(r.ci.label));
     else if (r.ci?.state === "running") parts.push(div().text_color(k.working).child(r.ci.label));
@@ -508,7 +511,9 @@ export default class Sidebar {
       );
     const tracked = this.hover.track(row, id);
     const recap = r.recap?.text;
-    const card = v_flex()
+    // The card's content only for the row under the pointer (Hover redraws on enter, before the card opens): building
+    // it for every row on every render cost as much as the rows themselves.
+    const card = !hovered ? div() : v_flex()
       .gap(8)
       .child(h_flex().gap(8).items_center().child(StageMark(`${id}-hc`, r.stage, { status: r.status, background: r.background })).child(AgentLogo(r, { size: 14 })).child(div().flex_1().font_semibold().child(r.title || r.address)).child(div().text_size(TEXT.xs).text_color(stageColor(r.stage)).child(stageAge(r, now))))
       .child(div().text_size(TEXT.sm).text_color(recap ? k.foreground : k.mutedFg).child(recap || (r.recap?.running ? "Recapping…" : r.said || "No recap yet: right-click › Recap.")))
@@ -520,7 +525,8 @@ export default class Sidebar {
   /** Sub-agents an agent started (`hc run`), under it with tree lines, their addresses pushed on `order`; a click peeks. */
   subRows(k, r, order) {
     if (r.remote) return [];
-    const kids = childTerminals(r.address);
+    // childTerminals(r.address), from the render's one read of the host's terminals.
+    const kids = !r.address || String(r.address).includes("/") ? [] : this.frame.live.filter((t) => t.parent === r.address);
     order.push(...kids.map((t) => t.address));
     return kids.map((t, i) =>
       h_flex()
@@ -703,7 +709,16 @@ export default class Sidebar {
     // Each space's terminal lines fold away, one space with its chevron or all of them from the header.
     const byAddress = new Map(this.agents.rows.map((r) => [r.address, r]));
     const folded = new Set(shared("cockpit.spaces.folded") ?? []);
-    const hasTerms = (s) => this.termRows(k, s, ps, byAddress, false).length > 0;
+    // Whether a space has terminal lines, counted in one pass over the panes rather than by building each space's
+    // lines to test for any (and again to show them): with ~60 spaces that alone ran the render past its deadline.
+    const spaceOfTab = new Map();
+    for (const s of sp) for (const t of s.tabs ?? []) spaceOfTab.set(t.id, s.id);
+    const lines = new Map();
+    for (const p of ps) {
+      const id = p.terminal ? spaceOfTab.get(p.tab) : undefined;
+      if (id !== undefined) lines.set(id, (lines.get(id) ?? 0) + 1);
+    }
+    const hasTerms = (s) => lines.has(s.id);
     const withLines = ordered.filter((r) => hasTerms(r.s));
     const allFolded = withLines.length > 0 && withLines.every((r) => folded.has(r.s.id));
     const head = SectionHeader("Spaces", {
@@ -722,7 +737,7 @@ export default class Sidebar {
         )
         .child(Button("space-new", { icon: "plus", variant: "ghost", size: "icon-sm", tooltip: hint("New space", "space.new"), onClick: () => run("space.new") })),
     });
-    const withTerms = (r) => [row(r), ...(folded.has(r.s.id) ? [] : this.termRows(k, r.s, ps, byAddress, r.tree))];
+    const withTerms = (r) => [row(r), ...(folded.has(r.s.id) || !hasTerms(r.s) ? [] : this.termRows(k, r.s, ps, byAddress, r.tree))];
     if (!machineNames.length) return [head, ...ordered.flatMap(withTerms)];
     const out = [head];
     for (const m of [null, ...machineNames]) {
