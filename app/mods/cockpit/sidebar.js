@@ -511,9 +511,10 @@ export default class Sidebar {
       );
     const tracked = this.hover.track(row, id);
     const recap = r.recap?.text;
-    // The card's content only for the row under the pointer (Hover redraws on enter, before the card opens): building
-    // it for every row on every render cost as much as the rows themselves.
-    const card = !hovered ? div() : v_flex()
+    // The card's content only for the row last under the pointer (Hover redraws on enter, before the card opens), kept
+    // while the pointer moves onto the open card: building it for every row on every render cost as much as the rows.
+    if (hovered) this.carded = id;
+    const card = this.carded !== id ? div() : v_flex()
       .gap(8)
       .child(h_flex().gap(8).items_center().child(StageMark(`${id}-hc`, r.stage, { status: r.status, background: r.background })).child(AgentLogo(r, { size: 14 })).child(div().flex_1().font_semibold().child(r.title || r.address)).child(div().text_size(TEXT.xs).text_color(stageColor(r.stage)).child(stageAge(r, now))))
       .child(div().text_size(TEXT.sm).text_color(recap ? k.foreground : k.mutedFg).child(recap || (r.recap?.running ? "Recapping…" : r.said || "No recap yet: right-click › Recap.")))
