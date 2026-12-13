@@ -7,13 +7,12 @@ must be here first.
 
 ## 1.10.5 (2026-12-13)
 
-- runbook: the focus tests each get their own sandbox (#174)
-- publish: pack app/themes in the release file (#171)
-- doctor: a session title with an arrow stays in the message (#170)
-- Plugin: read a connector's answer Claude Code saved in a <persisted-output> block (#169)
-- install.sh: install the Windows build from Git Bash (#172)
-- App sidebar: render many agents and spaces within the frame's deadline (#166)
-- Quick fixes: GitHub on large orgs, Windows saved answers, hover card (#175)
+- Fix: the inbox and CI load on large GitHub organizations: once GitHub cuts the one query off, each part is asked on its own (#175)
+- Fix: the sidebar keeps up with dozens of agents and spaces instead of showing "This view could not be re-rendered" (#166)
+- Fix: tickets refresh again when Claude Code saves a large connector answer to a file, on Windows too (#169, #175)
+- Fix: cockpit doctor keeps a session title with an arrow whole in its message (#170)
+- New: install.sh installs the Windows build from Git Bash (#172)
+- Fix: release files carry the app's themes, so cockpit doctor no longer warns about them (#171)
 
 ## 1.10.4 (2026-12-10)
 
