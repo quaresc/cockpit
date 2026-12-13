@@ -75,11 +75,18 @@ impl Reported {
     }
 }
 
-fn report(status: &'static str, id: &str, line: &str) -> Reported {
-    let (message, label) = match line.split_once(" → ") {
-        Some((message, label)) => (message, Some(label)),
+/// A line's message and the fix after its arrow, when it has one: the first arrow outside a quoted name, since a name
+/// (a session's tab) can hold an arrow of its own.
+fn split_fix(line: &str) -> (&str, Option<&str>) {
+    let outside = line.match_indices(" → ").find(|(at, _)| line[..*at].matches('"').count().is_multiple_of(2));
+    match outside {
+        Some((at, arrow)) => (&line[..at], Some(&line[at + arrow.len()..])),
         None => (line, None),
-    };
+    }
+}
+
+fn report(status: &'static str, id: &str, line: &str) -> Reported {
+    let (message, label) = split_fix(line);
     checks().push(Check { id: id.to_string(), status, message: message.to_string(), fix: label.map(|l| json!({"label": l})) });
     let shown = match status {
         "pass" => ALL.load(Atomic::Relaxed),
@@ -1688,8 +1695,20 @@ mod tests {
         assert_eq!(max_by_at(&[]), None);
     }
 
+    #[test]
+    fn the_fix_follows_the_first_arrow_outside_a_quoted_name() {
+        assert_eq!(split_fix("gh not signed in → gh auth login"), ("gh not signed in", Some("gh auth login")));
+        assert_eq!(split_fix("config.json"), ("config.json", None));
+        // A session's tab can be named with an arrow: the name is quoted, and its arrow is the name's.
+        assert_eq!(split_fix("session \"api / feature → develop\" on cockpit 1.10.4"), ("session \"api / feature → develop\" on cockpit 1.10.4", None));
+        assert_eq!(
+            split_fix("session \"a → b\" (t1) runs no cockpit → /reload-plugins in it, or restart it"),
+            ("session \"a → b\" (t1) runs no cockpit", Some("/reload-plugins in it, or restart it"))
+        );
+    }
+
     fn check(id: &str, status: &'static str, line: &str) -> Check {
-        let (message, label) = line.split_once(" → ").map_or((line, None), |(m, l)| (m, Some(l)));
+        let (message, label) = split_fix(line);
         Check { id: id.into(), status, message: message.into(), fix: label.map(|l| json!({"label": l})) }
     }
 
