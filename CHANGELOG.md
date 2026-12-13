@@ -5,6 +5,16 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.5 (2026-12-13)
+
+- runbook: the focus tests each get their own sandbox (#174)
+- publish: pack app/themes in the release file (#171)
+- doctor: a session title with an arrow stays in the message (#170)
+- Plugin: read a connector's answer Claude Code saved in a <persisted-output> block (#169)
+- install.sh: install the Windows build from Git Bash (#172)
+- App sidebar: render many agents and spaces within the frame's deadline (#166)
+- Quick fixes: GitHub on large orgs, Windows saved answers, hover card (#175)
+
 ## 1.10.4 (2026-12-10)
 
 - Changed: Cockpit Chat types and scrolls smoothly on long conversations, laying out only the messages near the screen
