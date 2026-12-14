@@ -5,6 +5,11 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.6 (2026-12-14)
+
+- Review: keep the footer's buttons inside a mid-width panel (#179)
+- Review: scroll long diff lines sideways (#178)
+
 ## 1.10.5 (2026-12-13)
 
 - Fix: the inbox and CI load on large GitHub organizations: once GitHub cuts the one query off, each part is asked on its own (#175)
