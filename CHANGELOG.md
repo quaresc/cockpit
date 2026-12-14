@@ -5,6 +5,13 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.7 (2026-12-14)
+
+- Go to file: the ranking test times the fastest of five runs (#184)
+- Rust: drop the two workspace dependencies no crate uses (#183)
+- models: the routine model tests read a file of their own, not the person's cache (#182)
+- App: bind a PC keymap off macOS, on Ctrl rather than the Windows key (#181)
+
 ## 1.10.6 (2026-12-14)
 
 - New: diffs scroll sideways to read long lines, with a sideways swipe, Shift and the wheel, or Shift+H / Shift+L; line numbers and file headers stay in place (#178)
