@@ -7,10 +7,10 @@ must be here first.
 
 ## 1.10.7 (2026-12-14)
 
-- Go to file: the ranking test times the fastest of five runs (#184)
-- Rust: drop the two workspace dependencies no crate uses (#183)
-- models: the routine model tests read a file of their own, not the person's cache (#182)
-- App: bind a PC keymap off macOS, on Ctrl rather than the Windows key (#181)
+- Changed: off macOS, the Herdr window binds a PC keymap on Ctrl instead of the Windows (Super) key, and writes keys as a PC does (Ctrl+⇧+P); the new Keyboard setting (auto, mac, pc) picks it, and mac brings the old keys back (#181)
+- Fix: the editor, Git and go to file take Ctrl on a PC where a Mac takes ⌘ (#181)
+- Fix: builds no longer warn about two unused workspace dependencies (#183)
+- Fix: the routine model tests and the go to file timing test no longer fail on a busy or set-up machine (#182, #184)
 
 ## 1.10.6 (2026-12-14)
 
