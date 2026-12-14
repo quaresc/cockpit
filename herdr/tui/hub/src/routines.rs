@@ -1649,7 +1649,15 @@ mod tests {
         let gemini = agent::builtin().into_iter().find(|a| a.id == "gemini").unwrap();
         assert!(problems(&r, Some(&gemini), &[], "/").is_empty(), "nothing lacking for an agent with a headless mode");
         let claude = agent::builtin().into_iter().find(|a| a.id == "claude").unwrap();
-        assert_eq!(model_choices(&claude), ["", "lightest", "opus", "sonnet", "haiku", "fable"], "what Start work offers, and a routine's own lightest");
+        // Start work's picks are whatever the models file on this machine holds; core's tests pin the table's own list.
+        let offered = claude.catalog_picks(|| {})["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let choices = model_choices(&claude);
+        assert_eq!(
+            (&choices[..2], &choices[2..]),
+            (&["".to_string(), "lightest".into()][..], &offered[..]),
+            "what Start work offers, and a routine's own lightest"
+        );
+        assert!(!offered.is_empty() && !offered.contains(&"lightest".to_string()), "{offered:?}");
         let cursor = agent::builtin().into_iter().find(|a| a.id == "cursor").unwrap();
         assert_eq!(model_choices(&cursor), [""], "an agent that lists none: its default alone");
     }
