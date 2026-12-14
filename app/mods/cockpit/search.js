@@ -16,6 +16,7 @@ import { fileIcon, SEARCH_IN } from "./files.js";
 import { DiffView } from "./diff.js";
 import { openPanel } from "./status.js";
 import { take } from "./person.js";
+import { hint } from "./keymap.js";
 
 /** The rows drawn before "Show more". */
 const PAGE = 300;
@@ -647,7 +648,7 @@ export default class Search {
           },
         }),
       )
-      .child(Button("search-files", { icon: "folder", variant: "ghost", size: "icon-sm", tooltip: "Files  ⌃⌘4", onClick: () => openPanel("files") }));
+      .child(Button("search-files", { icon: "folder", variant: "ghost", size: "icon-sm", tooltip: hint("Files", "cockpit.panel:files"), onClick: () => openPanel("files") }));
     return v_flex()
       .id("cockpit-search")
       .size_full()

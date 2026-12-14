@@ -8,7 +8,7 @@ import { run, notify, openOverlay, agents, shared, setShared } from "herdr";
 import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
 import { rowsOf, answerPayload, changed, CHANGED, agentStatus } from "./fleet.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Spinner, ChoiceKey, Badge, Button, Checkbox, Chip, Mono, Markdown, TextField, dur, openMenu, iconOf } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Spinner, ChoiceKey, Badge, Button, Checkbox, Chip, Mono, Markdown, TextField, dur, openMenu, iconOf, keysIn } from "./ui.js";
 import { showWork, layoutName, readInChat, pinChat, PENDING_VIEW } from "./screens.js";
 import { QuotaGroups } from "./usage.js";
 import { oneTimeKey, take } from "./person.js";
@@ -828,7 +828,7 @@ export function DialogCard(id, dialog, { onOption, onKey } = {}) {
         .children(arrows.map((key) => keyButton(key, glyph[key], `${key} in its terminal`)))
         .child(keyButton("enter", "⏎", "Enter in its terminal"))
         .child(keyButton("escape", "⎋", "Escape in its terminal"))
-        .children(hinted.map((h) => keyButton(h.key, `${h.key.replace("ctrl+", "⌃")} ${h.does}`, `${h.key} in its terminal`)))
+        .children(hinted.map((h) => keyButton(h.key, keysIn(`${h.key.replace("ctrl+", "⌃")} ${h.does}`), `${h.key} in its terminal`)))
         .when(Boolean(dialog.footer) && hinted.length === 0, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).text_color(k.dim).child(dialog.footer))),
     );
 }

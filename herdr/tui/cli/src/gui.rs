@@ -341,7 +341,7 @@ fn watch(from: &Path, home: &Path) {
 }
 
 /// The checkout's app/ folder beside the herdr plugin folder, else the one the release packs beside this binary.
-fn source() -> PathBuf {
+pub(crate) fn source() -> PathBuf {
     // Through the ~/.config/cockpit/herdr link, the checkout's app/ is beside the folder the link names.
     let herdr = files::herdr_dir();
     let herdr = std::fs::canonicalize(&herdr).unwrap_or(herdr);
@@ -469,12 +469,35 @@ fn install_with(from: &Path, home: &Path, link: bool, shell: &Path) -> Result<Ve
         info["unixbin"] = json!(unixbin);
     }
     files::write(&home.join("cockpit.json"), &info).map_err(err)?;
-    let (keys, skipped) = merge_keys(&files::load(&home.join("keys.json")).unwrap_or(json!({})), &files::load(&from.join("keys.json")).unwrap_or(json!({})));
-    files::write(&home.join("keys.json"), &keys).map_err(err)?;
-    for (section, key, theirs) in skipped {
-        lines.push(format!("kept your {key} in {section} ({theirs}): bind a cockpit key there yourself if you want one"));
-    }
+    lines.extend(bind_keys(from, home, pc_keymap(&files::config()))?);
     Ok(lines)
+}
+
+/// Whether cockpit binds its PC keymap (keys.pc.json, Ctrl where the Mac's has ⌘): as the `keyboard` option says, else
+/// on every platform but macOS, where the Windows (Super) key belongs to the desktop.
+pub fn pc_keymap(config: &Value) -> bool {
+    match config["keyboard"].as_str() {
+        Some("mac") => false,
+        Some("pc") => true,
+        _ => !cfg!(target_os = "macos"),
+    }
+}
+
+/// Binds cockpit's keymap for the keyboard in the Herdr home's keys.json: `from`'s keys.json (a Mac's) or keys.pc.json,
+/// the other one's bindings taken out where they still read as cockpit wrote them. A checkout without keys.pc.json binds
+/// the Mac's. The lines name the person's own keys that stayed.
+pub fn bind_keys(from: &Path, home: &Path, pc: bool) -> Result<Vec<String>, String> {
+    let load = |name: &str| files::load(&from.join(name));
+    let (ours, other) = match (pc, load("keys.json"), load("keys.pc.json")) {
+        (true, mac, Some(pc)) => (pc, mac.unwrap_or(json!({}))),
+        (_, mac, pc) => (mac.unwrap_or(json!({})), pc.unwrap_or(json!({}))),
+    };
+    let (keys, skipped) = merge_keys(&files::load(&home.join("keys.json")).unwrap_or(json!({})), &ours, &other);
+    files::write(&home.join("keys.json"), &keys).map_err(|e| e.to_string())?;
+    Ok(skipped
+        .into_iter()
+        .map(|(section, key, theirs)| format!("kept your {key} in {section} ({theirs}): bind a cockpit key there yourself if you want one"))
+        .collect())
 }
 
 /// Bindings cockpit replaced, as (section, key, command): an install takes out exactly these, so their key takes what
@@ -487,10 +510,16 @@ fn unix_bin(shell: &Path) -> Option<PathBuf> {
 }
 
 /// The person's keys with cockpit's added; a key they already bind to something else stays theirs: (section, key,
-/// their action) for each. A binding cockpit replaced (`RETIRED`) goes first.
-pub fn merge_keys(theirs: &Value, ours: &Value) -> (Value, Vec<(String, String, String)>) {
+/// their action) for each. A binding cockpit replaced (`RETIRED`) goes first, and so does each binding of `other` (the
+/// keymap for the other keyboard) that still reads as cockpit wrote it.
+pub fn merge_keys(theirs: &Value, ours: &Value, other: &Value) -> (Value, Vec<(String, String, String)>) {
     let mut merged = theirs.as_object().cloned().unwrap_or_default();
     let mut skipped = Vec::new();
+    for (section, keys) in other.as_object().into_iter().flatten() {
+        if let Some(into) = merged.get_mut(section).and_then(Value::as_object_mut) {
+            into.retain(|key, action| keys.get(key) != Some(action));
+        }
+    }
     for (section, keys) in ours.as_object().into_iter().flatten() {
         let into = merged.entry(section.clone()).or_insert_with(|| Value::Object(Map::new()));
         let Some(into) = into.as_object_mut() else { continue };
@@ -513,13 +542,48 @@ mod tests {
     fn keys_merge_without_taking_the_persons() {
         let theirs = json!({"global": {"cmd-k": "app.palette", "ctrl-shift-t": "tab.new"}});
         let ours = json!({"global": {"cmd-k": "cockpit.palette", "cmd-1": "cockpit.inbox"}, "mod:cockpit": {"/": "cockpit.filter"}});
-        let (merged, skipped) = merge_keys(&theirs, &ours);
+        let (merged, skipped) = merge_keys(&theirs, &ours, &json!({}));
         assert_eq!(merged["global"]["cmd-k"], "app.palette");
         assert_eq!(merged["global"]["cmd-1"], "cockpit.inbox");
         assert_eq!(merged["mod:cockpit"]["/"], "cockpit.filter");
         assert_eq!(skipped, [("global".to_string(), "cmd-k".to_string(), "app.palette".to_string())]);
-        let (again, none) = merge_keys(&merged, &ours);
+        let (again, none) = merge_keys(&merged, &ours, &json!({}));
         assert_eq!((again, none.len()), (merged, 1));
+    }
+
+    #[test]
+    fn the_other_keyboards_keymap_goes_where_cockpit_wrote_it_and_the_persons_keys_stay() {
+        let theirs = json!({"layout:cockpit": {"cmd-shift-p": "cockpit.palette", "cmd-j": "my.own", "ctrl-x": "app.palette"}});
+        let mac = json!({"layout:cockpit": {"cmd-shift-p": "cockpit.palette", "cmd-j": "cockpit.next-waiting"}});
+        let pc = json!({"layout:cockpit": {"ctrl-shift-p": "cockpit.palette", "ctrl-shift-j": "cockpit.next-waiting"}});
+        let (merged, skipped) = merge_keys(&theirs, &pc, &mac);
+        assert_eq!(
+            merged["layout:cockpit"],
+            json!({"ctrl-shift-p": "cockpit.palette", "ctrl-shift-j": "cockpit.next-waiting", "cmd-j": "my.own", "ctrl-x": "app.palette"})
+        );
+        assert!(skipped.is_empty());
+        let (back, _) = merge_keys(&merged, &mac, &pc);
+        assert_eq!(back["layout:cockpit"], json!({"cmd-shift-p": "cockpit.palette", "cmd-j": "my.own", "ctrl-x": "app.palette"}));
+    }
+
+    #[test]
+    fn the_keymap_follows_the_keyboard_option_else_the_platform() {
+        assert!(pc_keymap(&json!({"keyboard": "pc"})));
+        assert!(!pc_keymap(&json!({"keyboard": "mac"})));
+        assert_eq!(pc_keymap(&json!({"keyboard": "auto"})), !cfg!(target_os = "macos"));
+        assert_eq!(pc_keymap(&json!({})), !cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn a_checkout_without_a_pc_keymap_binds_the_macs() {
+        let from = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(from.path().join("keys.json"), r#"{"layout:cockpit": {"cmd-p": "cockpit.goto"}}"#).unwrap();
+        bind_keys(from.path(), home.path(), true).unwrap();
+        assert_eq!(files::load(&home.path().join("keys.json")).unwrap()["layout:cockpit"]["cmd-p"], "cockpit.goto");
+        std::fs::write(from.path().join("keys.pc.json"), r#"{"layout:cockpit": {"ctrl-shift-g": "cockpit.goto"}}"#).unwrap();
+        bind_keys(from.path(), home.path(), true).unwrap();
+        assert_eq!(files::load(&home.path().join("keys.json")).unwrap()["layout:cockpit"], json!({"ctrl-shift-g": "cockpit.goto"}));
     }
 
     #[test]
@@ -529,7 +593,7 @@ mod tests {
             "cmd-u": "cockpit.go:mail", "ctrl-x": "app.palette", "cmd-shift-p": "cockpit.palette"},
             "layout:cockpit": {"escape": "cockpit.stop"}});
         let ours = json!({"layout:cockpit-chat": {"escape": "cockpit.chat:stop", "shift-tab": "cockpit.chat:mode", "cmd-shift-p": "cockpit.palette"}});
-        let (merged, skipped) = merge_keys(&theirs, &ours);
+        let (merged, skipped) = merge_keys(&theirs, &ours, &json!({}));
         let chat = &merged["layout:cockpit-chat"];
         assert_eq!((chat["escape"].as_str(), chat["shift-tab"].as_str()), (Some("cockpit.chat:stop"), Some("cockpit.chat:mode")));
         assert_eq!(chat["ctrl-."], "cockpit.stop", "a key the person bound themselves stays, whatever it runs");

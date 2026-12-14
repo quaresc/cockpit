@@ -25,48 +25,8 @@ export const RUNNER = { cockpit: "status", "cockpit-chat": "chat-top" };
 // ---------------------------------------------------------------------------------------------------------------------
 // Keys
 
-const SYMBOL = { cmd: "⌘", shift: "⇧", alt: "⌥", ctrl: "⌃", enter: "↵", escape: "Esc", backspace: "⌫", space: "Space", tab: "⇥", up: "↑", down: "↓", left: "←", right: "→" };
-
-/** "cmd-shift-p" as the caps ⌘ ⇧ P. */
-export function keyCaps(k) {
-  const parts = k.endsWith("--") ? [...k.slice(0, -2).split("-"), "-"] : k.split("-");
-  return parts.map((p) => SYMBOL[p] ?? (p.length === 1 ? p.toUpperCase() : p.charAt(0).toUpperCase() + p.slice(1)));
-}
-
-/** A key as one string of caps: "⌘⌥0". */
-export const keyText = (k) => keyCaps(k).join("");
-
-/** The keys that work in a layout: its own section's, then Herdr's global ones it does not take over. */
-export function bindings(layout = shownLayout(), bound = keys()) {
-  const own = bound.filter((b) => b.section === `layout:${layout}`);
-  const taken = new Set(own.map((b) => b.keys));
-  return [...own, ...bound.filter((b) => b.section === "global" && !taken.has(b.keys))];
-}
-
-// The shown layout's keys by action, read from Herdr once per turn: a render asks for a tooltip per button, and each
-// read of keys() copies every binding (dozens of them ran the sidebar past its deadline: "interrupted"). A change of
-// layout or keys shows from the next turn on.
-let shown = null;
-function shownKeys() {
-  if (!shown) {
-    shown = new Map();
-    for (const b of [...bindings(shownLayout(), keys())].reverse()) shown.set(b.action, b.keys);
-    Promise.resolve().then(() => (shown = null));
-  }
-  return shown;
-}
-
-/** The key an action is bound to in a layout (the shown one by default), or null. */
-export function keyFor(action, layout, bound) {
-  if (layout === undefined && bound === undefined) return shownKeys().get(action) ?? null;
-  return bindings(layout ?? shownLayout(), bound ?? keys()).find((b) => b.action === action)?.keys ?? null;
-}
-
-/** A tooltip with its key after two spaces when the shown layout binds one: "Home  ⌘⌥0". */
-export function hint(label, action) {
-  const k = action ? keyFor(action) : null;
-  return k ? `${label}  ${keyText(k)}` : label;
-}
+export { keyCaps, keyText, bindings, keyFor, hint } from "./keymap.js";
+import { keyFor, keyText, bindings } from "./keymap.js";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What the commands are called

@@ -24,6 +24,9 @@ pub fn main(args: &[String]) {
             let (setting, value) = to_set(key, word, cockpit_agents::cli::at_a_terminal()).unwrap_or_else(|e| proc::fail(&e));
             options::save(&[(setting.key, value.clone())]).unwrap_or_else(|e| proc::fail(&e));
             println!("{}: {}", setting.title, options::words(setting, &value));
+            for line in rebind(&[setting.key]) {
+                println!("{line}");
+            }
         }
         ["seen", keys @ ..] => {
             let keys: Vec<&str> = if keys.is_empty() { options::ALL.iter().map(|s| s.key).collect() } else { keys.to_vec() };
@@ -272,11 +275,23 @@ fn set(values: Map<String, Value>) -> Result<String, String> {
     }
     let picked: Vec<(&str, Value)> = values.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     options::save(&picked)?;
+    rebind(&picked.iter().map(|(k, _)| *k).collect::<Vec<_>>());
     // The values as they were written: a time with its two digits, a text trimmed.
     let said = |key: &str, value: &Value| {
         options::get(key).map(|s| options::words(s, &options::checked(s, value).unwrap_or_else(|_| value.clone()))).unwrap_or_default()
     };
     Ok(picked.iter().map(|(k, v)| format!("{k} {}", said(k, v))).collect::<Vec<_>>().join(", "))
+}
+
+/// After `keyboard` changed: the Herdr window binds the keymap for the keyboard it names now, where cockpit is installed.
+/// What it says: the person's own keys that stayed, or why the keys stayed as they were.
+fn rebind(keys: &[&str]) -> Vec<String> {
+    let home = frontend::app_home();
+    if !keys.contains(&"keyboard") || !home.join("mods/cockpit").is_dir() {
+        return Vec::new();
+    }
+    crate::gui::bind_keys(&crate::gui::source(), &home, crate::gui::pc_keymap(&files::config()))
+        .unwrap_or_else(|e| vec![format!("the window's keys stayed: {e}")])
 }
 
 #[cfg(test)]

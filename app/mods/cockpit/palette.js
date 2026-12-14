@@ -8,7 +8,7 @@ import { commands, layouts, keys, spaces, agents, focused, terminals, run, props
 import * as hub from "./hub.js";
 import { keyed, testKeys } from "./person.js";
 import { statusColor } from "./agentsui.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Spinner, Button, AgentLogo, iconOf } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Spinner, Button, AgentLogo, iconOf, keysIn } from "./ui.js";
 import { openInEditor, editorLabel } from "./editor.js";
 import { goToAgent, agentStatus } from "./fleet.js";
 import { screens, layoutName } from "./screens.js";
@@ -584,7 +584,7 @@ export default class Palette {
         })
         .tooltip(`${label}: into ${this.over.title}`)
         .child(label)
-        .child(div().text_color(k.dim).child(key));
+        .child(div().text_color(k.dim).child(keysIn(key)));
     return h_flex()
       .gap(4)
       .flex_none()
@@ -774,7 +774,7 @@ export default class Palette {
             .text_size(TEXT.xs)
             .font_medium()
             .text_color(k.info)
-            .tooltip(`Found items go into this ${over?.name ?? "agent"} session: ⌃R insert, ⌃A ask, ⌃F fork`)
+            .tooltip(keysIn(`Found items go into this ${over?.name ?? "agent"} session: ⌃R insert, ⌃A ask, ⌃F fork`))
             .child(Icon("bot", { size: 12, color: k.info }))
             .child(div().truncate().child(over?.title ?? "")),
         ),
