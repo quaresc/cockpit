@@ -7,8 +7,8 @@ must be here first.
 
 ## 1.10.6 (2026-12-14)
 
-- Review: keep the footer's buttons inside a mid-width panel (#179)
-- Review: scroll long diff lines sideways (#178)
+- New: diffs scroll sideways to read long lines, with a sideways swipe, Shift and the wheel, or Shift+H / Shift+L; line numbers and file headers stay in place (#178)
+- Fix: in a mid-width review panel, the footer's Clear, To and Submit buttons stay inside the panel (#179)
 
 ## 1.10.5 (2026-12-13)
 
