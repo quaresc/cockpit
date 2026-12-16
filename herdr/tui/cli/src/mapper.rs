@@ -67,8 +67,10 @@ pub fn brief(section: &str) -> Option<&'static str> {
              (the list in listInbox's answer), id, threadId, from (the sender's address or \"Name <address>\"), fromName, subject, snippet, \
              url (a link opening the message in the mail client's web page), date (ISO, RFC 2822 or epoch), unread (a flag, or a label list \
              holding UNREAD), and body in get's answer. When the answers carry no link, give `urlTemplate` with {id} and {threadId} \
-             (Gmail: https://mail.google.com/mail/u/0/#all/{threadId}). Use read-only tools for listInbox and get, and never map a tool \
-             that sends mail. Answer {\"tools\", \"fields\", \"urlTemplate\"}."
+             (Gmail: https://mail.google.com/mail/u/0/#all/{threadId}). With Microsoft 365 (Outlook), listInbox lists the inbox folder \
+             only, archive is a move to the archive folder (e.g. {\"tool\": \"outlook_modify_labels\", \"args\": {\"messageId\": \
+             \"{message}\", \"moveToFolderId\": \"archive\"}}), and markRead stays out when the server has no tool for it. Use \
+             read-only tools for listInbox and get, and never map a tool that sends mail. Answer {\"tools\", \"fields\", \"urlTemplate\"}."
         }
         "code" => {
             "Map these capabilities, each `{\"tool\", \"args\"}`: listMine (my open pull or merge requests), listReviews (open ones \

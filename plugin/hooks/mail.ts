@@ -24,6 +24,8 @@ const READ_AHEAD = 10
 const PEEK_UNREAD = 15
 const PEEK_OTHERS = 15
 const KEEP_DATES = 300
+// How long an archived message stays out of the listings, while the mail server may still list it.
+const ARCHIVED_MS = 10 * 60_000
 
 export type MailMessage = {
   id: string
@@ -39,8 +41,10 @@ export type MailMessage = {
 }
 
 export type ThreadMessage = { id: string; from: string; fromName: string; date: string; html: string; text: string }
+// What the hub keeps of a message it archived, in the `mail` document's `archived`.
+export type Archived = { id: string; threadId?: string; from?: string; subject?: string; date?: string; at: number }
 // `dates` keeps the date a peek gave each listed thread, as a listing may carry none.
-type MailState = { at: number; messages: MailMessage[]; notified: string[]; dates?: Record<string, string>; error?: string; by?: 'hub' | 'plugin' }
+type MailState = { at: number; messages: MailMessage[]; notified: string[]; dates?: Record<string, string>; archived?: Archived[]; error?: string; by?: 'hub' | 'plugin' }
 
 async function readMail($: $): Promise<MailState | null> {
   try {
@@ -48,6 +52,17 @@ async function readMail($: $): Promise<MailState | null> {
   } catch {
     return null
   }
+}
+
+// A mapped sender as text: a string as it is, an object (Outlook's `{emailAddress: {name, address}}`) as
+// "Name <address>".
+function fromText(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return text(value) ?? ''
+  const nested = (value as Record<string, unknown>).emailAddress
+  const person = (nested && typeof nested === 'object' ? nested : value) as Record<string, unknown>
+  const word = (...keys: string[]) => keys.map(key => person[key]).find((v): v is string => typeof v === 'string') ?? ''
+  const [name, address] = [word('name', 'displayName'), word('address', 'email')]
+  return name && address ? `${name} <${address}>` : name || address
 }
 
 // "Ana Lima <ana@acme.com>" as its address and name.
@@ -67,6 +82,14 @@ export const unescape = (text: string) =>
 
 const isoDate = (date: string) => (Number.isNaN(Date.parse(date)) ? date : new Date(date).toISOString().replace(/\.\d{3}Z$/, 'Z'))
 
+// A mapped date as ISO in UTC when it reads as one, else its text. An object (Outlook's `{dateTime, timeZone}`) goes by
+// its `dateTime`, taken as UTC when it names no offset.
+function dateOf(value: unknown): string {
+  const local = value && typeof value === 'object' ? (value as { dateTime?: unknown }).dateTime : undefined
+  if (typeof local !== 'string') return isoDate(text(value) ?? '')
+  return isoDate(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?$/.test(local) ? `${local.replace(/(\.\d{3})\d+$/, '$1')}Z` : local)
+}
+
 const isUnread = (v: unknown) =>
   Array.isArray(v) ? v.some(l => String(l).toUpperCase() === 'UNREAD') : v === true || v === 1 || ['true', 'unread', 'yes', '1'].includes(String(v).toLowerCase())
 
@@ -84,8 +107,7 @@ function listed(mail: Mail, answer: unknown, unreadThreads?: Set<string>): MailM
     const id = text(pick(raw, f.id))
     if (!id) continue
     const threadId = text(pick(raw, f.threadId)) ?? ''
-    const [address, named] = sender(text(pick(raw, f.from)) ?? '')
-    const date = text(pick(raw, f.date)) ?? ''
+    const [address, named] = sender(fromText(pick(raw, f.from)))
     const flagged = Boolean(f.unread) && isUnread(pick(raw, f.unread))
     out.push({
       id,
@@ -95,7 +117,7 @@ function listed(mail: Mail, answer: unknown, unreadThreads?: Set<string>): MailM
       subject: unescape(text(pick(raw, f.subject)) ?? ''),
       snippet: unescape(text(pick(raw, f.snippet)) ?? '').split(/\s+/).join(' ').trim().slice(0, MAX_SNIPPET),
       url: text(pick(raw, f.url)) || mail.urlTemplate.replace('{id}', id).replace('{threadId}', threadId),
-      date: isoDate(date),
+      date: dateOf(pick(raw, f.date)),
       unread: unreadThreads ? unreadThreads.has(threadId || id) || flagged : !f.unread || flagged,
       labels: listOf(pick(raw, f.labels)),
     })
@@ -146,6 +168,15 @@ export function keptDates(dates: Record<string, string>, messages: MailMessage[]
   return Object.fromEntries(Object.entries(dates).filter(([key]) => keys.has(key)).slice(0, KEEP_DATES))
 }
 
+// The archived entries still in force at `now`.
+export const liveArchived = (archived: Archived[] | undefined, now: number) => (archived ?? []).filter(a => now - (a.at ?? 0) < ARCHIVED_MS)
+
+// Whether an archived entry is this listed message: the same date under the same id, or under the same sender and
+// subject, as a move may give it a new id. An entry with no date goes by its id alone.
+export function isArchived(m: Pick<MailMessage, 'id' | 'from' | 'subject' | 'date'>, archived: Archived[]) {
+  return archived.some(a => (a.date ? a.date === m.date && (a.id === m.id || (a.from === m.from && a.subject === m.subject)) : a.id === m.id))
+}
+
 let inflight: Promise<void> | undefined
 
 export function refreshMail($: $, isForced = false) {
@@ -177,13 +208,15 @@ export function refreshMail($: $, isForced = false) {
               .catch(() => '')
           }
         }
-        const messages = dated(listing, dates)
+        // What the hub archived while this listing ran counts too, so it is read again here.
+        const archived = liveArchived((await readMail($))?.archived, Date.now())
+        const messages = dated(listing, dates).filter(m => !isArchived(m, archived))
         const unread = messages.filter(m => m.unread).map(m => m.id)
         const known = new Set(prev?.notified ?? [])
         // Only mail newer than any listed before: a longer listing brings older unread mail in, which is not news.
         const newest = Math.max(0, ...(prev?.messages ?? []).map(m => Date.parse(m.date) || 0))
         const fresh = prev ? messages.filter(m => m.unread && !known.has(m.id) && (Date.parse(m.date) || 0) > newest) : []
-        await writeDoc($, 'mail', { at: Date.now(), messages, notified: unread, dates: keptDates(dates, listing), by: 'plugin' })
+        await writeDoc($, 'mail', { at: Date.now(), messages, notified: unread, dates: keptDates(dates, listing), by: 'plugin', ...(archived.length ? { archived } : {}) })
         if (fresh.length > 3) await notify($, `✉️ ${fresh.length} new mails`, fresh.slice(0, 3).map(m => `${m.fromName}: ${m.subject}`).join('\n'), 'space:mail')
         else for (const m of fresh) await notify($, `✉️ ${m.fromName}`, m.subject || m.snippet, `mail:${m.id}`)
         await readAhead($, messages)
@@ -196,15 +229,26 @@ export function refreshMail($: $, isForced = false) {
 }
 
 // A mail request from the inbox (archive, mark read) through the connector, and the message gone or read in mail.json.
+// An archive that fails forgets its archived entry, so the next listing brings the message back.
 export async function mailRequest($: $, kind: 'mail-archive' | 'mail-read', id: string) {
   const { mail } = await loadConfig($)
   const state = await readMail($)
-  const message = state?.messages.find(m => m.id === id)
-  const values = { message: id, thread: message?.threadId || id }
-  await callMapped($, mail, kind === 'mail-archive' ? 'archive' : 'markRead', values)
-  if (!state) return
-  const messages = kind === 'mail-archive' ? state.messages.filter(m => m.id !== id) : state.messages.map(m => (m.id === id ? { ...m, unread: false } : m))
-  await writeDoc($, 'mail', { ...state, messages })
+  // The hub took an archived message out of the list already: its entry still knows the thread.
+  const thread = (state?.messages.find(m => m.id === id) ?? state?.archived?.find(a => a.id === id))?.threadId
+  try {
+    await callMapped($, mail, kind === 'mail-archive' ? 'archive' : 'markRead', { message: id, thread: thread || id })
+  } catch (err) {
+    const archived = (await readMail($))?.archived
+    if (kind === 'mail-archive' && archived?.some(a => a.id === id)) {
+      await writeDoc($, 'mail', { archived: archived.filter(a => a.id !== id) }, 'patch').catch(() => undefined)
+      void refreshMail($, true).catch(() => undefined)
+    }
+    throw err
+  }
+  const after = await readMail($)
+  if (!after) return
+  const messages = kind === 'mail-archive' ? after.messages.filter(m => m.id !== id) : after.messages.map(m => (m.id === id ? { ...m, unread: false } : m))
+  await writeDoc($, 'mail', { messages }, 'patch')
 }
 
 // A `get` answer as the thread, oldest first: the messages at the `thread` field, else the answer as one message.
@@ -214,12 +258,12 @@ export function threadOf(mail: Mail, answer: unknown): ThreadMessage[] {
   const raws = listed.length ? listed : [answer]
   return raws
     .map(raw => {
-      const [address, named] = sender(text(pick(raw, f.from ?? 'from')) ?? '')
+      const [address, named] = sender(fromText(pick(raw, f.from ?? 'from')))
       return {
         id: text(pick(raw, 'id')) ?? '',
         from: address,
         fromName: text(pick(raw, f.fromName)) || named || address,
-        date: isoDate(text(pick(raw, f.date ?? 'date')) ?? ''),
+        date: dateOf(pick(raw, f.date ?? 'date')),
         html: (text(pick(raw, f.html ?? 'html')) ?? '').slice(0, MAX_HTML),
         text: text(pick(raw, f.body ?? 'body')) ?? '',
       }

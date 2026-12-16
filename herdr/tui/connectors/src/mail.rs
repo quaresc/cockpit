@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::mapping::{list_at, pick, text};
@@ -22,6 +22,8 @@ pub const PEEK_UNREAD: usize = 15;
 pub const PEEK_OTHERS: usize = 15;
 /// How many threads' dates are kept.
 const KEEP_DATES: usize = 300;
+/// How long an archived message stays out of the listings, while the mail server may still list it.
+const ARCHIVED_MS: u64 = 10 * 60_000;
 
 /// The field names a mapping that gives none reads: the messages' own names, then Gmail's in either case.
 fn fields() -> Value {
@@ -130,9 +132,9 @@ pub fn thread_of(answer: &Value, mapping: &Value) -> Vec<Value> {
         .into_iter()
         .map(|raw| {
             let get = |name: &str| text(pick(raw, &field(mapping, name))).unwrap_or_default();
-            let (address, named) = sender(&get("from"));
+            let (address, named) = sender(&from_text(pick(raw, &field(mapping, "from"))));
             let from_name = Some(get("fromName")).filter(|n| !n.is_empty()).or(named).unwrap_or_else(|| address.clone());
-            let date = pick(raw, &field(mapping, "date")).map(|d| iso(d).unwrap_or_else(|| text(Some(d)).unwrap_or_default())).unwrap_or_default();
+            let date = date_of(pick(raw, &field(mapping, "date")));
             let html: String = get("html").chars().take(MAX_HTML).collect();
             json!({"id": text(raw.get("id")).unwrap_or_default(), "from": address, "fromName": from_name, "date": date, "html": html, "text": get("body")})
         })
@@ -163,6 +165,29 @@ pub async fn archive(tools: &impl Tools, message: &Value) -> Result<(), String> 
     tools.call("archive", &values(message)).await.map(|_| ())
 }
 
+/// What the `mail` document keeps of a message archived at `now` (epoch milliseconds), so the listings leave it out
+/// while the mail server still lists it.
+pub fn archived_entry(message: &Value, now: u64) -> Value {
+    json!({"id": message["id"], "threadId": message["threadId"], "from": message["from"], "subject": message["subject"], "date": message["date"], "at": now})
+}
+
+/// The archived entries still in force at `now`.
+pub fn live_archived(archived: &Value, now: u64) -> Vec<Value> {
+    archived.as_array().into_iter().flatten().filter(|a| now.saturating_sub(a["at"].as_u64().unwrap_or(0)) < ARCHIVED_MS).cloned().collect()
+}
+
+/// Whether an archived entry is this listed message: the same date under the same id, or under the same sender and
+/// subject, as a move may give it a new id. An entry with no date goes by its id alone.
+pub fn is_archived(message: &Value, archived: &[Value]) -> bool {
+    archived.iter().any(|a| {
+        let same_id = a["id"] == message["id"];
+        if a["date"].as_str().is_none_or(str::is_empty) {
+            return same_id;
+        }
+        a["date"] == message["date"] && (same_id || (a["from"] == message["from"] && a["subject"] == message["subject"]))
+    })
+}
+
 pub async fn mark_read(tools: &impl Tools, message: &Value) -> Result<(), String> {
     tools.call("markRead", &values(message)).await.map(|_| ())
 }
@@ -187,7 +212,7 @@ fn message(raw: &Value, mapping: &Value, unread_threads: Option<&HashSet<String>
     let get = |name: &str| text(pick(raw, &field(mapping, name)));
     let id = get("id").filter(|id| !id.is_empty())?;
     let thread = get("threadId").unwrap_or_default();
-    let (address, named) = sender(&get("from").unwrap_or_default());
+    let (address, named) = sender(&from_text(pick(raw, &field(mapping, "from"))));
     let from_name = get("fromName").filter(|n| !n.is_empty()).or(named).unwrap_or_else(|| address.clone());
     let template = mapping["urlTemplate"].as_str().unwrap_or_default();
     let url = get("url").filter(|u| !u.is_empty()).unwrap_or_else(|| template.replace("{id}", &id).replace("{threadId}", &thread));
@@ -199,12 +224,25 @@ fn message(raw: &Value, mapping: &Value, unread_threads: Option<&HashSet<String>
         Some(threads) => threads.contains(&key) || flagged,
         None => unread_field.is_empty() || flagged,
     };
-    let date = pick(raw, &field(mapping, "date")).map(|d| iso(d).unwrap_or_else(|| text(Some(d)).unwrap_or_default())).unwrap_or_default();
+    let date = date_of(pick(raw, &field(mapping, "date")));
     let labels: Vec<Value> = pick(raw, &field(mapping, "labels")).and_then(Value::as_array).into_iter().flatten().filter(|l| l.is_string()).cloned().collect();
     Some(json!({
         "id": id, "threadId": thread, "from": address, "fromName": from_name, "subject": unescape(&get("subject").unwrap_or_default()),
         "snippet": snippet.chars().take(MAX_SNIPPET).collect::<String>(), "url": url, "date": date, "unread": unread, "labels": labels,
     }))
+}
+
+/// A mapped sender as text: a string as it is, an object (Outlook's `{emailAddress: {name, address}}`) as
+/// "Name <address>".
+fn from_text(value: Option<&Value>) -> String {
+    let Some(person) = value.and_then(Value::as_object) else { return text(value).unwrap_or_default() };
+    let person = person.get("emailAddress").and_then(Value::as_object).unwrap_or(person);
+    let word = |keys: &[&str]| keys.iter().find_map(|key| person.get(*key).and_then(Value::as_str)).unwrap_or_default();
+    match (word(&["name", "displayName"]), word(&["address", "email"])) {
+        (name, "") => name.to_string(),
+        ("", address) => address.to_string(),
+        (name, address) => format!("{name} <{address}>"),
+    }
 }
 
 /// "Ana Lima <ana@acme.com>" as its address and name; a bare address has no name.
@@ -227,6 +265,15 @@ fn is_unread(value: &Value) -> bool {
         Value::Array(labels) => labels.iter().any(|l| l.as_str().is_some_and(|l| l.eq_ignore_ascii_case("unread"))),
         _ => false,
     }
+}
+
+/// A mapped date as RFC 3339 in UTC when it reads as one, else its text. An object (Outlook's `{dateTime, timeZone}`)
+/// goes by its `dateTime`, taken as UTC when it names no offset.
+fn date_of(value: Option<&Value>) -> String {
+    let Some(value) = value else { return String::new() };
+    let Some(local) = value["dateTime"].as_str() else { return iso(value).unwrap_or_else(|| text(Some(value)).unwrap_or_default()) };
+    let utc = NaiveDateTime::parse_from_str(local, "%Y-%m-%dT%H:%M:%S%.f").ok().map(|d| d.and_utc().to_rfc3339_opts(SecondsFormat::Secs, true));
+    utc.or_else(|| iso(&value["dateTime"])).unwrap_or_else(|| local.to_string())
 }
 
 /// A date as RFC 3339 in UTC: from RFC 3339, RFC 2822 (a mail's Date header), or epoch seconds or milliseconds.
@@ -402,6 +449,57 @@ mod tests {
         assert_eq!((&thread[1]["fromName"], &thread[1]["from"], &thread[1]["html"]), (&json!("Maya"), &json!("maya@example.com"), &json!("<p>Yes</p>")));
         let single = thread_of(&json!({"from": "Sam <sam@example.com>", "body": "Hi"}), &mapping(&json!({"fields": {"thread": "items"}})));
         assert_eq!((single.len(), &single[0]["text"]), (1, &json!("Hi")));
+    }
+
+    #[test]
+    fn an_archived_message_stays_out_of_a_listing_for_a_while() {
+        let listed = json!({"id": "m1", "threadId": "t1", "from": "maya@example.com", "subject": "Lunch?", "date": "2026-11-04T10:00:00Z", "unread": true});
+        let entry = archived_entry(&listed, 1_000);
+        assert_eq!(entry, json!({"id": "m1", "threadId": "t1", "from": "maya@example.com", "subject": "Lunch?", "date": "2026-11-04T10:00:00Z", "at": 1_000}));
+        let archived = live_archived(&json!([entry]), 1_000 + ARCHIVED_MS - 1);
+        assert!(is_archived(&listed, &archived));
+        let mut moved = listed.clone();
+        moved["id"] = "m1-moved".into();
+        assert!(is_archived(&moved, &archived), "a move gives it a new id: the sender, subject and date tell");
+        let mut reply = listed.clone();
+        reply["date"] = "2026-11-04T10:05:00Z".into();
+        assert!(!is_archived(&reply, &archived), "a reply brings the thread back under a newer date");
+        let mut other = moved.clone();
+        other["subject"] = "Retro".into();
+        assert!(!is_archived(&other, &archived));
+        assert_eq!(live_archived(&json!([entry]), 1_000 + ARCHIVED_MS), Vec::<Value>::new(), "ten minutes on, the listing decides again");
+        assert_eq!(live_archived(&Value::Null, 5), Vec::<Value>::new());
+
+        let undated = [archived_entry(&json!({"id": "t2", "from": "sam@example.com", "subject": "Retro", "date": ""}), 1_000)];
+        assert!(is_archived(&json!({"id": "t2", "from": "sam@example.com", "subject": "Retro", "date": "2026-11-05T09:00:00Z"}), &undated));
+        assert!(!is_archived(&json!({"id": "t3", "from": "sam@example.com", "subject": "Retro", "date": ""}), &undated), "no date: the id alone");
+    }
+
+    #[test]
+    fn outlook_senders_and_dates_given_as_objects_read_as_text() {
+        let m = mapping(&json!({"fields": {"messages": "value", "from": "sender", "date": "received", "unread": "isRead"}}));
+        let answer = json!({"value": [
+            {"id": "a", "sender": {"emailAddress": {"name": "Maya", "address": "maya@example.com"}}, "received": {"dateTime": "2026-11-04T10:00:00.0000000", "timeZone": "UTC"}},
+            {"id": "b", "sender": {"name": "Sam", "email": "sam@example.com"}, "received": "2026-11-04T09:00:00Z"},
+            {"id": "c", "sender": {"address": "leo@example.com"}, "received": {"dateTime": "2026-11-04T08:00:00+01:00"}}
+        ]});
+        let fake = Fake::default().with("listInbox", answer.clone());
+        let (messages, _) = crate::block_on(inbox(&fake, &m, &Value::Null)).unwrap();
+        let read: Vec<(&str, &str, &str)> =
+            messages.iter().map(|m| (m["from"].as_str().unwrap(), m["fromName"].as_str().unwrap(), m["date"].as_str().unwrap())).collect();
+        assert_eq!(
+            read,
+            [
+                ("maya@example.com", "Maya", "2026-11-04T10:00:00Z"),
+                ("sam@example.com", "Sam", "2026-11-04T09:00:00Z"),
+                ("leo@example.com", "leo@example.com", "2026-11-04T07:00:00Z")
+            ]
+        );
+        let thread = thread_of(&answer["value"][0], &m);
+        assert_eq!(
+            (&thread[0]["from"], &thread[0]["fromName"], &thread[0]["date"]),
+            (&json!("maya@example.com"), &json!("Maya"), &json!("2026-11-04T10:00:00Z"))
+        );
     }
 
     #[test]

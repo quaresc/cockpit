@@ -1729,9 +1729,11 @@ update.json's notes between the two.
 
 ## Views `mail` and `mail-thread` (the mail space, both halves)
 
-Built by `cockpit_mail::gui` from the hub's `mail` document (`{at, messages, notified, by?, error?}`, written by the hub
-through its own mail server or by a Claude Code session through the mail connector). The TUI app (`cockpit mail`, run in
-the `mail` space) draws the same model: the latest 15 unread messages, then the latest 15 read ones, each newest first.
+Built by `cockpit_mail::gui` from the hub's `mail` document (`{at, messages, notified, archived?, by?, error?}`, written
+by the hub through its own mail server or by a Claude Code session through the mail connector; `archived` holds the
+messages archived in the last ten minutes, which a listing that still has them leaves out). The TUI app (`cockpit mail`,
+run in the `mail` space) draws the same model: the latest 15 unread messages, then the latest 15 read ones, each newest
+first.
 
 ```jsonc
 {

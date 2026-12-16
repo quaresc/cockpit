@@ -40,7 +40,9 @@ export function pick(value: unknown, path: string | undefined): unknown {
   return undefined
 }
 
-export const text = (value: unknown) => (value === undefined || value === null ? undefined : String(value))
+// A value as text: strings as they are, an object in its JSON form.
+export const text = (value: unknown) =>
+  value === undefined || value === null ? undefined : typeof value === 'object' && !Array.isArray(value) ? JSON.stringify(value) : String(value)
 export const list = (value: unknown) => (Array.isArray(value) ? (value as unknown[]) : [])
 
 // The list at a dotted path of an answer, where a `[]` segment flattens a list on the way
