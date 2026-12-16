@@ -1324,13 +1324,16 @@ Herdr app. In the app it writes no herdr tokens: what the TUI's sidebar rows sho
   sidebar, which is in every layout, follows it (`followBrowser`): ten times a second it tells the hub the slot with
   `act browser slot` when it changed (its rectangle inside the window, whether the panel shows it, whether something of
   cockpit's covers it, the terminal in front), one request at a time, and it moves the panel with the session in front
-  (`panelSteps`). The hub adds the Herdr app's process, the owner, the worktree of the folder in focus and its servers;
-  the shell follows the Herdr window on screen through `cockpit browser track` and lays its window on the slot, one
-  step above the Herdr window, when the session in front has a browser. The hub's `browser` view (`{enabled, installed,
-  docked, running, run, shown, frame, current, tabs: {owner: count}, opened: {owner, at}}`) is what the slot draws: the
-  shell's last frame while its window is hidden, and `opened` is what brings the panel to a page an agent opens. Notes
-  a person sends from the page arrive as the shell's `grab.send {owner, markdown}` event, and the hub types them to
-  that owner through `deliver`. The hub closes the browsers of sessions whose terminal is gone.
+  (`panelSteps`). The browser package has no sidebar, so its `web` view follows the browser itself, in whatever layout
+  its block is put: `slot.js` finds the block in the layout's tree, the slot shows when nothing down to it is hidden and
+  every stack on the way is turned to it, and a page an agent opens or a Cmd-click brings it on screen. The hub adds the
+  Herdr app's process, the owner, the worktree of the folder in focus and its servers; the shell follows the Herdr
+  window on screen through `cockpit browser track` and lays its window on the slot, one step above the Herdr window,
+  when the session in front has a browser. The hub's `browser` view (`{enabled, installed, docked, running, run, shown,
+  frame, current, tabs: {owner: count}, opened: {owner, at}}`) is what the slot draws: the shell's last frame while its
+  window is hidden, and `opened` is what brings the panel to a page an agent opens. Notes a person sends from the page
+  arrive as the shell's `grab.send {owner, markdown}` event, and the hub types them to that owner through `deliver`. The
+  hub closes the browsers of sessions whose terminal is gone.
 - **Open in editor** (`editor.js`, `openInEditor(folder, machine)`) and **fork a session** (`agents fork`) are in the
   palette and on the pane header (`{app: "pane"}`, hover: editor, fork to a tab, split, zoom, close).
 

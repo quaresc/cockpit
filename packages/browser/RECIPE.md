@@ -27,6 +27,8 @@ over the block:
 
 - A browser belongs to the agent session it was opened for: it shows with that session only, and hides when another
   agent comes in front, so each agent keeps its own pages.
+- The block can sit anywhere in your layout, in a column or a stack, under any id: the browser shows when the block is
+  on screen. A page an agent opens for the session in front shows the block's column and turns its stack to it.
 - **Cmd-click a URL** in a terminal: with `links.open` set to `side` in cockpit's config, the page opens in the browser
   beside that terminal (the mod's `link.js` runs `cockpit browse <url>` for it); otherwise Herdr opens it its own way.
 - **Pick** (`⇧⌘C`): hover outlines elements, a click opens a one-line composer on one, Send hands it to the agent.
@@ -40,11 +42,13 @@ over the block:
 
 - A block of this mod on the right of your layout:
   `{"id": "web", "type": "block", "size": {"px": 640}, "min": 320, "content": {"mod": "cockpit-browser"}}`.
-- `mods/cockpit-browser/`: the `web` view of cockpit's app half (`web.js`) and its terminal link handler (`link.js`,
-  URL rule `(?i)^https?://`), with the kit (`ui.js`, `icons/`) and the hub client (`hub.js`). Written by cockpit's
+- `mods/cockpit-browser/`: the `web` view of cockpit's app half (`web.js`), which also tells cockpit's hub where the
+  block is, what finds the block in the layout (`slot.js`) and its terminal link handler (`link.js`, URL rule
+  `(?i)^https?://`), with the kit (`ui.js`, `icons/`) and the hub client (`hub.js`). Written by cockpit's
   `scripts/packages.mjs` from `app/mods/cockpit/`.
 - `mod.json`: `place: right`, `size: 640`, `focusable`, `link_handlers: [{kind: url}]`.
-- `herdr` functions: `layout`, `focused`, `shared`/`setShared`, `appHome`, `exec`, `run` with `layout.resize`.
+- `herdr` functions: `layout`, `focused`, `shared`/`setShared`, `appHome`, `exec`, `run` with `layout.show`,
+  `layout.select` and `layout.resize`.
 - Outside its folder: reads `cockpit.json` and `hub.json`; a TCP connection to the hub; runs the `cockpit` binary
   (`cockpit browse`) through `env` on the install's HOME. The browser itself is cockpit's `browser/` shell, started by
   the hub; it reaches the network like any browser.
@@ -60,6 +64,11 @@ over the block:
   `link_handlers` to reorder or remove it.
 - The window is a separate macOS window laid over the block: a block hidden behind another column hides it too, and a
   screenshot of the Herdr window alone shows the block's last frame.
+- Herdr starts the mod's view the first time its block shows, and the view is what docks the browser. After a restart
+  with the block hidden, a Cmd-click on a URL brings it up; a page an agent opens by itself stays out of sight until
+  the block has shown once.
+- The browser is placed from the layout's sizes until the pointer first moves over the block, which gives its exact
+  place.
 
 ## Done when
 
