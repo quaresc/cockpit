@@ -61,40 +61,48 @@ pub fn open(ctx: &mut Ctx, args: &[Value]) -> Res {
 /// `mail_archive [message]`.
 pub fn archive(ctx: &mut Ctx, args: &[Value]) -> Res {
     let message = message(args)?;
-    let id = text(&message["id"]);
+    let (id, subject) = (text(&message["id"]), text(&message["subject"]));
     // The list shows it done at once; the server or a session's connector does it meanwhile, a failure brings it back.
-    change(&id, |_| None);
+    let now = crate::feed::now_ms();
+    crate::store::global().update("mail", |doc| kept::archived(doc, &message, now));
     match served() {
         Ok((server, mapping)) => {
             let done = crate::feed::mcp::with(&server, async |c| mail::archive(&Mapped { connection: c, section: &mapping }, &message).await);
             undo_on_failure(&id, &message, done)?;
+            ctx.note(format!("archived {subject}"));
         }
-        Err(_) => by_session(ctx, "mail-archive", &message, "archiving")?,
+        Err(_) => {
+            let asked = by_session(ctx, "mail-archive", &message, "archiving");
+            undo_on_failure(&id, &message, asked)?;
+            ctx.note(format!("archiving {subject}…"));
+        }
     }
-    ctx.note(format!("archived {}", text(&message["subject"])));
     Ok(())
 }
 
 /// Puts the message back as it was when its change failed, newest first again.
 fn undo_on_failure(id: &str, message: &Value, done: Result<(), String>) -> Res {
     if done.is_err() {
-        crate::store::global().update("mail", |doc| {
-            let mut doc = doc.clone();
-            if let Some(messages) = doc["messages"].as_array_mut() {
-                messages.retain(|m| m["id"] != id);
-                messages.push(message.clone());
-                messages.sort_by(|a, b| text(&b["date"]).cmp(&text(&a["date"])));
-            }
-            doc
-        });
+        crate::store::global().update("mail", |doc| restored(doc, id, message));
     }
     done
+}
+
+/// The `mail` document with the message as it was before a change that failed.
+fn restored(doc: &Value, id: &str, message: &Value) -> Value {
+    let mut doc = kept::unarchived(doc, id);
+    if let Some(messages) = doc["messages"].as_array_mut() {
+        messages.retain(|m| m["id"] != id);
+        messages.push(message.clone());
+        messages.sort_by(|a, b| text(&b["date"]).cmp(&text(&a["date"])));
+    }
+    doc
 }
 
 /// `mail_read [message]`: marked read.
 pub fn read(ctx: &mut Ctx, args: &[Value]) -> Res {
     let message = message(args)?;
-    let id = text(&message["id"]);
+    let (id, subject) = (text(&message["id"]), text(&message["subject"]));
     change(&id, |m| {
         let mut m = m.clone();
         m["unread"] = false.into();
@@ -104,10 +112,14 @@ pub fn read(ctx: &mut Ctx, args: &[Value]) -> Res {
         Ok((server, mapping)) => {
             let done = crate::feed::mcp::with(&server, async |c| mail::mark_read(&Mapped { connection: c, section: &mapping }, &message).await);
             undo_on_failure(&id, &message, done)?;
+            ctx.note(format!("marked {subject} read"));
         }
-        Err(_) => by_session(ctx, "mail-read", &message, "marking read")?,
+        Err(_) => {
+            let asked = by_session(ctx, "mail-read", &message, "marking read");
+            undo_on_failure(&id, &message, asked)?;
+            ctx.note(format!("marking {subject} read…"));
+        }
     }
-    ctx.note(format!("marked {} read", text(&message["subject"])));
     Ok(())
 }
 
@@ -221,5 +233,15 @@ mod tests {
         let kept = json!({"messages": [{"from": "maya@example.com", "fromName": "Maya", "date": "2026-11-04T10:00:00Z", "text": "Noon?\n"}]});
         assert_eq!(thread_text(Some(&kept)), "--- Maya <maya@example.com>, 2026-11-04T10:00:00Z\nNoon?");
         assert_eq!(thread_text(None), "");
+    }
+
+    #[test]
+    fn a_failed_archive_puts_the_message_back_and_forgets_its_archiving() {
+        let a = json!({"id": "a", "subject": "Lunch?", "date": "2026-11-04T10:00:00Z"});
+        let b = json!({"id": "b", "subject": "Retro", "date": "2026-11-04T11:00:00Z"});
+        let doc = json!({"at": 5, "messages": [b, a]});
+        let left = kept::archived(&doc, &b, 1_000);
+        assert_eq!((&left["messages"], &left["archived"][0]["id"]), (&json!([a]), &json!("b")));
+        assert_eq!(restored(&left, "b", &b), doc);
     }
 }

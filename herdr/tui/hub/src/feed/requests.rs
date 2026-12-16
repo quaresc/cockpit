@@ -104,6 +104,11 @@ pub fn take(cache: &Path, config: &Config, raw: &Value) {
             }
             Err(e) => {
                 write("failed", &e.chars().take(200).collect::<String>());
+                // A message that could not be archived shows again at the next fetch.
+                if kind == "mail-archive" {
+                    crate::store::global().update("mail", |doc| super::mail::unarchived(doc, request["message"].as_str().unwrap_or_default()));
+                    let _ = std::fs::write(cache.join("refresh-request"), "");
+                }
                 news::notify(config, "⚠️ Cockpit", &format!("{label}: {e}"), "space:inbox", &[]);
             }
         }
