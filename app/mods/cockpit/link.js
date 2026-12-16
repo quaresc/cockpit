@@ -3,6 +3,8 @@
 
 import { appHome, exec, window as win } from "herdr";
 import { installOf, readConfig, optionOf } from "./config.js";
+import { revealSlot } from "./slot.js";
+import { APP } from "./mod.js";
 
 /** What a click asks of cockpit: "side" for the side browser beside its terminal, else null to leave it to Herdr. */
 export function routeOf(click, config, install) {
@@ -19,7 +21,14 @@ export function browseArgs(click, install, home = appHome()) {
 
 export async function handleLink(click) {
   const install = await installOf();
-  if (routeOf(click, await readConfig(install), install) !== "side") return "pass";
+  const config = await readConfig(install);
+  if (routeOf(click, config, install) !== "side") return "pass";
+  // Herdr starts a package's view once its block shows, and only that view docks the browser: the click brings it up.
+  if (APP && optionOf(config, "sideBrowser", "") === "chromium") {
+    try {
+      revealSlot();
+    } catch {}
+  }
   const args = browseArgs(click, install);
   const env = args.slice(0, -3);
   const r = await (win()?.platform === "windows"
