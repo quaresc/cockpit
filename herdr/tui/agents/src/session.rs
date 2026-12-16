@@ -402,7 +402,7 @@ fn end_group(pgid: u32, wait: bool) {
 
 /// SIGTERM through `signal`, then signal 0 until it fails for GRACE_MS, then SIGKILL; on a thread of its own unless `wait`.
 #[cfg(unix)]
-fn stop_then_kill(signal: impl Fn(libc::c_int) -> bool + Send + 'static, wait: bool) {
+pub(crate) fn stop_then_kill(signal: impl Fn(libc::c_int) -> bool + Send + 'static, wait: bool) {
     signal(libc::SIGTERM);
     let finish = move || {
         let started = std::time::Instant::now();

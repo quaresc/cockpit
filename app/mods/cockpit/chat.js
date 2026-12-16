@@ -165,6 +165,14 @@ const INTERRUPTED = /^\[Request interrupted by user\b[^\]]*\]$/;
 export const TASK_ICONS = { subagent: "bot", background: "terminal", workflow: "workflow" };
 
 /**
+ * The strip's rows: the running tasks, less those in `stopped` (the ids stopped from here, which leave at once without
+ * waiting for the agent to say so), and the child terminals.
+ */
+export function stripRows(tasks, kids, stopped = null) {
+  return { tasks: (tasks ?? []).filter((t) => t?.state === "running" && !stopped?.has(t.id)), kids: kids ?? [] };
+}
+
+/**
  * The messages as the chat draws them. A turn is what you said, then everything the agent did and thought folded
  * into one row, then the one thing it answers with, or a "stopped" mark when you interrupted it or it failed. The
  * `tasks` the view lists (subagents, background jobs) ride on the work row holding the call that started each, as
@@ -571,7 +579,10 @@ export default class Chat {
     cx.notify();
   }
 
-  /** Asks the hub to stop a task of the session cockpit drives; a terminal's is stopped in its terminal. */
+  /**
+   * Asks the hub to stop a task: a driven session's through its stream, a terminal's background job by ending its
+   * process. It leaves the strip at once, one that had ended unnoticed included.
+   */
   stopTask(task, cx) {
     const terminal = this.subjectHandle();
     if (!terminal || !task?.id) return;
@@ -579,6 +590,8 @@ export default class Chat {
       try {
         const r = await hub.act("chat", "task-stop", [{ terminal, task: task.id }]);
         if (r?.error) notify({ title: "Not stopped", body: String(r.error).replace(/^[a-z]+: /, ""), level: "warning", timeout: 5000 });
+        else (this.stoppedTasks ??= new Set()).add(task.id);
+        if (!r?.error && /already ended/.test(r?.note ?? "")) notify({ title: "It had already ended", level: "info", timeout: 3000 });
       } catch (e) {
         notify({ title: "Not stopped", body: String(e?.message ?? e), level: "warning" });
       }
@@ -587,13 +600,30 @@ export default class Chat {
   }
 
   /**
-   * The subagents, background jobs and child terminals still running, above the box while any does: each with its
-   * kind, its name, how long it has run, and Open (its conversation) or Stop (a driven session's) where that applies.
+   * The subagents, background jobs and child terminals still running, above the box while any does: one line counting
+   * them, which a click unfolds into a row each, with its kind, its name, how long it has run, and Open (its
+   * conversation) and Stop where they apply.
    */
   taskStrip(k) {
-    const tasks = (this.value?.tasks ?? []).filter((t) => t?.state === "running");
-    const kids = childTerminals(this.value?.agent?.address ?? "");
-    if (!tasks.length && !kids.length) return null;
+    const { tasks, kids } = stripRows(this.value?.tasks, childTerminals(this.value?.agent?.address ?? ""), this.stoppedTasks);
+    const count = tasks.length + kids.length;
+    if (!count) return null;
+    const open = Boolean(this.tasksOpen);
+    const head = h_flex()
+      .id("task-fold")
+      .w_full()
+      .h(26)
+      .gap(8)
+      .items_center()
+      .cursor_pointer()
+      .text_size(TEXT.sm)
+      .text_color(k.mutedFg)
+      .hover((s) => s.text_color(k.foreground))
+      .tooltip(open ? "Fold them away" : "What is running")
+      .on_click((_e, cx) => ((this.tasksOpen = !open), cx.notify()))
+      .child(Spinner({ size: 11, color: k.mutedFg }))
+      .child(div().child(`${count} running`))
+      .child(Icon(open ? "chevron-down" : "chevron-right", { size: 13, color: k.dim }));
     const now = Date.now();
     const driven = Boolean(this.watchedDriven);
     const line = (id, icon, name, age, buttons) =>
@@ -604,20 +634,21 @@ export default class Chat {
         .gap(8)
         .items_center()
         .text_size(TEXT.sm)
-        .child(Spinner({ size: 11, color: k.mutedFg }))
         .child(Icon(icon, { size: 13, color: k.mutedFg }))
         .child(div().flex_1().min_w(0).truncate().text_color(k.foreground).child(name))
         .when(Boolean(age), (e) => e.child(div().flex_none().text_size(TEXT.xs).text_color(k.dim).child(age)))
         .children(buttons);
-    const rows = tasks.map((t) => {
-      const started = Date.parse(t.started ?? "");
-      const age = Number.isNaN(started) ? "" : dur(Math.max(0, now - started));
-      const buttons = [];
-      if (t.open) buttons.push(Button(`task-open-${t.id}`, { label: "Open", icon: "external", variant: "ghost", size: "sm", tooltip: "Read its conversation", onClick: (_e, cx) => this.openTask(t, cx) }));
-      if (driven) buttons.push(Button(`task-stop-${t.id}`, { label: "Stop", icon: "circle-stop", variant: "ghost", size: "sm", tooltip: "Stop it", onClick: (_e, cx) => this.stopTask(t, cx) }));
-      return line(`task-${t.id}`, TASK_ICONS[t.kind] ?? "bot", t.name || t.id, age, buttons);
-    });
-    for (const t of kids) {
+    const rows = !open
+      ? []
+      : tasks.map((t) => {
+          const started = Date.parse(t.started ?? "");
+          const age = Number.isNaN(started) ? "" : dur(Math.max(0, now - started));
+          const buttons = [];
+          if (t.open) buttons.push(Button(`task-open-${t.id}`, { label: "Open", icon: "external", variant: "ghost", size: "sm", tooltip: "Read its conversation", onClick: (_e, cx) => this.openTask(t, cx) }));
+          if (driven || t.stop) buttons.push(Button(`task-stop-${t.id}`, { label: "Stop", icon: "circle-stop", variant: "ghost", size: "sm", tooltip: t.kind === "background" ? "Stop it: its process ends" : "Stop it", onClick: (_e, cx) => this.stopTask(t, cx) }));
+          return line(`task-${t.id}`, TASK_ICONS[t.kind] ?? "bot", t.name || t.id, age, buttons);
+        });
+    for (const t of open ? kids : []) {
       const name = t.name || t.template || t.program?.name || t.address;
       const peek = Button(`task-peek-${t.address}`, { label: "Open", icon: "external", variant: "ghost", size: "sm", tooltip: "Peek at its terminal", onClick: () => run("terminal.peek", { terminal: t.address }) });
       rows.push(line(`task-term-${t.address}`, "terminal", name, "", [peek]));
@@ -627,7 +658,7 @@ export default class Chat {
       .px(GUTTER)
       .pt(6)
       .justify_center()
-      .child(v_flex().id("chat-tasks").w_full().max_w(READ_W).px(12).py(4).rounded(RADIUS.lg).bg(k.muted).children(rows));
+      .child(v_flex().id("chat-tasks").w_full().max_w(READ_W).px(12).py(4).rounded(RADIUS.lg).bg(k.muted).child(head).children(rows));
   }
 
   /** In place of the box while a subagent is read: its conversation takes no words. */
@@ -904,6 +935,7 @@ export default class Chat {
       this.lost = false;
       this.seenMsg = null;
       this.folds = new Map();
+      this.tasksOpen = false;
       this.cardAsk = null;
       this.pasteNote = null;
       this.ending = null;

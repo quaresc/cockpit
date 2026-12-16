@@ -243,6 +243,43 @@ test("the tasks a turn started ride on the work row holding their call, and a fo
   assert.equal(bare.find((r) => r.kind === "work").calls[0].task, undefined);
 });
 
+test("the strip lists what still runs, less what was stopped from it", async () => {
+  const { chat } = await fixture();
+  const tasks = [
+    { id: "a1f2e3d4", kind: "subagent", state: "running" },
+    { id: "b7k2m9xq1", kind: "background", state: "running" },
+    { id: "b3", kind: "background", state: "done" },
+  ];
+  const kids = [{ address: "t9", name: "server" }];
+  const ids = (r) => plain({ tasks: r.tasks.map((t) => t.id), kids: r.kids.map((t) => t.address) });
+  assert.deepEqual(ids(chat.stripRows(tasks, kids)), { tasks: ["a1f2e3d4", "b7k2m9xq1"], kids: ["t9"] });
+  assert.deepEqual(ids(chat.stripRows(tasks, [], new Set(["b7k2m9xq1"]))), { tasks: ["a1f2e3d4"], kids: [] }, "a task stopped from here is gone at once");
+  assert.deepEqual(ids(chat.stripRows(null, null)), { tasks: [], kids: [] });
+});
+
+test("stopping a task asks the hub and takes it off the strip, one that had already ended included", async () => {
+  const job = { id: "b7k2m9xq1", kind: "background", state: "running", stop: true };
+  const left = (f) => plain(f.mod.stripRows([job], [], f.chat.stoppedTasks).tasks.map((t) => t.id));
+  const f = await subjectFixture();
+  Object.assign(f.chat, { target: "t41", value: { agent: { terminal: "app:t41" }, tasks: [job] } });
+  f.chat.stopTask(job, f.cx);
+  await f.settled();
+  assert.deepEqual(plain(f.acts), [["chat", "task-stop", [{ terminal: "app:t41", task: "b7k2m9xq1" }]]]);
+  assert.deepEqual(left(f), [], "gone before its agent says it ended");
+
+  const ended = await subjectFixture({ answers: { "chat task-stop": { note: "it had already ended" } } });
+  Object.assign(ended.chat, { target: "t41", value: { agent: { terminal: "app:t41" }, tasks: [job] } });
+  ended.chat.stopTask(job, ended.cx);
+  await ended.settled();
+  assert.deepEqual(left(ended), [], "nothing will say it ended: it goes too");
+
+  const refused = await subjectFixture({ answers: { "chat task-stop": { error: "stop it in its terminal" } } });
+  Object.assign(refused.chat, { target: "t41", value: { agent: { terminal: "app:t41" }, tasks: [job] } });
+  refused.chat.stopTask(job, refused.cx);
+  await refused.settled();
+  assert.deepEqual(left(refused), ["b7k2m9xq1"], "a task not stopped stays");
+});
+
 test("opening a subagent subscribes to its conversation alone, and chat:back returns to the parent's", async () => {
   const f = await subjectFixture({ focusedOn: "t41" });
   f.chat.model.row = (k) => (k === "claude:1793611000000-0" ? { terminal: k, driven: true } : k === "t41" ? { terminal: "app:t41" } : null);

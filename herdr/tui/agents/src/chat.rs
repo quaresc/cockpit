@@ -24,6 +24,26 @@ const BUDGET: usize = 96 << 20;
 /// The transcripts chats follow, the last read first: each is read on from where it stopped, not again whole.
 static FOLLOWED: Mutex<Vec<(PathBuf, Follow)>> = Mutex::new(Vec::new());
 
+/// The background jobs still running in each terminal the chat last listed, by the terminal's handle then the job's
+/// id: the file each writes to, which is how `task-stop` finds its process.
+static JOBS: Mutex<Option<HashMap<String, HashMap<String, PathBuf>>>> = Mutex::new(None);
+
+/// Keeps the files a terminal's running jobs write to, in place of those kept for it before.
+fn keep_jobs(handle: &str, tasks: &[Task]) {
+    let running = tasks.iter().filter(|t| t.kind == TaskKind::Background && t.state == TaskState::Running);
+    let files: HashMap<String, PathBuf> = running.filter_map(|t| Some((t.id.clone(), t.output.clone()?))).collect();
+    let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    match files.is_empty() {
+        true => jobs.get_or_insert_default().remove(handle),
+        false => jobs.get_or_insert_default().insert(handle.to_string(), files),
+    };
+}
+
+/// The file the job `task` of terminal `handle` writes to, when the chat listed it running.
+fn job_output(handle: &str, task: &str) -> Option<PathBuf> {
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(handle)?.get(task).cloned()
+}
+
 /// How the hub builds the chat view again, set once by the hub.
 static GROWN: OnceLock<fn()> = OnceLock::new();
 
@@ -210,12 +230,15 @@ pub fn view(args: &Value, doc: &dyn Fn(&str) -> Value) -> Value {
         }
         _ => (None, Vec::new()),
     };
+    if terminal {
+        keep_jobs(handle, &tasks);
+    }
     if let Some(id) = args["subagent"].as_str().filter(|id| !id.is_empty()) {
         let Some((kind, _)) = found else { return subagent_view(row, None, id, window, before) };
         let child = tasks.iter_mut().find(|t| t.id == id || t.tool_use_id == id);
         return subagent_view(row, child.map(|t| (kind, t.clone())), id, window, before);
     }
-    let tasks: Vec<Value> = tasks.iter().map(|t| task_json(t, handle)).collect();
+    let tasks: Vec<Value> = tasks.iter().map(|t| task_json(t, handle, !terminal)).collect();
     let Page { messages, cursor, usage, ran, .. } = page.unwrap_or_default();
     let next = crate::next::of(&row, &messages, &cockpit_core::files::config(), ran.model.as_deref(), GROWN.get().copied());
     let working = row["status"] == "working";
@@ -300,10 +323,13 @@ pub(crate) fn task_json_plain(t: &Task) -> Value {
     json!({"id": t.id, "kind": t.kind.word(), "name": t.name, "state": t.state.word(), "started": t.started, "ended": t.ended, "summary": t.summary, "tool_use_id": t.tool_use_id})
 }
 
-/// The same with how to open it: `open: {terminal, subagent}` for a subagent whose transcript was found, else null.
-fn task_json(t: &Task, terminal: &str) -> Value {
+/// The same with how to open it and whether `task-stop` can end it: `open: {terminal, subagent}` for a subagent whose
+/// transcript was found, else null; `stop` for any task of a `driven` session, and for a terminal's background job
+/// whose file is known, where a process can be found by its file.
+fn task_json(t: &Task, terminal: &str, driven: bool) -> Value {
     let mut out = task_json_plain(t);
     out["open"] = t.transcript.as_ref().map_or(Value::Null, |_| json!({"terminal": terminal, "subagent": t.id}));
+    out["stop"] = json!(t.state == TaskState::Running && (driven || (cfg!(unix) && t.kind == TaskKind::Background && t.output.is_some())));
     out
 }
 
@@ -330,6 +356,7 @@ fn task_of_json(v: &Value) -> Option<Task> {
         tool_use_id: v["tool_use_id"].as_str().unwrap_or_default().to_string(),
         summary: v["summary"].as_str().map(str::to_string),
         transcript: None,
+        output: None,
     })
 }
 
@@ -521,8 +548,9 @@ pub(crate) fn message(m: &transcripts::Message) -> Value {
     })
 }
 
-/// `task-stop {terminal, task}` stops a task of a session cockpit drives; a terminal's is stopped in its terminal. A
-/// chat answers, replies and snoozes through the `agents` view.
+/// `task-stop {terminal, task}` stops a task of a session cockpit drives through its stream, and a terminal's
+/// background job by ending the processes that write to its file. A chat answers, replies and snoozes through the
+/// `agents` view.
 pub fn act(action: &str, args: &[Value]) -> Option<Result<String, String>> {
     let arg = args.first().cloned().unwrap_or(Value::Null);
     match action {
@@ -532,11 +560,13 @@ pub fn act(action: &str, args: &[Value]) -> Option<Result<String, String>> {
             if terminal.is_empty() || task.is_empty() {
                 return Some(Err("which task? pass {terminal, task}".into()));
             }
-            // A terminal's task is its agent's own to stop; a driven session's goes over its stream, by its owner or a person.
-            if crate::session::summary(terminal).is_none() {
-                return Some(Err("stop it in its terminal".into()));
+            // A driven session's task goes over its stream; a terminal's job is found by the file the chat listed it with.
+            // Either way by its owner or a person.
+            if crate::session::summary(terminal).is_some() {
+                return Some(crate::gui::may_touch(terminal).and_then(|()| crate::session::stop_task(terminal, task)));
             }
-            Some(crate::gui::may_touch(terminal).and_then(|()| crate::session::stop_task(terminal, task)))
+            let Some(output) = job_output(terminal, task) else { return Some(Err("stop it in its terminal".into())) };
+            Some(crate::gui::may_touch(terminal).and_then(|()| crate::job::stop(&output)))
         }
         _ => None,
     }
@@ -755,8 +785,13 @@ mod tests {
         assert_eq!(page.messages[1]["tool"]["id"], "toolu_agent", "a call carries its id, which a task names");
         assert_eq!(page.tasks.len(), 1);
         assert_eq!(page.tasks[0].transcript.as_deref(), Some(child.as_path()), "the subagent's file is found beside the parent's");
-        let listed = task_json(&page.tasks[0], "app:t7");
+        let listed = task_json(&page.tasks[0], "app:t7", false);
         assert_eq!(listed["open"], json!({"terminal": "app:t7", "subagent": "a1f2e3d4"}));
+        assert_eq!(
+            (listed["stop"].clone(), task_json(&page.tasks[0], "claude:k1", true)["stop"].clone()),
+            (json!(false), json!(true)),
+            "only a driven session stops a subagent"
+        );
         assert_eq!(
             (listed["kind"].as_str(), listed["state"].as_str(), listed["tool_use_id"].as_str()),
             (Some("subagent"), Some("running"), Some("toolu_agent"))
@@ -787,10 +822,37 @@ mod tests {
         assert_eq!(
             act("task-stop", &[json!({"terminal": "app:t7", "task": "a1f2e3d4"})]),
             Some(Err("stop it in its terminal".into())),
-            "a terminal's task is not cockpit's to stop"
+            "a terminal's subagent is not cockpit's to stop"
         );
         assert_eq!(act("task-stop", &[json!({"terminal": "app:t7"})]), Some(Err("which task? pass {terminal, task}".into())));
         assert_eq!(act("snooze", &[]), None);
+    }
+
+    #[test]
+    fn a_terminal_s_running_job_is_kept_with_the_file_it_writes_to() {
+        let job = |id: &str, state: TaskState, output: Option<&str>| Task {
+            id: id.into(),
+            kind: TaskKind::Background,
+            name: "Run the quota tests".into(),
+            state,
+            started: "2026-11-03T10:00:07Z".into(),
+            ended: None,
+            tool_use_id: "toolu_bash".into(),
+            summary: None,
+            transcript: None,
+            output: output.map(PathBuf::from),
+        };
+        let running = job("b7k2m9xq1", TaskState::Running, Some("/tmp/tasks/b7k2m9xq1.output"));
+        assert_eq!(task_json(&running, "app:t61", false)["stop"], json!(cfg!(unix)), "a job whose file is known can be stopped from the chat");
+        assert_eq!(task_json(&job("b2", TaskState::Running, None), "app:t61", false)["stop"], json!(false), "one whose file is not cannot");
+        assert_eq!(task_json(&job("b3", TaskState::Done, Some("/tmp/tasks/b3.output")), "app:t61", false)["stop"], json!(false), "nor one that is over");
+
+        keep_jobs("app:t61", &[running.clone(), job("b3", TaskState::Done, Some("/tmp/tasks/b3.output"))]);
+        assert_eq!(job_output("app:t61", "b7k2m9xq1"), Some(PathBuf::from("/tmp/tasks/b7k2m9xq1.output")));
+        assert_eq!(job_output("app:t61", "b3"), None, "a job that is over is not kept");
+        assert_eq!(job_output("app:t62", "b7k2m9xq1"), None, "nor is another terminal's");
+        keep_jobs("app:t61", &[job("b7k2m9xq1", TaskState::Failed, Some("/tmp/tasks/b7k2m9xq1.output"))]);
+        assert_eq!(job_output("app:t61", "b7k2m9xq1"), None, "it goes once it ends");
     }
 
     #[test]

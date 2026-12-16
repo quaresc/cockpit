@@ -380,6 +380,9 @@ drags. The pane header shows a name given with Rename (`pane.rename`), and ctrl-
 
 **Herdr 0.1.18.** Code fences in the chat and in show notes are drawn by Herdr's read-only editor (`codeblock.js`):
 coloured by language and selectable, made just after the frame that first draws them and released once no frame does.
+A block is as tall as its lines, 40 at most. Herdr's editor scrolls half its own height past its last line, so the
+editor of a block that fits is made twice as tall as its lines and cut at their height (`heights`): with nowhere to
+scroll, it leaves the wheel to the page.
 Files, Changes, the machines list and live show blocks wait while `window().visible` is false; table and slider drags
 follow the pointer out of their element (`followDrag`, `on_window_mouse_move`); the chat attaches files through
 `pickFiles`; `mod.json` adds the two layouts and Cockpit settings to Herdr's palette; the Cockpit Chat panel's edge
@@ -536,8 +539,13 @@ rollout whose meta says `source.subagent`, in the parent's folder): found, match
 as `open`; the session index and the palette never list those files. With `subagent: <id>`, the view is that
 subagent's conversation instead: the parent's `agent` row, `session` with the parent's facts and `subagent: {id, name,
 state, started, ended, summary, parent, title}`, its `messages` paged like a parent's, and `question`, `next` and
-`tasks` empty. Act `task-stop {terminal, task}` stops a task of a session cockpit drives (its `stop_task` control
-request); a terminal's answers "stop it in its terminal".
+`tasks` empty. Each task carries `stop`, whether `task-stop` can end it. Act `task-stop {terminal, task}` stops a task
+of a session cockpit drives (its `stop_task` control request), and a terminal's background job whose result named the
+file it writes to (`backgroundOutputPath`, else "Output is being written to: …"): `agents/src/job.rs` finds the
+processes whose output or errors go to that file (/proc on Linux, `lsof` elsewhere) and ends each, with its group when
+it leads one, SIGTERM then SIGKILL after the grace. Its agent is then told the job failed, which ends the task. With no
+process left it answers "it had already ended"; any other task of a terminal answers "stop it in its terminal", as does
+every one on Windows.
 
 Built again when the agents view moves and when a transcript it follows grows (a long
 turn writes for minutes while its agent's status stays the same), in `herdr/tui/agents/src/chat.rs` from a
@@ -576,9 +584,10 @@ the agent did and thought, then the one thing it answers with — its last words
 ("Worked for 2m 14s") and opens on a click to every call it made and everything it said on the way; a rule under it
 separates the work from the answer. A call that started a task wears the task's kind and name and how the task
 stands (a spinner, a check, a cross), with Open for a subagent whose conversation was found; a folded running row adds
-"· 2 subagents running". While any task runs, a strip above the box lists each (kind, name, how long, Open, and Stop
-for a driven session through `chat task-stop`), and the terminals the agent started under its own (`hc run`, from
-`fleet.js`'s `childTerminals`, a click peeking at one). Open reads the subagent in place of its parent: the header
+"· 2 subagents running". While any task runs, a strip above the box counts them and the terminals the agent started
+under its own (`hc run`, from `fleet.js`'s `childTerminals`) on one line, "3 running", folded until clicked. Unfolded it
+lists each: kind, name, how long, Open (a subagent's conversation, a peek at a terminal) and Stop through
+`chat task-stop` where the task's `stop` says it can. A task stopped from the strip leaves it at once. Open reads the subagent in place of its parent: the header
 turns into "← Back to <parent>" and "Subagent · <name> · running", the box into a note that it takes no messages,
 and `chat:back` or the button returns to the parent. A turn still running keeps all its words in the fold and counts up to now; under
 it shows only the step the agent is on, as its terminal words it ("Reading the config" over `$ cat config.json`,
