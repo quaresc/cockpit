@@ -5,6 +5,17 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.8 (2026-12-16)
+
+- Fix: the standalone browser mod docks the browser in a layout of your own instead of staying blank, in a column or a stack (#188)
+- Fix: a page an agent opens, or a Cmd-click on a URL, brings the standalone browser's block on screen (#188)
+- Fix: an archived mail stays out of the list instead of coming back at the next refresh, and a failed archive brings it back (#189)
+- Fix: mail from Outlook shows its sender and date instead of [object Object] (#189)
+- Fix: opening a mail no longer raises a notification when the mail tool has no way to mark it read (#189)
+- Fix: code blocks in the chat are as tall as their lines, with no blank area under the last one (#190)
+- Changed: the chat's strip of what runs is one folded line, listing each subagent, shell and child terminal once unfolded (#190)
+- New: a running background shell of an agent gets Stop in the chat, on macOS and Linux (#190)
+
 ## 1.10.7 (2026-12-14)
 
 - Changed: off macOS, the Herdr window binds a PC keymap on Ctrl instead of the Windows (Super) key, and writes keys as a PC does (Ctrl+⇧+P); the new Keyboard setting (auto, mac, pc) picks it, and mac brings the old keys back (#181)
