@@ -5,6 +5,12 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.8 (2026-12-16)
+
+- Browser package: its own view follows the browser, in any layout (#188)
+- Mail: an archived message stays out of the list, and Outlook's nested fields read as text (#189)
+- Chat: code blocks as tall as their lines, and a folded list of what runs with Stop on shells (#190)
+
 ## 1.10.7 (2026-12-14)
 
 - Changed: off macOS, the Herdr window binds a PC keymap on Ctrl instead of the Windows (Super) key, and writes keys as a PC does (Ctrl+⇧+P); the new Keyboard setting (auto, mac, pc) picks it, and mac brings the old keys back (#181)
