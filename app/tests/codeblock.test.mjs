@@ -58,13 +58,25 @@ test("a block shows plain lines first, then its editor, kept while drawn and rel
 
   codes.sweep();
   const drawn = codes.view("b1", "ts", "const a = 2;", k);
-  assert.ok(drawn.calls.some(([key, child]) => key === "child" && child.kind === "editor:js"), "the editor draws the block");
+  const cut = drawn.calls.find(([key]) => key === "child")[1];
+  const editor = cut.calls.find(([key]) => key === "child")[1];
+  assert.equal(editor.kind, "editor:js", "the editor draws the block");
+  assert.deepEqual([cut.calls.find(([key]) => key === "h")[1], editor.calls.find(([key]) => key === "h")[1]], [19, 95], "cut at its one line, the editor under it taller");
+  assert.ok(cut.calls.some(([key]) => key === "overflow_hidden"));
   assert.equal(editors[0].value, "const a = 2;", "a block still being written follows its words");
   assert.equal(codes.make(), false, "nothing more to make");
 
   codes.sweep();
   codes.sweep();
   assert.equal(editors[0].released, true, "a block no frame drew lets its editor go");
+});
+
+test("a block is as tall as its lines, and its editor too tall to scroll until the block itself does", async () => {
+  const { m } = await load();
+  assert.deepEqual({ ...m.heights(1) }, { shown: 19, editor: 95 }, "a short block's editor clears the lines it keeps free under the last");
+  assert.deepEqual({ ...m.heights(21) }, { shown: 399, editor: 798 }, "then twice its lines: half its height past the last one is still inside it");
+  assert.deepEqual({ ...m.heights(40) }, { shown: 760, editor: 1520 });
+  assert.deepEqual({ ...m.heights(400) }, { shown: 760, editor: 760 }, "past the cap the block scrolls its own lines");
 });
 
 test("code fences split a message, a fence still being written included", async () => {

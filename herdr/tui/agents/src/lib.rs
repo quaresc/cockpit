@@ -9,6 +9,7 @@ pub mod cli;
 pub mod dialog;
 pub mod events;
 pub mod gui;
+pub mod job;
 pub mod ledger;
 pub mod links;
 pub mod load;

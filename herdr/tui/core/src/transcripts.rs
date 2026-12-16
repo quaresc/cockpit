@@ -108,6 +108,8 @@ pub struct Task {
     pub summary: Option<String>,
     /// A subagent's own transcript, once found beside its parent's.
     pub transcript: Option<PathBuf>,
+    /// The file a background job writes what it prints to, when its result names one.
+    pub output: Option<PathBuf>,
 }
 
 /// How much of a transcript a read keeps. Tool calls cost a second pass over records the other readers skip, so only
@@ -935,6 +937,7 @@ struct ClaudeAttachment {
 struct ToolUseResult {
     agent_id: Option<String>,
     background_task_id: Option<String>,
+    background_output_path: Option<String>,
     is_async: Option<bool>,
 }
 
@@ -1213,6 +1216,15 @@ pub fn background_id(text: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
+/// The file a background job says it writes to ("Output is being written to: /tmp/tasks/b7k2m9xq1.output."), when its
+/// text says.
+pub fn background_output(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let at = lower.find("output is being written to:")? + "output is being written to:".len();
+    let path = text[at..].split_whitespace().next()?.trim_end_matches('.');
+    path.starts_with('/').then(|| path.to_string())
+}
+
 /// A Claude transcript folded one line at a time, so a reader following it feeds only the lines added since.
 struct ClaudeFold {
     t: Transcript,
@@ -1262,6 +1274,7 @@ impl ClaudeFold {
             tool_use_id: id.to_string(),
             summary: None,
             transcript: None,
+            output: None,
         });
     }
 
@@ -1274,7 +1287,12 @@ impl ClaudeFold {
             TaskKind::Subagent | TaskKind::Workflow => result.and_then(|r| r.agent_id.clone()).filter(|_| result.is_some_and(|r| r.is_async == Some(true))),
         };
         match launched {
-            Some(launched) => task.id = launched,
+            Some(launched) => {
+                task.id = launched;
+                if task.kind == TaskKind::Background {
+                    task.output = result.and_then(|r| r.background_output_path.clone()).or_else(|| background_output(head)).map(PathBuf::from);
+                }
+            }
             None => {
                 task.state = if ok { TaskState::Done } else { TaskState::Failed };
                 task.ended = Some(at.to_string());
@@ -1743,6 +1761,7 @@ fn read_codex_in(path: &Path, detail: Detail, child: bool) -> Option<Transcript>
                         tool_use_id: id.clone(),
                         summary: None,
                         transcript: None,
+                        output: None,
                     });
                 }
             }
@@ -2510,6 +2529,11 @@ mod tests {
         );
         assert_eq!(t.tasks[0].started, "2026-11-03T10:00:05Z");
         assert_eq!(
+            t.tasks.iter().map(|x| x.output.as_deref().and_then(Path::to_str)).collect::<Vec<_>>(),
+            [None, Some("/tmp/tasks/b7k2m9xq1.output")],
+            "a job's result says which file it writes to"
+        );
+        assert_eq!(
             t.messages.iter().filter_map(|m| m.tool.as_ref()).map(|c| c.id.as_str()).collect::<Vec<_>>(),
             ["toolu_agent", "toolu_bash", "toolu_ls"],
             "each call carries its id"
@@ -2542,6 +2566,11 @@ mod tests {
         );
         assert_eq!(task_notification("Fix the rounding"), None);
         assert_eq!(background_id("Command running in background with ID: b7k2m9xq1. Output is being written to: /tmp/x").as_deref(), Some("b7k2m9xq1"));
+        assert_eq!(
+            background_output("Command running in background with ID: b7k2m9xq1. Output is being written to: /tmp/x.output. You will be notified.").as_deref(),
+            Some("/tmp/x.output")
+        );
+        assert_eq!(background_output("Command running in background with ID: b7k2m9xq1."), None);
     }
 
     #[test]
