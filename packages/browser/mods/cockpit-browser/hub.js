@@ -308,9 +308,30 @@ async function address(fresh, state, cx, seen = null) {
   return Promise.race([starting, appeared]);
 }
 
-// Herdr's Windows runtime has no TextDecoder and its Buffer shim returns empty buffers, so it decodes percent-encoded bytes.
+/** UTF-8 bytes as text, a few thousand characters at a time: a view can be one line of several megabytes. */
+export function utf8Text(bytes) {
+  const units = [];
+  let text = "";
+  for (let i = 0; i < bytes.length; ) {
+    let code = bytes[i++];
+    if (code >= 0x80) {
+      let more = code < 0xe0 ? 1 : code < 0xf0 ? 2 : 3;
+      code &= 0x3f >> more;
+      for (; more > 0; more--) code = (code << 6) | (bytes[i++] & 0x3f);
+    }
+    if (code > 0xffff) units.push(0xd7c0 + (code >> 10), 0xdc00 + (code & 0x3ff));
+    else units.push(code);
+    if (units.length >= 4096) {
+      text += String.fromCharCode.apply(null, units);
+      units.length = 0;
+    }
+  }
+  return text + String.fromCharCode.apply(null, units);
+}
+
+// Herdr's runtime can lack TextDecoder, and its Buffer shim returns empty buffers.
 const utf8 = typeof TextDecoder === "function" ? new TextDecoder() : null;
-const decode = bytes => (utf8 ? utf8.decode(bytes) : decodeURIComponent(Array.from(bytes, byte => `%${byte.toString(16).padStart(2, "0")}`).join("")));
+const decode = (bytes) => (utf8 ? utf8.decode(bytes) : utf8Text(bytes));
 
 /**
  * Herdr's socket read gives up after a while with no data and rejects with the system's "would block" (macOS: os error
@@ -321,6 +342,17 @@ export const idleRead = (e) => /resource temporarily unavailable|would ?block|os
 /** How many "would block" reads in a row are read again without a timer to wait on, before the socket counts as broken. */
 const BARE_RETRIES = 1000;
 
+function joined(chunks) {
+  if (chunks.length === 1) return chunks[0];
+  const whole = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    whole.set(chunk, at);
+    at += chunk.length;
+  }
+  return whole;
+}
+
 /**
  * Splits a socket's bytes into lines, decoding each whole line (a UTF-8 character may span two reads). A read that only
  * says nothing came yet is read again on the same socket, after `pause` when the caller has a timer.
@@ -328,7 +360,11 @@ const BARE_RETRIES = 1000;
 export class Lines {
   constructor(socket, pause = null) {
     this.socket = socket;
-    this.pending = new Uint8Array(0);
+    /** What was read and not given out yet, and how many of its chunks are known to hold no line end. */
+    this.chunks = [];
+    this.searched = 0;
+    /** How many reads brought bytes: a long line on its way is a sign of life too. */
+    this.reads = 0;
     this.pause = pause;
   }
 
@@ -345,18 +381,19 @@ export class Lines {
 
   async next() {
     for (;;) {
-      const at = this.pending.indexOf(10);
-      if (at >= 0) {
-        const line = decode(this.pending.subarray(0, at));
-        this.pending = this.pending.slice(at + 1);
-        return line;
+      for (; this.searched < this.chunks.length; this.searched++) {
+        const chunk = this.chunks[this.searched];
+        const at = chunk.indexOf(10);
+        if (at < 0) continue;
+        const line = joined([...this.chunks.slice(0, this.searched), chunk.subarray(0, at)]);
+        this.chunks = [chunk.subarray(at + 1), ...this.chunks.slice(this.searched + 1)];
+        this.searched = 0;
+        return decode(line);
       }
       const chunk = await this.read();
       if (chunk === null) return null;
-      const joined = new Uint8Array(this.pending.length + chunk.length);
-      joined.set(this.pending, 0);
-      joined.set(chunk, this.pending.length);
-      this.pending = joined;
+      this.chunks.push(new Uint8Array(chunk));
+      this.reads++;
     }
   }
 }
@@ -741,7 +778,10 @@ export function subscribe(cx, { views = [], docs = [], notify = false, focus = n
               line = await Promise.race([
                 next,
                 new Promise((_, reject) => {
-                  deadline = cx.timer.after(65_000, () => reject(new Error("the cockpit hub heartbeat timed out")));
+                  const listen = (reads) => {
+                    deadline = cx.timer.after(65_000, () => (lines.reads > reads ? listen(lines.reads) : reject(new Error("the cockpit hub heartbeat timed out"))));
+                  };
+                  listen(lines.reads);
                 }),
               ]);
             } finally {

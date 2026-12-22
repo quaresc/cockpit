@@ -534,7 +534,7 @@ pub fn words(setting: &Setting, value: &Value) -> String {
 }
 
 /// The home folder's `~` spelled out.
-fn expanded(path: &str) -> PathBuf {
+pub fn expanded(path: &str) -> PathBuf {
     match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => files::home().join(rest.trim_start_matches('/')),
         _ => PathBuf::from(path),

@@ -1,7 +1,7 @@
 //! What each agent's processes cost the machine: CPU and memory of the process tree under it, with a short history for
 //! a sparkline. One `ps` per sample, at most every few seconds whatever asks.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -102,7 +102,30 @@ pub(crate) fn ps() -> HashMap<u32, (u32, f64, u64)> {
 
 #[cfg(windows)]
 pub(crate) fn ps() -> HashMap<u32, (u32, f64, u64)> {
-    cockpit_core::platform::processes().into_iter().map(|p| (p.pid, (p.ppid, p.cpu, p.rss_kb))).collect()
+    let mut rows = cockpit_core::platform::processes();
+    cockpit_core::platform::sever_stale_parents(&mut rows);
+    rows.into_iter().map(|p| (p.pid, (p.ppid, p.cpu, p.rss_kb))).collect()
+}
+
+/// The CPU and memory of a process and everything under it, each process counted once whatever its parent links say.
+fn tree_load(procs: &HashMap<u32, (u32, f64, u64)>, root: u32) -> (f64, u64) {
+    let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (p, (pp, _, _)) in procs {
+        kids.entry(*pp).or_default().push(*p);
+    }
+    let (mut cpu, mut rss, mut todo) = (0.0, 0u64, vec![root]);
+    let mut seen = HashSet::new();
+    while let Some(p) = todo.pop() {
+        if !seen.insert(p) {
+            continue;
+        }
+        if let Some((_, c, r)) = procs.get(&p) {
+            cpu += c;
+            rss += r;
+        }
+        todo.extend(kids.get(&p).into_iter().flatten().copied());
+    }
+    (cpu, rss)
 }
 
 /// `{cpu, mem, history}` for an agent (CPU in percent of one core, memory in MB), or null when its process is unknown.
@@ -118,18 +141,7 @@ pub fn of(l: &Live, session: Option<&str>) -> Value {
     if !state.procs.contains_key(&pid) {
         return Value::Null;
     }
-    let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (p, (pp, _, _)) in &state.procs {
-        kids.entry(*pp).or_default().push(*p);
-    }
-    let (mut cpu, mut rss, mut todo) = (0.0, 0u64, vec![pid]);
-    while let Some(p) = todo.pop() {
-        if let Some((_, c, r)) = state.procs.get(&p) {
-            cpu += c;
-            rss += r;
-        }
-        todo.extend(kids.get(&p).into_iter().flatten().copied());
-    }
+    let (cpu, rss) = tree_load(&state.procs, pid);
     let cpu = cpu.round();
     let history = state.history.entry(l.handle.clone()).or_default();
     if fresh || history.is_empty() {
@@ -168,5 +180,13 @@ mod tests {
         assert_eq!(asked.get(), 4);
         ROOTS.lock().unwrap().as_mut().unwrap().get_mut("app:t-load-3").unwrap().1 -= EVERY;
         assert_eq!(kept("app:t-load-3", || ask(Some(own))), Some(own), "asked again after EVERY");
+    }
+
+    #[test]
+    fn a_cycle_of_parent_links_is_walked_once() {
+        // The agent (10) runs 11, which runs 12; the launcher that started the agent is gone and its pid (12) reused.
+        let procs = HashMap::from([(10, (12, 1.0, 100)), (11, (10, 2.0, 200)), (12, (11, 4.0, 400)), (99, (1, 50.0, 9000))]);
+        assert_eq!(tree_load(&procs, 10), (7.0, 700));
+        assert_eq!(tree_load(&HashMap::from([(0, (0, 1.0, 10))]), 0), (1.0, 10), "a process that is its own parent");
     }
 }

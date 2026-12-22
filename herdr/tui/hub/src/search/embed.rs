@@ -61,7 +61,8 @@ fn is_pinned(path: &Path, sha: &str) -> bool {
 
 /// Saves the file only when its sha256 is the pinned one.
 fn download(url: &str, path: &Path, sha: &str) -> bool {
-    let Ok(response) = ureq::get(url).call() else { return false };
+    let agent: ureq::Agent = ureq::Agent::config_builder().tls_config(cockpit_update::tls::config()).build().into();
+    let Ok(response) = agent.get(url).call() else { return false };
     let Ok(bytes) = response.into_body().with_config().limit(200 * 1024 * 1024).read_to_vec() else { return false };
     if sha256(&bytes) != sha {
         return false;

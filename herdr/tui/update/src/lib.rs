@@ -5,6 +5,7 @@ mod folder;
 mod install;
 pub mod pinned;
 mod release;
+pub mod tls;
 mod watch;
 
 use std::path::Path;

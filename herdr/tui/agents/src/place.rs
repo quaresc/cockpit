@@ -418,7 +418,6 @@ fn account_home() -> Option<PathBuf> {
 
 #[cfg(windows)]
 pub fn table() -> HashMap<u32, (u32, String)> {
-    // Only placement cuts the links of stale parents; load, cleanup and sessions keep the raw ppid.
     let mut rows = cockpit_core::platform::processes();
     cockpit_core::platform::sever_stale_parents(&mut rows);
     rows.into_iter()

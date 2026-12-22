@@ -152,12 +152,19 @@ pub fn program(name: &str, env: &str) -> String {
 
 /// The command's stdout parsed as JSON, 15 seconds at most; None when it fails or prints no JSON.
 fn json_of(argv: &[String]) -> Option<Value> {
+    answer_of(argv).ok()
+}
+
+/// `json_of`, saying why when it fails: the command's own `error`, else that it gave no answer.
+fn answer_of(argv: &[String]) -> Result<Value, String> {
+    let name = Path::new(&argv[0]).file_name().map_or_else(|| argv[0].clone(), |n| n.to_string_lossy().into_owned());
     let mut command = Command::new(&argv[0]);
     // Run from a terminal, hc tags what it sends with that sender: a shell would run the tag, Claude reads it as a note.
     if argv[0] == program("hc", "HC_BIN") {
         command.env_remove("HC_TERMINAL_ID");
     }
-    let child = command.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let spawned = command.args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let child = spawned.map_err(|e| format!("{name}: {e}"))?;
     let pid = child.id();
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -165,10 +172,14 @@ fn json_of(argv: &[String]) -> Option<Value> {
     });
     let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(15)) else {
         crate::platform::kill(u64::from(pid));
-        return None;
+        return Err(format!("{name} did not answer"));
     };
-    let value: Value = serde_json::from_slice(&out.stdout).ok()?;
-    (out.status.success() && value.get("error").is_none()).then_some(value)
+    let value: Value = serde_json::from_slice(&out.stdout).map_err(|_| format!("{name} gave no answer"))?;
+    match value.get("error") {
+        Some(error) => Err(error.as_str().or(error["message"].as_str()).map_or_else(|| error.to_string(), str::to_string)),
+        None if out.status.success() => Ok(value),
+        None => Err(format!("{name} failed")),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -177,6 +188,17 @@ fn json_of(argv: &[String]) -> Option<Value> {
 /// `herdr-app do <command> <args>`: what the command made, None when it failed.
 pub fn app_do(command: &str, args: &Value) -> Option<Value> {
     json_of(&[program("herdr-app", "HERDR_APP_BIN"), "do".into(), command.into(), args.to_string()])
+}
+
+/// The Herdr app's new space on a folder, in view: what `space.new` made, or why there is none.
+pub fn app_new_space(cwd: &str, label: &str) -> Result<Value, String> {
+    let args = json!({"name": label, "folder": cwd}).to_string();
+    let made = answer_of(&[program("herdr-app", "HERDR_APP_BIN"), "do".into(), "space.new".into(), args]).map_err(|why| {
+        let why = if Path::new(cwd).is_dir() { why } else { format!("{cwd} is not a folder") };
+        format!("no space opened: {why}")
+    })?;
+    app_show_work();
+    Ok(made)
 }
 
 /// `herdr-app ls`: the spaces with their tabs and terminals.
@@ -300,7 +322,7 @@ pub fn app_show_work() {
 }
 
 /// The handle of a terminal a command made.
-fn app_handle(made: &Value) -> Option<String> {
+pub fn app_handle(made: &Value) -> Option<String> {
     made["terminal"].as_str().filter(|t| !t.is_empty()).map(|t| format!("{APP}{t}"))
 }
 
@@ -392,11 +414,7 @@ pub fn show_app(app: &str, space: &str) -> bool {
 /// A new space in view with a shell in `cwd`: the handle of its first pane or terminal.
 pub fn new_space(cwd: &str, label: &str) -> Option<String> {
     match current() {
-        Frontend::App => {
-            let made = app_do("space.new", &json!({"name": label, "folder": cwd}))?;
-            app_show_work();
-            app_handle(&made)
-        }
+        Frontend::App => app_handle(&app_new_space(cwd, label).ok()?),
         Frontend::Tui => root_pane(&herdr(&["workspace", "create", "--cwd", cwd, "--label", label, "--focus"])?),
     }
 }

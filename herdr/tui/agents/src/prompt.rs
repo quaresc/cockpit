@@ -216,6 +216,13 @@ static PERMISSION_LABEL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(yes\b|no, and tell\b|allow\b|deny\b)|don.?t ask again|do not ask again").unwrap());
 /// The hint under a menu Claude Code and Codex draw.
 pub(crate) static HINT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)enter to (confirm|select|submit)|esc to cancel").unwrap());
+/// What an agent at work says of how to stop it: "Running… (esc to cancel)", "Thinking... (esc to cancel, 5s)".
+static WORKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:…|\.{3})\s*\((?:press )?esc to cancel[^()]*\)\s*$").unwrap());
+
+/// Whether a line is a menu's hint, not an agent at work saying how to stop it.
+fn menu_hint(line: &str) -> bool {
+    HINT.is_match(line) && !WORKING.is_match(line)
+}
 
 pub(crate) fn unframe(line: &str) -> String {
     FRAME.replace_all(line, "").into_owned()
@@ -394,7 +401,7 @@ fn numbered_menu(lines: &[String], screen: &str) -> Option<(Question, usize, usi
 /// A menu without numbers (Claude's folder trust): lines at one indent, one of them behind the cursor, with Enter to
 /// confirm under them. Its choices are numbered here in order, and answered with arrows.
 fn cursor_menu(lines: &[String], raw: &[&str]) -> Option<(Question, usize, usize)> {
-    let hint = (0..lines.len()).rev().take(12).find(|&i| HINT.is_match(&lines[i]))?;
+    let hint = (0..lines.len()).rev().take(12).find(|&i| menu_hint(&lines[i]))?;
     let at = (hint.saturating_sub(10)..hint).rev().find(|&i| lines[i].starts_with(['❯', '›']))?;
     let indent = |line: &str| line.chars().take_while(|c| c.is_whitespace()).count();
     let after_cursor =
@@ -449,7 +456,7 @@ pub fn menu_shown(screen: &str) -> bool {
     static CURSOR_ON_CHOICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[❯›]\s*\d+\.\s").unwrap());
     let raw: Vec<&str> = screen.lines().collect();
     let lines: Vec<String> = raw.iter().map(|l| unframe(l)).collect();
-    if lines.iter().rev().take(20).any(|l| HINT.is_match(l)) {
+    if lines.iter().rev().take(20).any(|l| menu_hint(l)) {
         return true;
     }
     // What stands above the agent's input line is its transcript, not a menu waiting on Enter.
@@ -1073,6 +1080,19 @@ Enter to select · ↑/↓ to navigate · Esc to cancel";
         let screen = "⏺ The plan:\n› 1. Add the column\n  2. Read it\n\n╭──────────╮\n│ >        │\n╰──────────╯\n  ? for shortcuts\n";
         assert!(!menu_shown(screen), "a list above the input line is what the agent said");
         assert!(menu_shown("Which one?\n❯ 2. Yes, and don't ask again\n  3. No\n"), "a menu scrolled past its first choice still is one");
+    }
+
+    #[test]
+    fn an_agent_at_work_shows_no_menu() {
+        let at_work = |line: &str| format!("● Run the quota tests\n\n{line}\n\n╭──────────╮\n│ >        │\n╰──────────╯\n");
+        for line in ["⠋ Running… (esc to cancel)", "⠏ Thinking... (esc to cancel, 5s)", "Retrying (1/3) in 4s… (esc to cancel)"] {
+            assert!(!menu_shown(&at_work(line)), "{line}");
+        }
+        for line in ["Enter to confirm · Esc to cancel", "Esc to cancel · Tab to amend", "Pick a plan (enter to submit, esc to cancel)"] {
+            assert!(menu_shown(&at_work(line)), "{line}");
+        }
+        let asks = "⠋ Running… (esc to cancel)\n\nWhich plan keeps its limit?\n❯ 1. Free\n  2. Team\n";
+        assert!(menu_shown(asks), "a menu under it is still one");
     }
 
     #[test]
