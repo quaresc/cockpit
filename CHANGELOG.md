@@ -5,6 +5,14 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.9 (2026-12-22)
+
+- Git: don't crash on a clean working tree (#197)
+- Plugin: open pages in the browser on Windows (#198)
+- Claude Code accounts everywhere: transcripts, search, doctor, driven sessions, TUI picker (#120)
+- Codex: a terminal finds its own session, and the agent drawer scrolls (#70)
+- Fix Windows hub loops, large inboxes, company proxies, failed starts and refused browser notes (#199)
+
 ## 1.10.8 (2026-12-16)
 
 - Fix: the standalone browser mod docks the browser in a layout of your own instead of staying blank, in a column or a stack (#188)
