@@ -5,6 +5,18 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.9 (2026-12-22)
+
+- New: several Claude Code accounts on one machine work everywhere: transcripts, search, doctor, driven sessions and the TUI's account picker (#120)
+- Fix: a Codex terminal finds its own session when several run in one folder, and the agent drawer scrolls (#70)
+- Fix: the Git panel no longer crashes on a clean working tree (#197)
+- Fix: on Windows, pages open in the browser, and cockpit says when one did not (#198)
+- Fix: on Windows, the hub no longer loops and fills memory when a parent's process id was reused (#199)
+- Fix: an inbox of several megabytes loads without stalling the Herdr app (#199)
+- Fix: cockpit works behind a proxy that inspects TLS: it trusts the certificates this machine trusts (#199)
+- Fix: a session whose space does not open says why, as an error, and cockpit doctor checks that the folder of your checkouts exists (#199)
+- Fix: browser notes reach an agent at work, wait while it asks a question, and are kept when they do not go (#199)
+
 ## 1.10.8 (2026-12-16)
 
 - Fix: the standalone browser mod docks the browser in a layout of your own instead of staying blank, in a column or a stack (#188)
