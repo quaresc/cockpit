@@ -620,7 +620,7 @@ export default class Git {
     const ahead = this.status?.ahead ?? 0;
     if (!any && this.committed && ahead)
       return h_flex().flex_none().p(8).gap(8).border_t_1().border_color(k.border).child(div().flex_1().text_size(TEXT.sm).text_color(k.mutedFg).child("Committed.")).child(Button("git-push-now", { label: `Push ↑${ahead}`, icon: "arrow-up", size: "sm", onClick: (_e, cx) => this.sync(cx, "push") }));
-    if (!any) return null;
+    if (!any) return div();
     return h_flex()
       .flex_none()
       .p(8)
