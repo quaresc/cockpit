@@ -14,7 +14,10 @@ flate2 = "1.1.10"
 libc = "0.2"
 sha2 = "0.10.9"
 tar = { version = "0.4", default-features = false }
-ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
+ureq = { version = "3.5.0", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustls-native-certs = "0.8.5"
 
 [dev-dependencies]
 tempfile = "3"

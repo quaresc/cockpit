@@ -10,8 +10,12 @@ use sha2::{Digest, Sha256, Sha512};
 /// A file's bytes over HTTPS, at most 400 MiB of them.
 pub fn download(url: &str) -> Result<Vec<u8>, String> {
     let name = url.rsplit('/').next().unwrap_or(url);
-    let agent: ureq::Agent =
-        ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_global(Some(Duration::from_secs(900))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(crate::tls::config())
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(900)))
+        .build()
+        .into();
     match agent.get(url).call() {
         Ok(mut response) => response.body_mut().with_config().limit(400 << 20).read_to_vec().map_err(|e| format!("download of {name} failed: {e}")),
         Err(ureq::Error::StatusCode(code)) => Err(format!("HTTP {code} for {name}")),

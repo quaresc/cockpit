@@ -119,6 +119,15 @@ fn fail(id: &str, line: &str) -> Reported {
     report("fail", id, line)
 }
 
+/// The folder of the person's checkouts, where every start and fix opens its space.
+fn checkouts(repos: &str) {
+    if cockpit_core::options::expanded(repos).is_dir() {
+        ok("install.repos", &format!("checkouts in {repos}"));
+    } else {
+        fail("install.repos", &format!("the folder of your checkouts, {repos}, does not exist → set reposDir in Cockpit settings, or run cockpit setup"));
+    }
+}
+
 /// The last line: what the run found, and how to see the checks that passed.
 fn verdict() {
     let (ok, warn, fail) = (OK.load(Atomic::Relaxed), WARN.load(Atomic::Relaxed), FAIL.load(Atomic::Relaxed));
@@ -565,6 +574,9 @@ impl Doctor {
     fn installs(&self) {
         self.folders();
         self.binary_link();
+        if let Some(repos) = self.set()["reposDir"].as_str() {
+            checkouts(repos);
+        }
     }
 
     /// The `cockpit` a shell runs, which has to go through the link: an update installs in a new folder and prunes the
@@ -1837,6 +1849,18 @@ mod tests {
         assert_eq!(said(record(json!({"at": now - 60 * 60_000, "every": 60_000})), true).0, "warn", "stale");
         assert_eq!(said(json!({"modFetched": {"tickets": now - 5 * 60_000}}), false).0, "pass", "a session brought them");
         assert_eq!(said(json!({"modFetched": {"tickets": now - 50 * 60_000}}), false).0, "warn");
+    }
+
+    #[test]
+    fn the_folder_of_the_checkouts_has_to_exist() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().to_string_lossy().into_owned();
+        checks_reset();
+        checkouts(&there);
+        checkouts(&format!("{there}/code"));
+        let found: Vec<(&str, String)> = taken().into_iter().map(|c| (c.status, c.id)).collect();
+        assert_eq!(found, [("pass", "install.repos".to_string()), ("fail", "install.repos".to_string())]);
     }
 
     /// The checks list is global: tests that fill it run one at a time.

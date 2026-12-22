@@ -210,11 +210,11 @@ export class Design {
   /** Hands notes to the session the browser belongs to: the hub, which follows this event, types them as its next prompt. */
   send(owner, notes, kept) {
     const markdown = formatAnnotationsAsMarkdown(notes, { includeDiagnostics: this.details });
-    this.sending = { owner, kept, images: notes.flatMap((n) => n.imagePaths || []) };
-    this.shell.emit("grab.send", { owner, markdown, images: this.sending.images });
+    this.sending = { owner, kept, notes };
+    this.shell.emit("grab.send", { owner, markdown, images: notes.flatMap((n) => n.imagePaths || []) });
   }
 
-  /** What the hub answers once the agent has the notes, or why it does not. */
+  /** What the hub answers once the agent has the notes, or why it does not: a pick that did not go is kept as a note. */
   sent(owner, ok, error) {
     const sending = this.sending;
     this.sending = null;
@@ -222,8 +222,18 @@ export class Design {
       if (sending?.kept) this.clear(owner, { files: false });
       return { ok: true };
     }
-    dialog.showMessageBox(this.shell.window.win, { type: "warning", message: "The agent did not get it", detail: String(error || "cockpit could not send it."), buttons: ["OK"] });
+    if (sending && !sending.kept) this.keep(owner, sending.notes);
+    const why = String(error || "cockpit could not send it.");
+    dialog.showMessageBox(this.shell.window.win, { type: "warning", message: "The agent did not get it", detail: `${why}\n\nIt is kept with your notes, to send again from there.`, buttons: ["OK"] });
     return { ok: false };
+  }
+
+  /** Adds notes to a browser's list, badged in its pages. */
+  keep(owner, notes) {
+    const { shell } = this;
+    shell.notes.set(owner, [...(shell.notes.get(owner) || []), ...notes]);
+    for (const record of shell.live.values()) if (record.owner === owner) this.mark(record);
+    shell.push();
   }
 
   /** Forgets a browser's notes and takes their badges off its pages. */

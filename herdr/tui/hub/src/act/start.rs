@@ -184,8 +184,7 @@ impl Desk for RealDesk {
     fn open(&self, cwd: &str, label: &str) -> Res<(String, String)> {
         match frontend::current() {
             frontend::Frontend::App => {
-                let made = frontend::app_do("space.new", &json!({"name": label, "folder": cwd})).ok_or("the Herdr app opened no space")?;
-                frontend::app_show_work();
+                let made = frontend::app_new_space(cwd, label)?;
                 let terminal = made["terminal"].as_str().filter(|t| !t.is_empty()).ok_or("the new space has no terminal")?;
                 let space = made["space"].as_str().map(str::to_string).or_else(|| frontend::app_place(terminal).map(|(s, _)| s));
                 Ok((space.map(|s| format!("{}{s}", frontend::APP)).unwrap_or_default(), format!("{}{terminal}", frontend::APP)))

@@ -172,7 +172,9 @@ pub(super) fn start_space(ctx: &mut Ctx, cwd: &str, label: &str, prompt: &str, l
 /// A new space on `cwd` running `line`.
 fn open_space(ctx: &mut Ctx, cwd: &str, label: &str, line: &str) {
     let pane = match frontend::current() {
-        frontend::Frontend::App => frontend::new_space(cwd, label).ok_or_else(|| "the Herdr app opened no space".to_string()),
+        frontend::Frontend::App => {
+            frontend::app_new_space(cwd, label).and_then(|made| frontend::app_handle(&made).ok_or_else(|| "the new space has no terminal".to_string()))
+        }
         frontend::Frontend::Tui => {
             let created = herdr::run(&["workspace", "create", "--cwd", cwd, "--label", label, "--focus"]);
             herdr::result_of(&created)
@@ -185,9 +187,9 @@ fn open_space(ctx: &mut Ctx, cwd: &str, label: &str, line: &str) {
             frontend::run_in(&pane, line);
             ctx.note(format!("started \"{label}\" in a new space"));
         }
-        Err(note) => {
+        Err(why) => {
             discard(line);
-            ctx.note(note);
+            ctx.refuse(why);
         }
     }
 }

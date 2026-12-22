@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 async function fixture(t, remote = true, globals = {}, host = "127.0.0.1") {
   const calls = [], clients = new Set(), messages = [];
-  const behavior = { token: "test-token", silent: false, bytewise: false, hangs: 0, tickets: [{ id: "ENG-401" }], keepalives: 0 };
+  const behavior = { token: "test-token", silent: false, bytewise: false, hangs: 0, tickets: [{ id: "ENG-401" }], keepalives: 0, reads: 0 };
   const server = net.createServer(socket => {
     clients.add(socket);
     socket.on("close", () => clients.delete(socket));
@@ -73,7 +73,7 @@ async function fixture(t, remote = true, globals = {}, host = "127.0.0.1") {
       })();
       return {
         write: data => new Promise((resolve, reject) => socket.write(data, error => error ? reject(error) : resolve())),
-        read: async () => { const chunk = await chunks.next(); return chunk.done ? null : chunk.value; },
+        read: async () => { const chunk = await chunks.next(); behavior.reads += 1; return chunk.done ? null : chunk.value; },
         close: () => socket.destroy(),
       };
     } } },
@@ -93,7 +93,7 @@ test("a desktop reads the runner's discovery file and authenticates before reque
   assert.deepEqual(f.messages.map(message => message.op), ["ping", "view"]);
 });
 
-for (const [name, globals] of [["TextDecoder", { TextDecoder }], ["the percent fallback", {}]]) test(`inbox reads and live updates preserve Unicode split across socket reads with ${name}`, async t => {
+for (const [name, globals] of [["TextDecoder", { TextDecoder }], ["no TextDecoder", {}]]) test(`inbox reads and live updates preserve Unicode split across socket reads with ${name}`, async t => {
   const f = await fixture(t, true, globals), r = runtime(t);
   f.behavior.bytewise = true;
   f.behavior.tickets = [{ id: "ENG-412", title: "Café € 漢字 🚀" }];
@@ -285,6 +285,40 @@ test("subscriptions deliver changes, reconnect after a silent link and stop clea
   subscription.stop();
   await Promise.all(r.tasks);
   await until(() => f.clients.size === 0);
+});
+
+test("a view of several megabytes is one line read once, with text of every width in it", async t => {
+  const f = await fixture(t), text = "Café € 漢字 🚀 quota ";
+  const title = text.repeat(120_000);
+  const bytes = new TextEncoder().encode(`${title}\nnext\n`);
+  let at = 0;
+  const lines = new f.hub.Lines({ read: async (n) => (at < bytes.length ? bytes.slice(at, (at += n)) : null) });
+  assert.equal(await lines.next(), title);
+  assert.equal(await lines.next(), "next");
+  assert.equal(await lines.next(), null);
+  assert.equal(lines.reads, Math.ceil(bytes.length / 65536));
+  for (const each of ["", "plain", "\u{10000}\u{10ffff}\u0080\u07ff\u0800\uffff"]) assert.equal(f.hub.utf8Text(new TextEncoder().encode(each)), each);
+});
+
+test("a long line still on its way keeps the connection past the heartbeat", async t => {
+  const f = await fixture(t), r = runtime(t);
+  const subscription = f.hub.subscribe(r.cx, { views: ["inbox"] }, r.message, r.state);
+  t.after(() => subscription.stop());
+  await until(() => r.received.length === 1);
+  const heartbeat = () => [...r.timers].find(timer => timer.ms === 65000);
+  await until(heartbeat);
+  const reads = f.behavior.reads;
+  for (const socket of f.clients) socket.write('{"view":"inbox","value":');
+  await until(() => f.behavior.reads > reads);
+  await new Promise(resolve => setTimeout(resolve, 1));
+  const first = heartbeat();
+  first.cancel();
+  first.callback();
+  for (const socket of f.clients) socket.write('{"tickets":[{"id":"ENG-402"}]}}\n');
+  await until(() => r.received.length === 2);
+  assert.ok(!r.states.some(state => state.includes("timed out")));
+  subscription.stop();
+  await Promise.all(r.tasks);
 });
 
 test("subscriptions promise the hub a line every half minute and keep it", async t => {

@@ -203,11 +203,12 @@ fn heard(event: &Value, ours: bool) {
     views::touch("browser");
 }
 
-/// The picked elements as the next prompt of the session the browser belongs to: its owner is that session's handle.
+/// The picked elements as the next prompt of the session the browser belongs to, queued while it waits on a question: its
+/// owner is that session's handle.
 fn send_notes(event: &Value) -> Result<(), String> {
     let handle = event["owner"].as_str().filter(|h| h.starts_with(frontend::APP)).ok_or("this browser belongs to no agent session")?;
     let text = event["markdown"].as_str().filter(|t| !t.trim().is_empty()).ok_or("nothing to send")?;
-    peer::with(peer::Sender::InProcess, || cockpit_core::deliver::deliver(handle, text))
+    peer::with(peer::Sender::InProcess, || crate::queue::send_or_queue(handle, text))
 }
 
 /// A folder's worktree and the repo it belongs to, remembered for half a minute.

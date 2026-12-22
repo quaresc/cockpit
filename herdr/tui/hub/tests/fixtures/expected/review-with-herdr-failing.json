@@ -22,9 +22,9 @@
       "stdin": null
     }
   ],
-  "error": null,
+  "error": "herdr workspace create failed: herdr is down",
   "files": {},
-  "note": "herdr workspace create failed: herdr is down",
+  "note": "",
   "pending": {},
   "refreshing": []
 }

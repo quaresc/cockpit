@@ -300,7 +300,8 @@ test("the shell, end to end", { skip: electron ? false : "set COCKPIT_BROWSER_EL
     assert.equal(sent.owner, api);
     assert.match(sent.markdown, /\*\*Feedback:\*\* Why is this green\?/);
     assert.deepEqual((await ask(socket, { op: "notes.list", owner: api })).notes, [], "a pick is not kept as a note");
-    await ask(socket, { op: "notes.sent", owner: api, ok: true });
+    await ask(socket, { op: "notes.sent", owner: api, ok: false, error: "Claude Code is waiting on a question: answer it first" });
+    assert.equal((await ask(socket, { op: "notes.list", owner: api })).notes.length, 1, "one the agent did not get is kept");
     toolbar.close();
     orders.close();
     unfollow();
