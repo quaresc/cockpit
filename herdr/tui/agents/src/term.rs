@@ -351,11 +351,50 @@ pub fn which(
     if let Some((id, p)) = ids.into_iter().find_map(|id| Some((id.clone(), transcripts::find(kind, id, cwd)?))) {
         return (Some(id), Some(shown(p)));
     }
+    if kind == Transcripts::Codex
+        && let Some(id) = pid.and_then(|pid| codex_session_of(&process_files(pid)))
+    {
+        let transcript = transcripts::find(kind, &id, cwd).map(shown);
+        return (Some(id), transcript);
+    }
     // Without the terminal's start, the newest session in its folder could be any older one.
     match (since > 0).then(|| transcripts::latest(kind, cwd, since)).flatten() {
         Some(p) => (transcripts::id_of(kind, &p), Some(shown(p))),
         None => (None, None),
     }
+}
+
+/// The files a process holds open, as the system lists them; none where it lists none (Windows).
+fn process_files(pid: u64) -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok()).collect()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let listed = cockpit_core::peer::lsof(&["-nP", "-p", &pid.to_string(), "-Fn"]).unwrap_or_default();
+        listed.lines().filter_map(|line| line.strip_prefix('n').map(PathBuf::from)).collect()
+    }
+}
+
+/// The session a Codex process holds: its open rollout, else the writer lock of one with no messages yet. None when its
+/// files name none, or several.
+fn codex_session_of(files: &[PathBuf]) -> Option<String> {
+    // The system names files by their real path, which a linked CODEX_HOME is not.
+    let real = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let root = real(transcripts::root(Transcripts::Codex)?);
+    let locks = root.parent()?.join("thread-writer-locks");
+    let only = |mut ids: Vec<String>| {
+        ids.sort();
+        ids.dedup();
+        if ids.len() == 1 { ids.pop() } else { None }
+    };
+    let rollouts: Vec<&PathBuf> = files.iter().filter(|f| f.starts_with(&root) && f.extension().is_some_and(|e| e == "jsonl")).collect();
+    if !rollouts.is_empty() {
+        return only(rollouts.into_iter().filter(|f| transcripts::codex_own(f)).filter_map(|f| transcripts::id_of(Transcripts::Codex, f)).collect());
+    }
+    let locked = files.iter().filter(|f| f.parent() == Some(locks.as_path()) && f.extension().is_some_and(|e| e == "lock"));
+    only(locked.filter_map(|f| Some(f.file_stem()?.to_str()?.to_string())).collect())
 }
 
 /// The session Claude Code notes for one of its processes: `sessions/<pid>.json` in its account's folder.
@@ -707,6 +746,26 @@ mod tests {
         assert_eq!(which(&agent, None, None, None, &[], &cwd, started - 1000), (Some(a.to_string()), shown(&old)), "the session it started there");
         assert_eq!(which(&agent, None, None, None, &[], &cwd, 0), (None, None), "no start time: no guess");
         let newer = rollout(&codex, b, &cwd, false);
+        let real = std::fs::canonicalize(&codex).unwrap();
+        let held = |p: &Path| real.join(p.strip_prefix(&codex).unwrap());
+        let lock = |id: &str| real.join("thread-writer-locks").join(format!("{id}.lock"));
+        assert_eq!(codex_session_of(&[held(&old), lock(a)]).as_deref(), Some(a), "the rollout its process holds, not the newest of the folder");
+        let blank = "0aa1b2c3-d4e5-7f60-8a9b-0c1d2e3f4a60";
+        assert_eq!(codex_session_of(&[lock(blank)]).as_deref(), Some(blank), "one with no messages yet");
+        assert_eq!(codex_session_of(&[held(&old), held(&newer)]), None, "several: no guess");
+        assert_eq!(codex_session_of(&[PathBuf::from("/dev/null")]), None);
+        let spawned = rollout(&codex, "0aa1b2c3-d4e5-7f60-8a9b-0c1d2e3f4a03", &cwd, false);
+        std::fs::write(&spawned, std::fs::read_to_string(&spawned).unwrap().replace("\"cli\"", "{\"subagent\":\"review\"}")).unwrap();
+        assert_eq!(codex_session_of(&[held(&old), held(&spawned)]).as_deref(), Some(a), "a subagent's rollout beside it is not the terminal's");
+        std::fs::remove_file(&spawned).unwrap();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let open = std::fs::File::open(&old).unwrap();
+            let mine = u64::from(std::process::id());
+            let now = which(&agent, None, None, Some(mine), &[], &cwd, started - 1000);
+            assert_eq!(now, (Some(a.to_string()), shown(&old)), "read off a live process");
+            drop(open);
+        }
         let resumed = ["codex".to_string(), "resume".to_string(), a.to_string()];
         assert_eq!(which(&agent, None, None, None, &resumed, &cwd, started - 1000), (Some(a.to_string()), shown(&old)), "the one it resumed");
         assert_eq!(which(&agent, Some(b), None, None, &[], "", 0), (Some(b.to_string()), shown(&newer)), "the one Herdr reports");

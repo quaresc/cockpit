@@ -184,6 +184,7 @@ function drawing() {
     return el;
   };
   const primitives = Object.fromEntries(["div", "svg", "image", "h_flex", "v_flex"].map((name) => [name, (path) => element(name, path)]));
+  primitives.Scrollbar = { vertical: () => element("scrollbar") };
   const natives = {
     herdr: { shared: (key) => state.get(key), setShared: (key, value) => state.set(key, value), knownAgents: async () => [],
       theme: () => ({ foreground: "#eeeeee", muted: "#aaaaaa", dim: "#888888", background: "#101010", border: "#333333" }) },

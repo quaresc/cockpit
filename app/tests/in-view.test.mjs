@@ -74,7 +74,7 @@ async function fixture({ layoutName = "cockpit" } = {}) {
       theme: () => ({ foreground: "#ededed", background: "#1e1e1e", hover: "#2a2a2a", muted: "#a0a0a0", dim: "#707070", border: "#333333" }),
     },
     "gpui-kit": { div: element, svg: element },
-    "gpui-base": { h_flex: element, v_flex: element },
+    "gpui-base": { h_flex: element, v_flex: element, Scrollbar: { vertical: element } },
     "./hub.js": { subscribe: (_cx, request, receive, status) => {
       const sub = { request, receive, status, stopped: false, stop() { this.stopped = true; }, park() {} };
       subscriptions.push(sub);

@@ -26,7 +26,7 @@ async function load(exec) {
   const imports = {
     herdr: { exec, shared: () => null, setShared: () => null, run: () => null, notify: () => null, layout: () => null, focused: () => null, keys: () => [], settings: () => ({}), theme: () => ({}) },
     "gpui-kit": { div: element, svg: element },
-    "gpui-base": { h_flex: element, v_flex: element },
+    "gpui-base": { h_flex: element, v_flex: element, Scrollbar: { vertical: element } },
     "./hub.js": { subscribe: () => ({ stop() {} }), sleep: async () => {}, act: async () => ({}), view: async () => null, remoteMachine: () => null, openUrl: () => {} },
   };
   const context = createContext({ console });

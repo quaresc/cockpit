@@ -56,8 +56,8 @@ async function fixture({ layoutName = "cockpit-chat", shared: given = {} } = {})
       window: () => ({ platform: "macos", titlebar: "none", fullscreen: false }),
       theme: () => ({ foreground: "#ededed", background: "#1e1e1e", hover: "#2a2a2a", muted: "#a0a0a0", dim: "#707070", border: "#333333" }),
     },
-    "gpui-kit": { div: element },
-    "gpui-base": { h_flex: element, v_flex: element },
+    "gpui-kit": { div: element, svg: element },
+    "gpui-base": { h_flex: element, v_flex: element, Scrollbar: { vertical: element } },
     "./hub.js": { subscribe: () => ({ stop() {}, park() {} }), sleep: async () => {}, act: async () => ({}), view: async () => null, remoteMachine: () => null },
     // The drawer's own `show`, standing for the real view: only whether it is held matters here.
     "./show.js": { default: class { init() {} close() {} tick() {} render() { return element(); } } },
@@ -215,4 +215,27 @@ test("⌘⌥B opens a closed panel at the first press, even when the other layou
   assert.equal(f.node("panel").hidden, false);
   f.commands.togglePanel("files");
   assert.equal(f.node("panel").hidden, true);
+});
+
+test("the agent drawer's list keeps its rows' height and scrolls, its places and settings under it", async () => {
+  const f = await fixture();
+  f.node("sidebar").hidden = true;
+  const drawer = Object.create(f.SidePeek.prototype);
+  drawer.rows = { agents: Array.from({ length: 30 }, (_, i) => ({ terminal: `app:t${i}`, address: `t${i}`, title: `Task ${i}`, stage: "idle", status: "idle" })) };
+  drawer.update = null;
+  const parent = new Map();
+  const seen = [];
+  const visit = (el, up) => {
+    parent.set(el, up);
+    seen.push(el);
+    for (const [, ...args] of el.made) for (const child of args.flat()) if (child?.made) visit(child, el);
+  };
+  visit(drawer.render(), null);
+  const has = (el, name) => el.made.some(([method]) => method === name);
+  const body = seen.find((el) => el.made.some(([method, id]) => method === "id" && id === "side-peek-body"));
+  assert.ok(has(body, "overflow_y_scroll") && has(body, "max_h"), "the list scrolls within the drawer's height");
+  let row = seen.find((el) => el.made.some(([method, id]) => method === "id" && id === "peek-app:t29"));
+  assert.ok(row, "the last agent is listed");
+  while (parent.get(row) !== body) row = parent.get(row);
+  assert.ok(has(row, "flex_none"), "its rows are never squeezed into that height");
 });

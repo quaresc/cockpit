@@ -530,6 +530,11 @@ fn codex_subagent(meta: &Value) -> bool {
     meta["source"].get("subagent").is_some()
 }
 
+/// Whether a rollout is a conversation of its own, not a session Codex started itself.
+pub fn codex_own(path: &Path) -> bool {
+    codex_meta(path).is_some_and(|meta| !codex_subagent(&meta))
+}
+
 /// Thread names Codex keeps beside its sessions, by session id; the latest wins.
 fn codex_titles() -> HashMap<String, String> {
     let text = std::fs::read_to_string(codex_home().join("session_index.jsonl")).unwrap_or_default();
