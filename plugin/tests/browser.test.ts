@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { openUrl } from '../hooks/browser'
+import { browse, openUrl } from '../hooks/browser'
 import { present } from '../hooks/show'
 
 const HOME = 'C:/Users/me'
@@ -44,12 +44,31 @@ test('Windows opens a web link and a cockpit page with rundll32, and no uname', 
 
 test('Windows refuses anything that could start a program', async () => {
   const { $, ran } = fake(WINDOWS)
-  const targets = ['C:/Windows/System32/calc.exe', 'file:///C:/x.html', 'ms-settings:display', `${HOME}/evil.html`, `${HOME}/.cache/cockpit/show/../x.html`, `${HOME}/.cache/cockpit/show/x.hta`]
+  const cache = `${HOME}/.cache/cockpit`
+  const targets = [
+    'C:/Windows/System32/calc.exe',
+    'C:/x.exe?https://example.com',
+    'file:///C:/x.html',
+    'ms-settings:display',
+    `${HOME}/evil.html`,
+    `${cache}/evil/x.html`,
+    `${cache}/show/../x.html`,
+    `${cache}/show/x.hta`,
+    `${cache}/show/x.html.exe`,
+  ]
   for (const target of targets) {
     const refused = await openUrl($, target).then(() => '', (error: Error) => error.message)
     expect(refused).toContain('not a web link or a cockpit page')
   }
   expect(ran).toEqual([])
+})
+
+// Before any other test that loads the config, which is kept for a while.
+test('Windows opens a page itself even with the herdr plugin there', async () => {
+  const { $, ran } = fake(WINDOWS)
+  const withHerdr = { ...$, fs: { ...$.fs, stat: async () => ({}) }, session: { id: async () => 's1' } } as unknown as typeof $
+  await browse(withHerdr, PAGE)
+  expect(ran).toEqual([['rundll32', 'url.dll,FileProtocolHandler', PAGE]])
 })
 
 test('elsewhere the opener is as uname says', async () => {
@@ -58,8 +77,13 @@ test('elsewhere the opener is as uname says', async () => {
   expect(ran).toEqual([['uname'], ['xdg-open', 'https://example.com']])
 })
 
+const spec = { title: 'Quota', at: 0, placement: 'browser' as const, blocks: [{ type: 'markdown', text: 'hi' }] }
+
+test('a page that opens says so', async () => {
+  expect(await present(fake(WINDOWS).$, 'quota', spec, undefined)).toEqual({ result: 'Opened the quota page in the browser beside this session.' })
+})
+
 test('a page that does not open is a message with its path, not a throw', async () => {
-  const spec = { title: 'Quota', at: 0, placement: 'browser' as const, blocks: [{ type: 'markdown', text: 'hi' }] }
   const rejects = fake(WINDOWS, () => {
     throw new Error('cannot start rundll32')
   })

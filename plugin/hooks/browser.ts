@@ -26,6 +26,8 @@ export async function openUrl($: $, url: string) {
 // A page beside the conversation, in terminal-browser right of this session's pane: an agent's browser views. browse.sh
 // falls back to the default browser without terminal-browser. `size` is the share of the pane a new split takes.
 export async function browse($: $, url: string, options: { size?: number; reload?: boolean } = {}) {
+  // browse.sh falls back to xdg-open, which Windows lacks, and still exits 0.
+  if (await isWindows($)) return openUrl($, url)
   const { herdrPluginRoot } = await loadConfig($)
   if (!herdrPluginRoot) return openUrl($, url)
   const flags = [...(options.size ? ['--size', String(options.size)] : []), ...(options.reload ? ['--reload'] : [])]
