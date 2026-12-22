@@ -2,15 +2,17 @@
 // span, becomes a Markdown link (a path as `file://`), and the images it names are listed to be drawn under it.
 
 const SEGMENT = String.raw`[\w.@+%~-]+`;
-// A path starts at ~ or /, has two segments at least (so a slash command is none), and may end with :<line>.
-const PATH = String.raw`(?:~|\/${SEGMENT})(?:\/${SEGMENT})+(?::\d+)?`;
+// A path starts at ~, /, a drive or a UNC share; slash commands are excluded and :<line> is optional.
+const NATIVE = String.raw`(?:[A-Za-z]:[\\/]|\\\\${SEGMENT}\\)${SEGMENT}(?:[\\/]${SEGMENT})+`;
+const PATH = String.raw`(?:${NATIVE}|(?:~|\/${SEGMENT})(?:\/${SEGMENT})+)(?::\d+)?`;
 const BARE_PATH = new RegExp(String.raw`(?<![\w:/.~@%+\-\]])${PATH}`, "g");
 const BARE_URL = /(?<![\w/])https?:\/\/[^\s<>()[\]`"']+/g;
 const ONLY_PATH = new RegExp(String.raw`^${PATH}\/?$`);
 const ONLY_URL = /^https?:\/\/\S+$/;
-const IMAGE = new RegExp(String.raw`(?<![\w:/.~@%+\-])(?:~|\/${SEGMENT})(?:\/${SEGMENT})*\.(?:png|jpe?g|gif|webp)(?![\w.])`, "gi");
-// What Markdown already holds as code or links is left as it is.
-const KEPT = /(`[^`\n]+`|\[[^\]\n]*\]\([^)\n]*\)|<[a-z][a-z0-9+.-]*:[^>\s]+>)/i;
+const IMAGE = new RegExp(String.raw`(?<![\w:/.~@%+\-])(?:${NATIVE}|(?:~|\/${SEGMENT})(?:\/${SEGMENT})*)\.(?:png|jpe?g|gif|webp)(?![\w.])`, "gi");
+// What Markdown already holds as code or links is left as it is. No part reads past the next bracket it could start
+// on, so a line full of `[`, `[x](` or `<a:` takes one pass rather than one per bracket.
+const KEPT = /(`[^`\n]+`|\[[^[\]\n]*\]\([^)[\]\n]*\)|<[a-z][a-z0-9+.-]*:[^<>\s]+>)/i;
 // Sentence punctuation after a path or a URL is not part of it.
 const TRAILING = /[.,;:!?'"]+$/;
 
@@ -20,13 +22,17 @@ const cut = (s) => {
 };
 
 /** The link a path or URL opens: the URL itself, or the path as `file://`. */
-export const linkOf = (target) => (ONLY_URL.test(target) ? target : `file://${encodeURI(target)}`);
+export const linkOf = (target) => {
+  if (ONLY_URL.test(target)) return target;
+  const path = /^[A-Za-z]:[\\/]|^\\\\/.test(target) ? target.replace(/\\/g, "/") : target;
+  return `file://${/^[A-Za-z]:\//.test(path) ? "/" : ""}${encodeURI(path)}`;
+};
 
 /** The path a `file://` link opens, or null for any other link. */
 export function pathOf(url) {
   if (!String(url ?? "").startsWith("file://")) return null;
   try {
-    return decodeURI(url.slice(7));
+    return decodeURI(url.slice(7)).replace(/^\/(?=[A-Za-z]:\/)/, "");
   } catch {
     return url.slice(7);
   }
@@ -41,9 +47,23 @@ export function fileAndLine(path) {
 /** `~/x` as the absolute path under `home`. */
 export const expand = (path, home) => (path.startsWith("~/") ? `${home}${path.slice(1)}` : path);
 
+/** The texts linked lately: a chat draws the same messages on every frame. */
+const LINKED = new Map();
+const LINKED_MAX = 600;
+
 /** Markdown with its bare URLs and paths as links, and a code span holding only one wrapped in a link. */
 export function linkify(text) {
-  return String(text ?? "")
+  const source = String(text ?? "");
+  const known = LINKED.get(source);
+  if (known !== undefined) return known;
+  const out = linked(source);
+  if (LINKED.size >= LINKED_MAX) LINKED.delete(LINKED.keys().next().value);
+  LINKED.set(source, out);
+  return out;
+}
+
+function linked(source) {
+  return source
     .split(KEPT)
     .map((part, i) => {
       if (i % 2 === 1) {
@@ -69,7 +89,7 @@ export function imagesIn(text, home, max = 6) {
   const out = [];
   for (const m of String(text ?? "").matchAll(IMAGE)) {
     const path = expand(m[0], home);
-    if (path.startsWith("/") && !out.includes(path)) out.push(path);
+    if ((path.startsWith("/") || /^[A-Za-z]:[\\/]|^\\\\/.test(path)) && !out.includes(path)) out.push(path);
     if (out.length >= max) break;
   }
   return out;

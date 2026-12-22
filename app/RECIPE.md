@@ -1,13 +1,13 @@
 # Cockpit
 
-See every coding agent you are running and what it is working on, and answer the ones waiting for you without
-leaving what you are doing. Each agent is shown with its ticket, PR and CI run; your inbox, runbooks and meetings
-are one key away.
+The most complete workspace for software engineers: chat with every coding agent you run, review their work and
+ship it, all in one window. Each agent is shown with its ticket, PR and CI run; your inbox, runbooks and meetings are
+one key away.
 
 ![Cockpit](preview.png)
 
-The preview shows the real window on demo data: an agent with its page in the Chromium side browser, the inbox, and
-the links of its session from the status bar.
+The preview draws each part of the window on demo data: the unified chat, review, the side browser, runbooks,
+routines, the inbox, charts, quota limits and the links bar.
 
 Works with Claude Code, Codex and the other agents Herdr runs. The layout needs the
 [cockpit](https://github.com/quaresc/cockpit) app for its data; without it, Home shows how to install it.

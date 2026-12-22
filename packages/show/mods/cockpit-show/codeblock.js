@@ -45,15 +45,26 @@ export function segments(text) {
   return out.filter((s) => s.text.trim() !== "");
 }
 
-/** Text size and line height of a code block, in pixels. */
+/** Text size of a code block and the line height Herdr's editor gives that size, in pixels. */
 const SIZE = 12;
-const LINE = 18;
+const LINE = 19;
 /** The tallest a block grows before it scrolls, in lines. */
 const MAX_LINES = 40;
+/** The lines Herdr's editor keeps free under its last one at least: three, and one for rounding. */
+const SLACK_LINES = 4;
+
+/**
+ * The height of a block's lines and of the editor drawing them. Herdr's editor scrolls half its own height past its
+ * last line: one twice as tall as its lines, cut at their height, has nowhere to scroll, so the wheel moves the page.
+ */
+export function heights(count) {
+  const shown = Math.min(MAX_LINES, count) * LINE;
+  return { shown, editor: count > MAX_LINES ? shown : Math.max(shown * 2, shown + SLACK_LINES * LINE) };
+}
 
 /** The block's lines as plain text, while its editor is not there. */
 function plainLines(text) {
-  return v_flex().children(text.split("\n").map((line) => div().whitespace_nowrap().child(line.replace(/\t/g, "    ") || " ")));
+  return v_flex().children(text.split("\n").map((line) => div().h(LINE).whitespace_nowrap().child(line.replace(/\t/g, "    ") || " ")));
 }
 
 /**
@@ -70,14 +81,14 @@ export class CodeBlocks {
   view(id, lang, text, k) {
     this.drawn.add(id);
     const got = this.made.get(id);
-    const lines = Math.min(MAX_LINES, text.split("\n").length);
     const box = div().w_full().px(12).py(10).font_family("JetBrains Mono").text_size(SIZE).text_color(k.foreground);
     if (got?.state) {
       if (got.text !== text) {
         got.state.set_value(text);
         got.text = text;
       }
-      return box.h(lines * LINE + 20).child(Editor.new(got.state).size_full());
+      const { shown, editor } = heights(text.split("\n").length);
+      return box.child(div().w_full().h(shown).overflow_hidden().child(Editor.new(got.state).w_full().h(editor)));
     }
     if (!got) this.wanted.set(id, { lang, text });
     return box.id(`${id}-lines`).overflow_x_scroll().child(plainLines(text));
@@ -111,10 +122,13 @@ export class CodeBlocks {
     return any;
   }
 
-  /** Releases the editors of blocks the last frame did not draw, and starts counting the next frame's. */
-  sweep() {
+  /**
+   * Releases the editors of blocks the last frame did not draw, and starts counting the next frame's. With `keep`, the
+   * blocks it says yes to stay instead: a view that draws only what changed does not draw every block each frame.
+   */
+  sweep(keep = null) {
     for (const [id, got] of this.made) {
-      if (this.drawn.has(id)) continue;
+      if (keep ? keep(id) : this.drawn.has(id)) continue;
       got.state?.release();
       this.made.delete(id);
     }

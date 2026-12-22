@@ -11,7 +11,7 @@ import * as hub from "./hub.js";
 import { take } from "./person.js";
 import { sharing } from "./feed.js";
 import { openCode } from "./code.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Badge, Button, Kbd, Tabs, Empty, Toaster, Spinner, Overline, openMenu } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Badge, Button, Kbd, Tabs, Empty, Toaster, Spinner, Overline, openMenu, keysIn } from "./ui.js";
 import { Pills } from "./pills.js";
 import { where } from "./projects.js";
 import { DiffView } from "./diff.js";
@@ -567,7 +567,7 @@ export default class Review {
   header(k, narrow) {
     const m = this.model;
     const about = m?.about ?? {};
-    const name = m?.name ?? (this.repo ? this.repo.split("/").pop() : "Review");
+    const name = m?.name ?? (this.repo ? this.repo.split(/[\\/]/).pop() : "Review");
     const facts = [
       about.branch,
       this.scope !== "uncommitted" && about.base ? `→ ${about.base}` : null,
@@ -587,7 +587,7 @@ export default class Review {
     const repos = this.fixed ? [] : this.repos();
     const current = repos.find((r) => r.path === this.reviewed() || r.path === this.repo)?.path ?? this.repo;
     const pills = repos.length > 1
-      ? Pills("review-repo", repos.map((r) => ({ value: r.path, label: r.name ?? r.path.split("/").pop(), tooltip: r.path })), current, (path, cx) => this.pick(path, cx)).flex_none().px(12).pb(6)
+      ? Pills("review-repo", repos.map((r) => ({ value: r.path, label: r.name ?? r.path.split(/[\\/]/).pop(), tooltip: r.path })), current, (path, cx) => this.pick(path, cx)).flex_none().px(12).pb(6)
       : null;
     const pr = about.pr;
     const elsewhere = this.elsewhere();
@@ -614,10 +614,11 @@ export default class Review {
     const hints = this.diff.composer ? [["⏎", "add"], ["esc", "cancel"]] : [["j/k", "line"], ["c", "comment"], ["e", "edit file"], ["s", "split"], ["w", "walkthrough"]];
     // Cockpit puts its keys on the buttons; Cockpit Chat keeps them in the tooltips alone.
     const chat = layoutName() === "cockpit-chat";
-    const withKey = (text, key) => (chat ? `${text}  ${key}` : text);
+    const withKey = (text, key) => (chat ? `${text}  ${keysIn(key)}` : text);
     return h_flex().h(48).flex_none().px(12).gap(10).items_center().border_t_1().border_color(k.border)
-      .when(!narrow && !chat, (e) => e.children(hints.map(([key, what]) => h_flex().flex_none().gap(4).items_center().text_size(TEXT.xs).text_color(k.mutedFg).child(Kbd(key)).child(what))))
-      .child(div().flex_1())
+      // The hints take what the buttons leave and are cut at its edge, so Clear, To and Submit always fit.
+      .child(h_flex().flex_1().min_w(0).overflow_hidden().gap(10).items_center()
+        .when(!narrow && !chat, (e) => e.children(hints.map(([key, what]) => h_flex().flex_none().gap(4).items_center().text_size(TEXT.xs).text_color(k.mutedFg).child(Kbd(key)).child(what)))))
       .when(n > 0, (e) => e.child(Button("review-clear", { label: "Clear", icon: narrow ? "trash" : undefined, size: narrow ? "icon-sm" : "sm", variant: "ghost", tooltip: narrow ? "Clear the comments" : undefined, onClick: (_e, cx) => {
         const kept = this.diff.comments;
         this.diff.comments = [];

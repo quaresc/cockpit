@@ -11,12 +11,13 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, InputState, TextView, h_resizable, resizable_panel, Input } from "gpui-base";
 import * as base from "gpui-base";
-import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, run, panes, home, shared, setShared, appHome, focused, layout } from "herdr";
+import { exec, readTextFile, writeTextFile, watchFolder, theme, settings, props, run, panes, home, shared, setShared, appHome, focused, layout, window as win } from "herdr";
 import * as hub from "./hub.js";
 import { take } from "./person.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Button, TextField, Toaster, Toggle, Skeleton, Empty, openMenu } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Button, TextField, Toaster, Toggle, Skeleton, Empty, openMenu, keysIn, ownKey, ownKeystroke } from "./ui.js";
 import { layoutName, CHAT_SUBJECT } from "./screens.js";
 import { lent, panelOpen } from "./commands.js";
+import { keyFor, keyText } from "./keymap.js";
 import { findNode, openPanel, closePanel } from "./status.js";
 import { LANG } from "./codeblock.js";
 import { editor as editorName, editorLabel } from "./editor.js";
@@ -38,8 +39,9 @@ const tilde = (p) => {
   const h = home();
   return p?.startsWith(`${h}/`) ? `~${p.slice(h.length)}` : p;
 };
-const dirOf = (p) => p.replace(/\/[^/]*$/, "");
-const nameOf = (p) => p.slice(p.lastIndexOf("/") + 1);
+const filePath = (p) => win()?.platform === "windows" ? p.replace(/\\/g, "/") : p;
+const dirOf = (p) => p.replace(/\/[^/]*$/, (_part, at) => at === 0 || (at === 2 && /^[A-Za-z]:/.test(p)) ? "/" : "");
+const nameOf = (p) => p.split(/[\\/]/).pop();
 const mono = () => settings().font_family ?? "Menlo";
 
 /** Where the reading layout's side panel keeps the file it shows: {file, line, col, temporary, terminal, at, back}. */
@@ -59,6 +61,7 @@ export const REVEAL = "cockpit.files.reveal";
  * reuses; `line` and `col` put the cursor there.
  */
 export async function openCode(file, { terminal, line, col, temporary = false } = {}) {
+  file = filePath(file);
   const all = panes();
   // Beside the given agent, else beside the terminal of the tab in view (the editor itself may have the focus).
   const here = focused()?.tab ?? null;
@@ -77,7 +80,9 @@ export async function openCode(file, { terminal, line, col, temporary = false } 
   if (open && all.some((p) => p.pane === open)) return setShared(CODE_NEXT, { ...spec, tab });
   const args = { direction: "right", ...(beside ? { pane: beside.pane } : {}), mod: MOD, props: { app: "code", file, line, col, terminal: terminal ?? beside?.terminal, tab } };
   // Through herdr-app, which answers with the new pane: run() gives nothing back.
-  const r = await exec("env", [`HERDR_APP_HOME=${appHome()}`, `${home()}/.local/bin/herdr-app`, "do", "pane.split", JSON.stringify(args)]).catch(() => null);
+  const windows = win()?.platform === "windows";
+  const split = ["do", "pane.split", JSON.stringify(args)];
+  const r = await (windows ? hub.cockpit(["app", ...split]) : exec("env", [`HERDR_APP_HOME=${appHome()}`, `${home()}/.local/bin/herdr-app`, ...split])).catch(() => null);
   const made = r?.code === 0 ? JSON.parse(r.stdout || "{}").pane : null;
   if (!made) run("pane.split", args);
   else if (tab) setShared(SHOWN, { ...(shared(SHOWN) ?? {}), [tab]: made });
@@ -87,7 +92,7 @@ export async function openCode(file, { terminal, line, col, temporary = false } 
 export async function openOutside(file, line = null) {
   const name = await editorName();
   const at = ["code", "cursor", "windsurf"].includes(name) ? ["-g", `${file}${line ? `:${line}` : ""}`] : [file];
-  const r = await exec(name, at).catch(() => null);
+  const r = await hub.execCommand(name, at).catch(() => null);
   if (r?.code !== 0) await exec("open", [file]).catch(() => null);
 }
 
@@ -113,7 +118,7 @@ export default class Code {
     this.key = this.panel ? "panel" : `pane:${this.tab ?? "none"}`;
     this.shownAt = this.panel ? null : `${shared(CODE_NEXT)?.at}|${shared(CODE_NEXT)?.file}`;
     this.docs = new Map();
-    this.tabs = (shared(TABS)?.[this.key] ?? []).filter((t) => t?.file).map((t) => ({ file: t.file, temporary: Boolean(t.temporary) }));
+    this.tabs = (shared(TABS)?.[this.key] ?? []).filter((t) => t?.file).map((t) => ({ file: filePath(t.file), temporary: Boolean(t.temporary) }));
     this.active = this.tabs.length ? this.tabs[this.tabs.length - 1].file : null;
     if (!this.panel && given.file) this.add({ file: given.file, line: given.line ?? null, col: given.col ?? null, temporary: false });
     this.toasts = new Toaster();
@@ -148,6 +153,7 @@ export default class Code {
 
   /** Opens a file in a tab: the temporary tab takes a temporary open; a file already open is shown and kept. */
   add({ file, line = null, col = null, temporary = false }) {
+    file = filePath(file);
     const at = this.tabs.findIndex((t) => t.file === file);
     if (at >= 0) {
       if (!temporary) this.tabs[at].temporary = false;
@@ -313,10 +319,12 @@ export default class Code {
     cx.spawn(async () => {
       let dir = dirOf(d.file);
       for (let i = 0; i < 5 && dir; i++, dir = dirOf(dir)) {
-        const text = await readTextFile(`${dir}/.editorconfig`).catch(() => null);
-        const found = text ? editorconfig(text, d.file.slice(dir.length + 1)) : null;
+        const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+        const text = await readTextFile(`${prefix}.editorconfig`).catch(() => null);
+        const found = text ? editorconfig(text, d.file.slice(prefix.length)) : null;
         if (found) return d.code?.set_tab_size?.(Math.max(1, Math.min(16, found.size ?? 2)), Boolean(found.tabs));
         if (text && /^\s*root\s*=\s*true/m.test(text)) return;
+        if (dirOf(dir) === dir) return;
       }
     });
   }
@@ -348,7 +356,10 @@ export default class Code {
           while (this.watching === dirs) {
             const changed = await watchFolder(dir);
             // macOS reports /tmp paths as /private/tmp: compare without it.
-            const bare = (p) => p.replace(/^\/private(?=\/)/, "");
+            const bare = (p) => {
+              const path = filePath(p).replace(/^\/private(?=\/)/, "");
+              return win()?.platform === "windows" ? path.toLowerCase() : path;
+            };
             if (this.watching !== dirs) return;
             for (const d of this.docs.values()) {
               if (dirOf(d.file) !== dir || this.saving === d.file || !changed.some((p) => bare(p) === bare(d.file) || bare(p) === bare(dir))) continue;
@@ -529,7 +540,7 @@ export default class Code {
 
   /** A key the editor's own typing gets help with: true when it was handled here. */
   typing(e, d) {
-    const k = e.keystroke;
+    const k = ownKeystroke(e.keystroke);
     if (!d?.code || d.readonly || !d.code.selected_range || !d.code.set_selected_range) return false;
     const sel = d.code.selected_range();
     const ch = e.key;
@@ -639,7 +650,7 @@ export default class Code {
   // Keys and commands
 
   key(e, cx) {
-    const k = e.keystroke;
+    const k = ownKeystroke(e.keystroke);
     const d = this.current();
     if (k === "cmd-s" || k === "ctrl-s") return this.save(cx), true;
     if (k === "cmd-f") return this.openFind(cx), true;
@@ -678,13 +689,9 @@ export default class Code {
     else if ((f = arg("code:others:"))) this.closeOthers(f, cx);
     else if (c === "code:saved") this.closeSaved(cx);
     else if ((f = arg("code:pin:"))) this.pin(f, cx);
-    else if ((f = arg("code:copy:"))) this.copyText(f);
+    else if ((f = arg("code:copy:"))) cx.write_to_clipboard(f);
     else if ((f = arg("code:outside:"))) this.outside(f);
     cx.notify();
-  }
-
-  copyText(text) {
-    exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "copy", text]).catch(() => {});
   }
 
   outside(file) {
@@ -782,7 +789,7 @@ export default class Code {
             .justify_center()
             .rounded(RADIUS.sm)
             .hover((s) => s.bg(k.muted))
-            .tooltip(d?.dirty ? "Unsaved: close" : "Close  ⌘W")
+            .tooltip(d?.dirty ? "Unsaved: close" : `Close  ${ownKey("cmd-w")}`)
             .on_click((_e, cx) => {
               cx.stop_propagation();
               this.closeTab(t.file, cx);
@@ -826,10 +833,10 @@ export default class Code {
         ),
       )
       .when(!narrow, (e) => e.child(h_flex().gap(4).items_center().text_size(TEXT.xs).text_color(k.mutedFg).child("Wrap").child(Toggle("code-wrap", this.wrap, (cx) => this.toggleWrap(cx), { tooltip: "Wrap long lines" }))))
-      .child(Button("code-find", { icon: "search", variant: this.finding ? "secondary" : "ghost", size: "icon-sm", tooltip: "Find  ⌘F", onClick: (_e, cx) => (this.finding ? this.closeFind(cx) : this.openFind(cx)) }))
-      .when(md, (e) => e.child(Button("code-md", { icon: d.mdMode === "preview" ? "pencil" : "eye", variant: "ghost", size: "icon-sm", tooltip: `${{ split: "Side by side", preview: "Preview", edit: "Source" }[d.mdMode]}  ⌘⇧V`, onClick: (_e, cx) => ((d.mdMode = MD_NEXT[d.mdMode]), cx.notify()) })))
-      .child(Button("code-ask", { icon: "message-square", variant: this.asking ? "secondary" : "ghost", size: "icon-sm", tooltip: "Ask the agent about this file, or the lines selected  ⌘⇧A", onClick: (_e, cx) => (this.asking ? ((this.asking = false), cx.notify()) : this.askAbout(cx)) }))
-      .child(Button("code-save", { label: this.saving ? "Saving…" : "Save", size: "sm", variant: d?.dirty ? "default" : "ghost", disabled: !d?.dirty || d?.readonly, tooltip: "Save  ⌘S", onClick: (_e, cx) => this.save(cx) }))
+      .child(Button("code-find", { icon: "search", variant: this.finding ? "secondary" : "ghost", size: "icon-sm", tooltip: `Find  ${ownKey("cmd-f")}`, onClick: (_e, cx) => (this.finding ? this.closeFind(cx) : this.openFind(cx)) }))
+      .when(md, (e) => e.child(Button("code-md", { icon: d.mdMode === "preview" ? "pencil" : "eye", variant: "ghost", size: "icon-sm", tooltip: `${{ split: "Side by side", preview: "Preview", edit: "Source" }[d.mdMode]}  ${ownKey("cmd-shift-v")}`, onClick: (_e, cx) => ((d.mdMode = MD_NEXT[d.mdMode]), cx.notify()) })))
+      .child(Button("code-ask", { icon: "message-square", variant: this.asking ? "secondary" : "ghost", size: "icon-sm", tooltip: `Ask the agent about this file, or the lines selected  ${ownKey("cmd-shift-a")}`, onClick: (_e, cx) => (this.asking ? ((this.asking = false), cx.notify()) : this.askAbout(cx)) }))
+      .child(Button("code-save", { label: this.saving ? "Saving…" : "Save", size: "sm", variant: d?.dirty ? "default" : "ghost", disabled: !d?.dirty || d?.readonly, tooltip: `Save  ${ownKey("cmd-s")}`, onClick: (_e, cx) => this.save(cx) }))
       .child(Button("code-close", { icon: "x", variant: "ghost", size: "icon-sm", tooltip: "Close the editor", onClick: () => this.closePane() }));
   }
 
@@ -897,7 +904,7 @@ export default class Code {
         h_flex()
           .gap(4)
           .items_center()
-          .child(Button("code-find-more", { icon: this.replacing ? "chevron-down" : "chevron-right", variant: "ghost", size: "icon-sm", tooltip: "Replace  ⌘⌥F", onClick: (_e, cx) => ((this.replacing = !this.replacing), cx.notify()) }))
+          .child(Button("code-find-more", { icon: this.replacing ? "chevron-down" : "chevron-right", variant: "ghost", size: "icon-sm", tooltip: `Replace  ${ownKey("cmd-alt-f")}`, onClick: (_e, cx) => ((this.replacing = !this.replacing), cx.notify()) }))
           .child(
             field(this.find, missed, [
               div().flex_none().max_w(90).truncate().px(4).text_size(TEXT.xs).font_family(mono()).text_color(missed ? k.destructive : k.mutedFg).child(words),
@@ -906,7 +913,7 @@ export default class Code {
               flag("code-find-re", ".*", "regex", "A pattern"),
             ]),
           )
-          .child(Button("code-find-up", { icon: "arrow-up", variant: "ghost", size: "icon-sm", tooltip: "Previous  ⇧⏎", onClick: (_e, cx) => (this.findStep(-1, cx), cx.notify()) }))
+          .child(Button("code-find-up", { icon: "arrow-up", variant: "ghost", size: "icon-sm", tooltip: keysIn("Previous  ⇧⏎"), onClick: (_e, cx) => (this.findStep(-1, cx), cx.notify()) }))
           .child(Button("code-find-down", { icon: "arrow-down", variant: "ghost", size: "icon-sm", tooltip: "Next  ⏎", onClick: (_e, cx) => (this.findStep(1, cx), cx.notify()) }))
           .child(Button("code-find-close", { icon: "x", variant: "ghost", size: "icon-sm", tooltip: "Close  esc", onClick: (_e, cx) => this.closeFind(cx) })),
       )
@@ -999,7 +1006,7 @@ export default class Code {
   statusRow(k, d) {
     const f = d.facts;
     const lang = d.ext ? (LANG[d.ext] ?? d.ext) : "";
-    const [words, color] = d.dirty ? ["Unsaved · ⌘S", k.warning] : d.readonly ? ["Read-only", k.mutedFg] : MD.test(d.file) && d.mdMode === "preview" ? ["Markdown preview", k.mutedFg] : ["", k.mutedFg];
+    const [words, color] = d.dirty ? [`Unsaved · ${ownKey("cmd-s")}`, k.warning] : d.readonly ? ["Read-only", k.mutedFg] : MD.test(d.file) && d.mdMode === "preview" ? ["Markdown preview", k.mutedFg] : ["", k.mutedFg];
     return h_flex()
       .h(22)
       .flex_none()
@@ -1016,7 +1023,7 @@ export default class Code {
   }
 
   body(k, d) {
-    if (!d) return Empty({ icon: "file-text", title: "No file open", description: this.panel ? "Click a file in Files, or press ⌘P to go to one." : "No file given." });
+    if (!d) return Empty({ icon: "file-text", title: "No file open", description: this.panel ? `Click a file in Files${keyFor("cockpit.goto") ? `, or press ${keyText(keyFor("cockpit.goto"))} to go to one` : ""}.` : "No file given." });
     if (d.error === "gone") return Empty({ icon: "file-text", title: "This file is no longer there", description: tilde(d.file), action: Button("code-gone", { label: "Close", variant: "outline", size: "sm", onClick: (_e, cx) => this.closeTab(d.file, cx, true) }) });
     if (d.error === "binary") return Empty({ icon: "image", title: "A binary file", description: "There is no text to show." });
     if (!d.code) return v_flex().flex_1().p(16).gap(10).children([0.6, 0.85, 0.45, 0.7, 0.5].map((w) => Skeleton({ w: `${w * 100}%`, h: 12 })));

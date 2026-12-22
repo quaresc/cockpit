@@ -89,11 +89,13 @@ async function fixture(stdout = JSON.stringify(REPORT), answers = null, { entry 
       readTextFile: async (path) => state.files[path] ?? null,
       exec: async (...args) => (executed.push(args), { code: 0, stdout: "", stderr: "" }),
       window: () => ({ platform: "macos" }),
+      keys: () => [{ section: "layout:cockpit", keys: "cmd-shift-p", action: "cockpit.palette" }],
       theme: () => ({ foreground: "#eeeeee", muted: "#aaaaaa", dim: "#888888", background: "#101010", border: "#333333", hover: "#222222", accent: "#5555ff", ansi1: "#ff0000", ansi2: "#00ff00" }),
     },
     "gpui-kit": { ...d.primitives },
     "gpui-base": { ...d.primitives, InputState: { new: (o) => input(o) }, Input: { new: (s) => Object.assign(d.element("input"), { state: s }) } },
     "./hub.js": {
+      execCommand: async (...args) => (executed.push(args), { code: 0, stdout: "", stderr: "" }),
       cockpit: async (args) => (ran.push(args), answers ? answers.shift()(args) : { code: 0, stdout, stderr: "" }),
       act: async (...args) => {
         acts.push(args);

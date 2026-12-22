@@ -1,13 +1,13 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register, SessionStartInput } from 'claude-code'
 
 import { activityOf, logActivity } from './activity'
 import { maybeBrief } from './brief'
 import { processRequests, refreshCi } from './ci'
 import { recordCost, startCosts } from './costs'
 import { DRAWING_SECTION, type Turn, artifactRefusal, freshTurn, nextTurn, pageRefusal, subagentTurn } from './drawing'
-import { forgetFacts, reportFacts } from './facts'
-import { cacheDir, home, loadConfig } from './config'
+import { forgetFacts, reportFacts, startFacts } from './facts'
+import { cacheDir, home, loadConfig, todoAdded, todoItems } from './config'
 import { refreshMail } from './mail'
 import { CHANGES_SPEC, CHANGES_TOOL_FULL, HEALTH_SPEC, HEALTH_TOOL_FULL, READ_SPEC, READ_TOOL_FULL, SEARCH_SPEC, SEARCH_TOOL_FULL, changesArgs, find, healthArgs, readArgs, searchArgs } from './find'
 import { refreshLinks, refreshViews, renderFooter } from './footer'
@@ -20,7 +20,7 @@ import { registerSettings, registerSettingsCommand } from './settings'
 import { SHOW_SPEC, SHOW_TOOL_FULL, collectAnswers, commandsOf, isBlueprintFile, refreshSources, show } from './show'
 import { clearRows, closeIdleBrowsers, notifyFinished, reportSide, reportUsage } from './sidebar'
 import { checkUpdate, forget, heartbeat } from './upkeep'
-import { branchOf, seedWork, trackWork } from './work'
+import { branchOf, noteBranch, seedWork, trackWork } from './work'
 
 const links = atom({ plugin: 'cockpit', key: 'links' } as const, null)
 const sidePage = atom({ plugin: 'cockpit', key: 'sidePage' } as const, null)
@@ -46,95 +46,31 @@ const stopTimers = () => {
   timers = []
 }
 
+// How the session started: a /clear raises no session.start, so its work starts again from this under the new session.
+let started: SessionStartInput | undefined
+// Whether /todo is cockpit's: a user's own /todo command or skill keeps the name, and theirs runs.
+let ownsTodo = false
+
 export const register: Register = on => {
   registerSettings(on)
 
   on('session.start', async ($, e, next) => {
-    stopTimers()
-    const every = (ms: number, fn: () => void) => void timers.push($.clock.every(ms, fn))
-    await Promise.all([REPORT_SPEC, SHOW_SPEC, SEARCH_SPEC, CHANGES_SPEC, READ_SPEC, HEALTH_SPEC].map(spec => $.tool.register(spec).catch(() => undefined)))
-    await exportAppPane($).catch(() => undefined)
-    // A background session only needs the tools: the session at the prompt refreshes and reports for it.
-    if (await setBackground($, e.isInteractive)) return next(e)
-    const fetches = !isBackgroundJob()
-    const fetch = (ms: number, fn: () => void) => fetches && every(ms, fn)
-    await Promise.all([
-      $.command.register({ name: 'todo', description: 'Add to the to-do list in the herdr to-do space; alone, list it', argumentHint: '[text]' }),
-      registerSettingsCommand($),
-    ])
-    // The session starts without waiting on these: the cost baseline and the checkout lookup run git and engine calls.
-    void startCosts($).catch(() => undefined)
-    const seeded = seedWork($, e.cwd).catch(() => undefined)
-    fetch(60_000, () => void refreshMail($).catch(() => undefined))
-    fetch(60_000, () => void refresh($, false).then(() => maybeBrief($)).catch(() => undefined))
-    fetch(60_000, () => void refreshCi($).catch(() => undefined))
-    fetch(60_000, () => void refreshMeetings($).catch(() => undefined))
-    fetch(60_000, () => void refreshMonitor($).catch(() => undefined))
-    if (fetches) void refreshMeetings($).catch(() => undefined)
-    // A view hidden with q in its pane, or closed with herdr, turns its chip quiet within a few seconds.
-    every(3_000, () => void refreshViews($).catch(() => undefined))
-    every(10_000, () => void reportSide($).catch(() => undefined))
-    every(60_000, () => void closeIdleBrowsers($).catch(() => undefined))
-    // An answer given in a pane reaches the session as the person's next message.
-    every(2_000, () => void $.session.id().then(id => collectAnswers($, id)).catch(() => undefined))
-    // A chart or table with a Metabase or Datadog source refreshes while its pane is open.
-    fetch(15_000, () => void $.session.id().then(id => refreshSources($, id)).catch(() => undefined))
-    // Requests wait on this: a mail opened before it was read ahead loads as soon as a session takes it.
-    fetch(1_000, () => void processRequests($, () => void refreshCi($, true).catch(() => undefined)))
-    // An action anywhere (the inbox, the hub, a notification) touches refresh-request: what this session fetches follows
-    // within seconds instead of at its next minute.
-    let askedSeen = Date.now()
-    fetch(3_000, () =>
-      void cacheDir($)
-        .then(dir => $.fs.stat(`${dir}/refresh-request`))
-        .then(st => {
-          if (st.mtimeMs <= askedSeen) return
-          askedSeen = st.mtimeMs
-          void refreshMail($, true).catch(() => undefined)
-          void refresh($, true).catch(() => undefined)
-        })
-        .catch(() => undefined),
-    )
-    const beat = async () => {
-      const current = await read($, work)
-      const here = await hereSoon($)
-      await heartbeat($, here, current ? { repo: current.repo, branch: await branchOf($, current) } : undefined)
-      await reportFacts($, here).catch(() => undefined)
-    }
-    every(60_000, () => void beat().catch(() => undefined))
-    void seeded.then(beat).catch(() => undefined)
-    every(3600_000, () => void checkUpdate($).catch(() => undefined))
-    void checkUpdate($).catch(() => undefined)
-    if (fetches) {
-      void seeded.then(() => refreshCi($)).catch(() => undefined)
-      void seeded.then(() => refresh($, false)).catch(() => undefined)
-    }
-    $.ui.status(undefined)
-    void seeded.then(() => refreshLinks($)).catch(() => undefined)
-    void reportSide($).catch(() => undefined)
-    // Draw the agent row now, not after the next turn. A resumed session has no
-    // figure until its first response, so the window is estimated locally until then.
-    void (async () => {
-      await seeded
-      const u = await $.session.usage()
-      const percent = u.context.percent ?? (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.percentage
-      await reportUsage($, { ...u, context: { ...u.context, percent }, changed: [] })
-    })().catch(() => undefined)
-
+    started = e
+    await begin($, e)
     return next(e)
   })
 
   // The to-do list is ~/.config/cockpit/todo.md, Markdown checkboxes the herdr to-do app also edits.
-  on('command.run', { command: 'todo' }, async ($, e) => {
+  on('command.run', { command: 'todo' }, async ($, e, next) => {
+    if (!ownsTodo) return next(e)
     const path = `${await home($)}/.config/cockpit/todo.md`
     const body = await $.fs.read(path).catch(() => '# To-do\n\n')
-    const items = body.split('\n').filter(l => /^- \[( |x)\] /.test(l))
     const text = e.args.trim()
     if (!text) {
-      const open = items.filter(l => l.startsWith('- [ ] ')).map(l => l.slice(6))
+      const open = todoItems(body).filter(l => l.startsWith('- [ ] ')).map(l => l.slice(6))
       return { text: open.length > 0 ? open.map(t => `• ${t}`).join('\n') : 'Nothing on the to-do list.' }
     }
-    await $.fs.write(path, ['# To-do', '', `- [ ] ${text}`, ...items, ''].join('\n'))
+    await $.fs.write(path, todoAdded(body, text))
     return { text: `Added to the to-do list: ${text}` }
   })
 
@@ -204,7 +140,9 @@ export const register: Register = on => {
     await trackWork($, e as unknown as Record<string, unknown>).catch(() => undefined)
     const done = activityOf(String(e.tool), e as unknown as Record<string, unknown>, (await read($, work))?.dir ?? '')
     if (done && e.agentId === undefined) void hereSoon($).then(here => logActivity($, here?.tab, done)).catch(() => undefined)
-    return next(e)
+    const result = await next(e)
+    await noteBranch($, e as unknown as Record<string, unknown>).catch(() => undefined)
+    return result
   })
 
   on('turn.complete', async ($, e, next) => {
@@ -250,6 +188,87 @@ export const register: Register = on => {
     const here = await herdrHere($).catch(() => undefined)
     if (here) void clearRows($, here.pane)
     await forgetFacts($, here?.pane).catch(() => undefined)
-    return next(e)
+    const ended = await next(e)
+    // The process goes on under a new session id once this returns: its work starts again a beat later.
+    const from = started
+    if (e.reason === 'clear' && from) void $.clock.sleep(1_000).then(() => begin($, from)).catch(() => undefined)
+    return ended
   })
+}
+
+/** A session's work: its tools, commands and timers, from its start or from the load that follows a /clear. */
+async function begin($: EngineInterface, e: SessionStartInput) {
+  stopTimers()
+  const every = (ms: number, fn: () => void) => void timers.push($.clock.every(ms, fn))
+  await Promise.all([REPORT_SPEC, SHOW_SPEC, SEARCH_SPEC, CHANGES_SPEC, READ_SPEC, HEALTH_SPEC].map(spec => $.tool.register(spec).catch(() => undefined)))
+  await exportAppPane($).catch(() => undefined)
+  // A background session only needs the tools: the session at the prompt refreshes and reports for it.
+  if (await setBackground($, e.isInteractive)) return
+  const fetches = !isBackgroundJob()
+  const fetch = (ms: number, fn: () => void) => fetches && every(ms, fn)
+  await Promise.all([
+    $.command
+      .register({ name: 'todo', description: 'Add to the to-do list in the herdr to-do space; alone, list it', argumentHint: '[text]' })
+      .then(() => void (ownsTodo = true), () => undefined),
+    registerSettingsCommand($),
+  ])
+  // The session starts without waiting on these: the cost baseline and the checkout lookup run git and engine calls.
+  void startCosts($).catch(() => undefined)
+  startFacts(e.cwd)
+  const seeded = seedWork($, e.cwd).catch(() => undefined)
+  fetch(60_000, () => void refreshMail($).catch(() => undefined))
+  fetch(60_000, () => void refresh($, false).then(() => maybeBrief($)).catch(() => undefined))
+  fetch(60_000, () => void refreshCi($).catch(() => undefined))
+  fetch(60_000, () => void refreshMeetings($).catch(() => undefined))
+  fetch(60_000, () => void refreshMonitor($).catch(() => undefined))
+  if (fetches) void refreshMeetings($).catch(() => undefined)
+  // A view hidden with q in its pane, or closed with herdr, turns its chip quiet within a few seconds.
+  every(3_000, () => void refreshViews($).catch(() => undefined))
+  every(10_000, () => void reportSide($).catch(() => undefined))
+  every(60_000, () => void closeIdleBrowsers($).catch(() => undefined))
+  // An answer given in a pane reaches the session as the person's next message.
+  every(2_000, () => void $.session.id().then(id => collectAnswers($, id)).catch(() => undefined))
+  // A chart or table with a Metabase or Datadog source refreshes while its pane is open.
+  fetch(15_000, () => void $.session.id().then(id => refreshSources($, id)).catch(() => undefined))
+  // Requests wait on this: a mail opened before it was read ahead loads as soon as a session takes it.
+  fetch(1_000, () => void processRequests($, () => void refreshCi($, true).catch(() => undefined)))
+  // An action anywhere (the inbox, the hub, a notification) touches refresh-request: what this session fetches follows
+  // within seconds instead of at its next minute.
+  let askedSeen = Date.now()
+  fetch(3_000, () =>
+    void cacheDir($)
+      .then(dir => $.fs.stat(`${dir}/refresh-request`))
+      .then(st => {
+        if (st.mtimeMs <= askedSeen) return
+        askedSeen = st.mtimeMs
+        void refreshMail($, true).catch(() => undefined)
+        void refresh($, true).catch(() => undefined)
+      })
+      .catch(() => undefined),
+  )
+  const beat = async () => {
+    const current = await read($, work)
+    const here = await hereSoon($)
+    await heartbeat($, here, current ? { repo: current.repo, branch: await branchOf($, current) } : undefined)
+    await reportFacts($, here).catch(() => undefined)
+  }
+  every(60_000, () => void beat().catch(() => undefined))
+  void seeded.then(beat).catch(() => undefined)
+  every(3600_000, () => void checkUpdate($).catch(() => undefined))
+  void checkUpdate($).catch(() => undefined)
+  if (fetches) {
+    void seeded.then(() => refreshCi($)).catch(() => undefined)
+    void seeded.then(() => refresh($, false)).catch(() => undefined)
+  }
+  $.ui.status(undefined)
+  void seeded.then(() => refreshLinks($)).catch(() => undefined)
+  void reportSide($).catch(() => undefined)
+  // Draw the agent row now, not after the next turn. A resumed session has no
+  // figure until its first response, so the window is estimated locally until then.
+  void (async () => {
+    await seeded
+    const u = await $.session.usage()
+    const percent = u.context.percent ?? (await $.session.usage({ breakdown: 'summary' })).context.breakdown?.percentage
+    await reportUsage($, { ...u, context: { ...u.context, percent }, changed: [] })
+  })().catch(() => undefined)
 }

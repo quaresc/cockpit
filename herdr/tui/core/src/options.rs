@@ -329,6 +329,15 @@ pub const ALL: &[Setting] = &[
         "comfortable",
         &[("comfortable", "Comfortable"), ("compact", "Compact")],
     ),
+    choice(
+        "keyboard",
+        "Apps",
+        "Keyboard",
+        "The keys the window binds and how it writes them: a Mac's, on ⌘ (⌘⇧P), or a PC's, on Ctrl (Ctrl+⇧+P), which leaves the \
+         Windows (Super) key to the desktop. By default, this computer's.",
+        "auto",
+        &[("auto", "This computer's"), ("mac", "Mac: ⌘⇧P"), ("pc", "PC: Ctrl+⇧+P")],
+    ),
     text("editor", "Apps", "Editor", "The command Open in editor runs, such as code, cursor or zed.", "", Check::Word, Some("code")),
     choice(
         "e2eBrowser",

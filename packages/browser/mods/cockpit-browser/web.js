@@ -2,21 +2,20 @@
 // goes (its rectangle inside the Herdr window, whether it shows, whether something of cockpit's covers it, and which
 // session is in front) and the browser lays itself exactly over it. A browser belongs to the session it was opened
 // for: it shows with that session only, and the panel follows. While the browser is hidden the slot draws its last
-// frame, so nothing blinks.
+// frame, so nothing blinks. In cockpit's layouts the sidebar tells the hub the slot; a package has no sidebar, so its
+// own view does, and reads the slot's place from the layout it is put in.
 
 import { div, image } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { run, layout, focused, shared, setShared, appHome } from "herdr";
 import * as hub from "./hub.js";
 import { tokens, TEXT, RADIUS, Icon, Button } from "./ui.js";
-import { openPanel, closePanel, panelOpen } from "./commands.js";
+import { openPanel, closePanel } from "./commands.js";
 import { layoutName, nodeOf } from "./screens.js";
+import { WEB, WIDTH, slotPath, pathShown, revealSlot, edgeOf } from "./slot.js";
+import { APP } from "./mod.js";
 
-/** The side panel's child that is the browser's slot, in both layouts. */
-export const WEB = "web";
-
-/** How wide the panel opens for a page, when it is narrower. */
-const WIDTH = 640;
+export { WEB };
 
 /** What lies between the slot and the window's right and bottom edges in each layout: padding, the panel's border, the activity bar, the status bar. */
 export const INSETS = {
@@ -26,6 +25,14 @@ export const INSETS = {
 
 /** The insets a pointer over the slot measured, by layout: they correct the table above to the pixel. */
 const MEASURED = "cockpit.web.insets";
+
+/** The name a layout's measured insets go by: the cockpit layout it is, or a package's layout's own name. */
+const insetsKey = () => (APP ? (shared("layout") ?? layoutName()) : layoutName());
+
+/** The insets the slot is placed with: a pointer's measure, else the table, or in a package what the layout's tree says. */
+export function knownInsets(tree = layout()) {
+  return shared(MEASURED)?.[insetsKey()] ?? (APP ? edgeOf(slotPath(tree)) : INSETS[layoutName()]);
+}
 
 /** Set while cockpit closed the panel because the session in front has no browser: it opens again with one that has. */
 export const AWAY = "cockpit.web.away";
@@ -58,10 +65,9 @@ export function slotRect(viewport, size, insets) {
 /** The insets an element's bounds give, as a pointer event reports them in window coordinates. */
 export const insetsOf = (viewport, bounds) => ({ right: Math.round(viewport.width - bounds.x - bounds.width), bottom: Math.round(viewport.height - bounds.y - bounds.height) });
 
-/** Whether the slot is what the window shows: the side panel open on it, with the agent's screen in front. */
-export function slotShown(tree, name = layoutName()) {
-  const stack = name === "cockpit-chat" ? "screen" : "center";
-  return panelOpen(tree) && nodeOf("panel-body", tree)?.active === WEB && nodeOf(stack, tree)?.active === "work";
+/** Whether the slot is what the window shows: the side panel open on it with the agent's screen in front, or a package's block on screen. */
+export function slotShown(tree = layout()) {
+  return pathShown(slotPath(tree));
 }
 
 /** Whether a popup, a dialog or the palette of cockpit's is open over the window: the browser steps aside for it. */
@@ -88,17 +94,18 @@ export function wantsPanel({ opened, seen, f, showing }) {
 /**
  * What the panel does when another session comes in front: it closes when that session has no browser (and remembers
  * it did), and opens on the browser of one that has, when cockpit had closed it or that session's agent opened a page
- * meanwhile (`unseen`). Nothing while the same session stays in front.
+ * meanwhile (`unseen`). Nothing while the same session stays in front, and a slot that `stays` never closes.
  */
-export function panelSteps({ terminal, last, showing, away, count, unseen = false }) {
+export function panelSteps({ terminal, last, showing, away, count, unseen = false, stays = false }) {
   if (terminal === last) return [];
-  if (showing && count === 0) return [["close"], ["away", true]];
+  if (showing && count === 0) return stays ? [] : [["close"], ["away", true]];
   if (!showing && (away || unseen) && count > 0) return [["open"], ["away", false]];
   return [];
 }
 
-/** Opens the panel on the browser's slot, wide enough for a page. */
+/** Opens the panel on the browser's slot, wide enough for a page; a package's block is brought on screen where it is. */
 export function openWeb(tree = layout()) {
+  if (APP) return revealSlot(tree);
   if ((nodeOf("panel", tree)?.size?.px ?? 0) < WIDTH) run("layout.resize", { id: "panel", px: WIDTH });
   openPanel(WEB);
 }
@@ -110,10 +117,11 @@ export function currentSlot() {
   try {
     st.viewport = window.viewport_size();
   } catch {}
-  const rect = slotRect(st.viewport, shared(SIZE), shared(MEASURED)?.[name] ?? INSETS[name]);
+  const tree = layout();
+  const rect = slotRect(st.viewport, shared(SIZE), knownInsets(tree));
   if (!rect) return null;
   const f = focused();
-  return { rect, viewport: { width: st.viewport.width, height: st.viewport.height }, visible: slotShown(layout(), name), cover: covered(), terminal: f?.terminal ?? null, cwd: f?.cwd ?? null, theme: toolbarTheme(tokens()), layout: name };
+  return { rect, viewport: { width: st.viewport.width, height: st.viewport.height }, visible: slotShown(tree), cover: covered(), terminal: f?.terminal ?? null, cwd: f?.cwd ?? null, theme: toolbarTheme(tokens()), layout: name };
 }
 
 /** Tells the hub the slot when it changed, from the follower alone; the hub hands it to the browser with what only it knows. */
@@ -153,9 +161,9 @@ function took(model) {
 }
 
 /**
- * Follows the browser from a view that is always there (the sidebar): the slot is told again whenever the panel, the
- * screen or the session in front changes, a page an agent opens brings the panel to the browser, and the panel leaves
- * with a session that has no browser.
+ * Follows the browser from a view that is always there (the sidebar, or a package's own slot): the slot is told again
+ * whenever the panel, the screen or the session in front changes, a page an agent opens brings the panel to the
+ * browser, and the panel leaves with a session that has no browser.
  */
 export function followBrowser(cx) {
   let seen = Date.now();
@@ -164,7 +172,7 @@ export function followBrowser(cx) {
     took(m.value);
     const tree = layout();
     const opened = m.value.opened;
-    if (m.value.enabled && nodeOf(WEB, tree) && wantsPanel({ opened, seen, f: focused(), showing: slotShown(tree) })) openWeb(tree);
+    if (m.value.enabled && slotPath(tree).length && wantsPanel({ opened, seen, f: focused(), showing: slotShown(tree) })) openWeb(tree);
     // A page opened for a session that is not in front waits for it: the panel opens when that session comes forward.
     else if (opened?.at > seen && opened.owner && opened.owner !== ownerOf(focused()?.terminal)) slot().unseen.add(opened.owner);
     seen = Math.max(seen, opened?.at ?? 0);
@@ -193,8 +201,9 @@ export function followPanel() {
   const terminal = focused()?.terminal ?? null;
   const last = st.terminal;
   st.terminal = terminal;
-  if (last === undefined || !st.model?.enabled || !nodeOf(WEB, tree)) return false;
-  const steps = panelSteps({ terminal, last, showing: slotShown(tree), away: shared(AWAY) === true, count: tabsOf(st.model, terminal), unseen: st.unseen.has(ownerOf(terminal)) });
+  if (last === undefined || !st.model?.enabled || !slotPath(tree).length) return false;
+  // A package's block stays where the person put it: hidden, Herdr would not start its view again after a restart.
+  const steps = panelSteps({ terminal, last, showing: slotShown(tree), away: shared(AWAY) === true, count: tabsOf(st.model, terminal), unseen: st.unseen.has(ownerOf(terminal)), stays: Boolean(APP) });
   if (terminal !== last) st.unseen.delete(ownerOf(terminal));
   for (const [step, arg] of steps) {
     if (step === "close") closePanel();
@@ -212,19 +221,21 @@ export default class Web {
       this.model = m.value;
       cx.notify();
     });
+    // A package has no sidebar to follow the browser for it.
+    if (APP) this.follow = followBrowser(cx);
   }
 
   async close() {
     this.sub?.stop();
+    this.follow?.stop();
   }
 
   /** A pointer over the slot gives its exact place in the window, which corrects the insets from then on. */
   measured(event) {
-    const name = layoutName();
     const found = insetsOf(window.viewport_size(), event.bounds);
-    const known = shared(MEASURED)?.[name] ?? INSETS[name];
+    const known = knownInsets();
     if (known && found.right === known.right && found.bottom === known.bottom) return;
-    setShared(MEASURED, { ...(shared(MEASURED) ?? {}), [name]: found });
+    setShared(MEASURED, { ...(shared(MEASURED) ?? {}), [insetsKey()]: found });
   }
 
   /** A new tab in the browser of the session in front. */

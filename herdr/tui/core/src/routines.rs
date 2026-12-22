@@ -871,7 +871,9 @@ mod tests {
     #[test]
     fn templates_read_as_routines_that_need_no_more_than_their_tools() {
         let claude = crate::agent::builtin().into_iter().find(|a| a.id == "claude").unwrap();
-        let models = crate::models::for_routine(&claude, || {});
+        // Its table's models, not what the person's own Claude Code listed.
+        let kept = tempfile::tempdir().unwrap();
+        let models = crate::models::for_routine_in(&kept.path().join("models.json"), &claude, 1, false, || {});
         for t in TEMPLATES {
             assert!(When::parse(t.when).is_ok(), "{}", t.id);
             assert!(!t.body.is_empty() && !t.about.is_empty() && t.about.ends_with('.'), "{}", t.id);

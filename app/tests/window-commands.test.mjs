@@ -702,7 +702,7 @@ const SHAPES = {
   "todo:up:*": ["todo:up:k1", "act"], "todo:down:*": ["todo:down:k1", "act"], "todo:mark:*": ["todo:mark:k1", "act"], "todo:delete:*": ["todo:delete:k1", "act"],
   "*:act:*:*": ["runbook:act:eng-1#2:run", "act"], "*:add:*": ["runbook:add:eng-1#2", "nav"], "*:edit:*:command": ["runbook:edit:eng-1#2:command", "nav"],
   "*:edit:*:status": ["runbook:edit:eng-1#2:status", "nav"], "*:edit:*:step": ["runbook:edit:eng-1#2:step", "nav"], "*:edit:*:where": ["runbook:edit:eng-1#2:where", "nav"],
-  "*:pick:*": ["runbook:pick:eng-1#2", "act"], "*:status:*:*": ["runbook:status:eng-1#2:0", "act"],
+  "*:pick:*": ["runbook:pick:eng-1#2", "act"], "*:status:*:*": ["runbook:status:eng-1#2:0", "act"], "*:select:*": ["runbook:select:eng-1", "nav"],
   "tabs:select:*": ["tabs:select:t1", "nav"], "tabs:open:*": ["tabs:open:claude:1", "nav"], "tabs:restore:*": ["tabs:restore:t2", "nav"], "tabs:restore:": ["tabs:restore:t2", "nav"],
   "bell:*": ["bell:t3", "nav"], "cockpit.go:*": ["go:inbox", "nav"], "cockpit.go:needs": ["go:needs", "nav"],
   // Commands views parse that no menu lists: shells, other views and Herdr's toasts send them.
@@ -845,6 +845,7 @@ const mark = (f) => ({ effects: f.effects.length, acts: f.acts.length, requests:
 /** A command broadcast to every view and the runner, as main.js does, with or without a key. */
 async function dispatch(f, v, layout, command, key) {
   const { cx, settled } = context();
+  cx.write_to_clipboard = (text) => f.effects.push(["clipboard", text]);
   for (const [name, view] of Object.entries(v.all)) {
     // The top bar is the reading layout's runner; Cockpit's, the status bar, only runs the window's commands.
     if (name === "top" && layout !== "cockpit-chat") continue;

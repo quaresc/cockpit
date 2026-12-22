@@ -47,16 +47,22 @@ pub fn kept_fresh(message: &Value) -> bool {
     doc["error"].is_null() && doc["at"].as_i64().unwrap_or(0) >= date
 }
 
-/// The `mail` document after a fetch: its messages, the dates kept by thread, and every unread one in `notified`; a
-/// failed fetch keeps the messages and says why.
+/// The `mail` document after a fetch: its messages but the ones archived a moment ago, the dates kept by thread, and
+/// every unread one in `notified`; a failed fetch keeps the messages and says why.
 pub fn merge(doc: &Value, fetched: Result<(Vec<Value>, Value), String>, now: u64) -> Value {
     match fetched {
         Ok((messages, dates)) => {
+            let archived = mail::live_archived(&doc["archived"], now);
+            let messages: Vec<Value> = messages.into_iter().filter(|m| !mail::is_archived(m, &archived)).collect();
             let unread: Vec<Value> = messages.iter().filter(|m| m["unread"] == true).map(|m| m["id"].clone()).collect();
             let fresh: HashSet<&Value> = unread.iter().collect();
             let kept = list(&doc["notified"]).iter().filter(|id| !fresh.contains(id)).cloned();
             let notified: Vec<Value> = unread.iter().cloned().chain(kept).take(KEEP_NOTIFIED).collect();
-            json!({"at": now, "by": "hub", "messages": messages, "notified": notified, "dates": dates})
+            let mut merged = json!({"at": now, "by": "hub", "messages": messages, "notified": notified, "dates": dates});
+            if !archived.is_empty() {
+                merged["archived"] = archived.into();
+            }
+            merged
         }
         Err(error) => {
             let mut doc = if doc.is_object() { doc.clone() } else { json!({"at": 0, "by": "hub", "messages": [], "notified": []}) };
@@ -64,6 +70,30 @@ pub fn merge(doc: &Value, fetched: Result<(Vec<Value>, Value), String>, now: u64
             doc
         }
     }
+}
+
+/// The `mail` document with a message archived at `now`: out of the list, and kept out of the next listings.
+pub fn archived(doc: &Value, message: &Value, now: u64) -> Value {
+    let mut doc = doc.clone();
+    let Some(messages) = doc.get_mut("messages").and_then(Value::as_array_mut) else { return doc };
+    messages.retain(|m| m["id"] != message["id"]);
+    let mut archived = mail::live_archived(&doc["archived"], now);
+    archived.push(mail::archived_entry(message, now));
+    doc["archived"] = archived.into();
+    doc
+}
+
+/// The `mail` document with that message's archiving forgotten, so the next listing brings it back.
+pub fn unarchived(doc: &Value, id: &str) -> Value {
+    let mut doc = doc.clone();
+    let Some(archived) = doc.get_mut("archived").and_then(Value::as_array_mut) else { return doc };
+    archived.retain(|a| a["id"] != id);
+    if archived.is_empty()
+        && let Some(fields) = doc.as_object_mut()
+    {
+        fields.remove("archived");
+    }
+    doc
 }
 
 /// The unread messages new since the last fetch, as notifications (title, body, click); none on the first fetch, and
@@ -146,6 +176,28 @@ mod tests {
         let failed = merge(&after, Err("Mail: HTTP 502".into()), 12);
         assert_eq!((&failed["messages"], &failed["dates"], &failed["at"], &failed["error"]), (&after["messages"], &dates, &json!(9), &json!("Mail: HTTP 502")));
         assert_eq!(merge(&Value::Null, Err("x".into()), 1)["messages"], json!([]));
+    }
+
+    #[test]
+    fn an_archived_message_stays_out_of_the_fetches_until_its_archiving_fails_or_ages() {
+        let first = merge(&Value::Null, Ok((vec![message("b", true), message("a", true)], json!({}))), 1_000);
+        let left = archived(&first, &message("b", true), 2_000);
+        assert_eq!(left["messages"], json!([message("a", true)]));
+        assert_eq!(left["archived"][0]["id"], "b");
+        // The mail server lists it a while longer, under the id the move gave it.
+        let mut moved = message("b", true);
+        moved["id"] = "b-moved".into();
+        let listing = || Ok((vec![moved.clone(), message("a", true)], json!({})));
+        let second = merge(&left, listing(), 3_000);
+        assert_eq!((&second["messages"], &second["notified"]), (&json!([message("a", true)]), &json!(["a", "b"])));
+        assert_eq!(news(&left, &second), [], "what was archived is no news");
+        assert_eq!(second["archived"], left["archived"]);
+        let back = merge(&unarchived(&second, "b"), listing(), 4_000);
+        assert_eq!(back["messages"], json!([moved, message("a", true)]), "a failed archive brings it back");
+        assert!(back.get("archived").is_none());
+        let later = merge(&second, listing(), 2_000 + 10 * 60_000);
+        assert_eq!((later["messages"].as_array().unwrap().len(), later.get("archived")), (2, None));
+        assert_eq!(archived(&Value::Null, &message("b", true), 5), Value::Null, "no mail yet: nothing to keep");
     }
 
     #[test]

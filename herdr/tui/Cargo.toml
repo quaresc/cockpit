@@ -4,7 +4,7 @@ resolver = "3"
 members = ["core", "hub", "agents", "inbox", "runbook", "show", "todo", "meetings", "monitor", "routines", "review", "mail", "palette", "update", "connectors", "cli"]
 
 [workspace.package]
-version = "1.10.0"
+version = "1.10.8"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
@@ -15,7 +15,6 @@ publish = false
 cockpit-core = { path = "core" }
 cockpit-update = { path = "update" }
 insta = "1"
-ansi-to-tui = "8.0.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 chrono-tz = "0.10.4"
 crossterm = "0.29.0"
@@ -31,7 +30,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tachyonfx = "0.25.2"
 textwrap = "0.16.4"
-tui-tree-widget = "0.24.1"
 unicode-width = "0.2.2"
 
 [profile.release]

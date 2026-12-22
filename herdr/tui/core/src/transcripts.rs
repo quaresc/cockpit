@@ -108,6 +108,8 @@ pub struct Task {
     pub summary: Option<String>,
     /// A subagent's own transcript, once found beside its parent's.
     pub transcript: Option<PathBuf>,
+    /// The file a background job writes what it prints to, when its result names one.
+    pub output: Option<PathBuf>,
 }
 
 /// How much of a transcript a read keeps. Tool calls cost a second pass over records the other readers skip, so only
@@ -265,12 +267,23 @@ pub fn root(kind: Transcripts) -> Option<PathBuf> {
     }
 }
 
-/// Every folder holding a format's transcripts: Claude Code keeps one per account, the others one.
+/// Every folder holding a format's transcripts: Claude Code keeps one per account, the others one. A folder several
+/// accounts share through a link is listed once, so nothing in it is counted twice.
 pub fn roots(kind: Transcripts) -> Vec<PathBuf> {
+    distinct(named_roots(kind))
+}
+
+/// A format's folders as each account names them.
+fn named_roots(kind: Transcripts) -> Vec<PathBuf> {
     match kind {
         Transcripts::Claude => claude_homes().into_iter().map(|h| h.join("projects")).collect(),
         _ => root(kind).into_iter().collect(),
     }
+}
+
+fn distinct(folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    folders.into_iter().filter(|f| seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()))).collect()
 }
 
 /// The session files of the formats that keep one folder per project or session, under their root.
@@ -311,7 +324,7 @@ fn header_cwd(kind: Transcripts, path: &Path) -> Option<String> {
 
 /// The format a transcript file is in, from the folder it sits under.
 pub fn kind_of(path: &Path) -> Option<Transcripts> {
-    KINDS.into_iter().find(|k| roots(*k).iter().any(|r| path.starts_with(r)))
+    KINDS.into_iter().find(|k| named_roots(*k).iter().any(|r| path.starts_with(r)))
 }
 
 fn stamp(meta: &std::fs::Metadata) -> Stamp {
@@ -974,6 +987,7 @@ struct ClaudeAttachment {
 struct ToolUseResult {
     agent_id: Option<String>,
     background_task_id: Option<String>,
+    background_output_path: Option<String>,
     is_async: Option<bool>,
 }
 
@@ -1252,6 +1266,15 @@ pub fn background_id(text: &str) -> Option<String> {
     (!id.is_empty()).then_some(id)
 }
 
+/// The file a background job says it writes to ("Output is being written to: /tmp/tasks/b7k2m9xq1.output."), when its
+/// text says.
+pub fn background_output(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let at = lower.find("output is being written to:")? + "output is being written to:".len();
+    let path = text[at..].split_whitespace().next()?.trim_end_matches('.');
+    path.starts_with('/').then(|| path.to_string())
+}
+
 /// A Claude transcript folded one line at a time, so a reader following it feeds only the lines added since.
 struct ClaudeFold {
     t: Transcript,
@@ -1301,6 +1324,7 @@ impl ClaudeFold {
             tool_use_id: id.to_string(),
             summary: None,
             transcript: None,
+            output: None,
         });
     }
 
@@ -1313,7 +1337,12 @@ impl ClaudeFold {
             TaskKind::Subagent | TaskKind::Workflow => result.and_then(|r| r.agent_id.clone()).filter(|_| result.is_some_and(|r| r.is_async == Some(true))),
         };
         match launched {
-            Some(launched) => task.id = launched,
+            Some(launched) => {
+                task.id = launched;
+                if task.kind == TaskKind::Background {
+                    task.output = result.and_then(|r| r.background_output_path.clone()).or_else(|| background_output(head)).map(PathBuf::from);
+                }
+            }
             None => {
                 task.state = if ok { TaskState::Done } else { TaskState::Failed };
                 task.ended = Some(at.to_string());
@@ -1339,8 +1368,14 @@ impl ClaudeFold {
 
     /// Its title: the name given to it, its summary, the agent's own, else the first thing typed. None before that.
     fn title(&self) -> Option<String> {
-        let prompt = self.prompt.clone()?;
-        Some(self.named.clone().or_else(|| self.summary.clone()).or_else(|| self.ai_title.clone()).unwrap_or(prompt))
+        let first = self.first()?;
+        Some(self.named.clone().or_else(|| self.summary.clone()).or_else(|| self.ai_title.clone()).unwrap_or(first))
+    }
+
+    /// What it opened with: the first thing typed, else a slash command the agent answered. None before that.
+    fn first(&self) -> Option<String> {
+        let answered = || self.t.messages.iter().any(|m| m.role == Role::Assistant);
+        self.prompt.clone().or_else(|| self.opening.clone().filter(|_| answered()))
     }
 
     fn feed(&mut self, line: &[u8]) {
@@ -1518,7 +1553,7 @@ impl Follow {
             self.update(now)?;
         }
         match self.kind {
-            Transcripts::Claude => self.fold.as_ref().filter(|f| f.prompt.is_some() && !f.t.id.is_empty()).map(|f| &f.t),
+            Transcripts::Claude => self.fold.as_ref().filter(|f| f.first().is_some() && !f.t.id.is_empty()).map(|f| &f.t),
             _ => self.read.as_ref(),
         }
     }
@@ -1776,6 +1811,7 @@ fn read_codex_in(path: &Path, detail: Detail, child: bool) -> Option<Transcript>
                         tool_use_id: id.clone(),
                         summary: None,
                         transcript: None,
+                        output: None,
                     });
                 }
             }
@@ -2351,6 +2387,18 @@ mod tests {
         assert_eq!(find_among(Transcripts::Claude, &roots, "s-3", "/r/api"), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn accounts_that_share_their_transcripts_through_a_link_list_them_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, work) = (dir.path().join("own/projects"), dir.path().join("work/projects"));
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::create_dir_all(work.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&own, &work).unwrap();
+        let gone = dir.path().join("gone/projects");
+        assert_eq!(distinct(vec![own.clone(), work, gone.clone()]), [own, gone]);
+    }
+
     #[test]
     fn typed_text_is_told_from_what_the_agent_put_there() {
         assert!(is_typed("Fix the quota check in acme/api"));
@@ -2560,6 +2608,11 @@ mod tests {
         );
         assert_eq!(t.tasks[0].started, "2026-11-03T10:00:05Z");
         assert_eq!(
+            t.tasks.iter().map(|x| x.output.as_deref().and_then(Path::to_str)).collect::<Vec<_>>(),
+            [None, Some("/tmp/tasks/b7k2m9xq1.output")],
+            "a job's result says which file it writes to"
+        );
+        assert_eq!(
             t.messages.iter().filter_map(|m| m.tool.as_ref()).map(|c| c.id.as_str()).collect::<Vec<_>>(),
             ["toolu_agent", "toolu_bash", "toolu_ls"],
             "each call carries its id"
@@ -2592,6 +2645,11 @@ mod tests {
         );
         assert_eq!(task_notification("Fix the rounding"), None);
         assert_eq!(background_id("Command running in background with ID: b7k2m9xq1. Output is being written to: /tmp/x").as_deref(), Some("b7k2m9xq1"));
+        assert_eq!(
+            background_output("Command running in background with ID: b7k2m9xq1. Output is being written to: /tmp/x.output. You will be notified.").as_deref(),
+            Some("/tmp/x.output")
+        );
+        assert_eq!(background_output("Command running in background with ID: b7k2m9xq1."), None);
     }
 
     #[test]
@@ -3030,6 +3088,22 @@ mod tests {
         let path = write(dir.path(), "-r/c-2.jsonl", &[json!({"type": "user", "message": {"content": "<command-name>/clear</command-name>"}})]);
         assert_eq!(read(Transcripts::Claude, &path), None);
         assert_eq!(read(Transcripts::Claude, &dir.path().join("missing.jsonl")), None);
+    }
+
+    #[test]
+    fn a_slash_command_session_shows_once_the_agent_answers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = json!({"type": "user", "cwd": "/r/api", "sessionId": "c-3", "timestamp": "2026-11-03T10:00:00Z", "message": {"role": "user", "content": "<command-name>/cockpit:setup</command-name>"}});
+        let path = write(dir.path(), "-r-api/c-3.jsonl", std::slice::from_ref(&command));
+        std::fs::write(&path, format!("{command}\n")).unwrap();
+        let mut follow = Follow::new(Transcripts::Claude, &path, Detail::Tools);
+        assert!(follow.read().is_none(), "a command nothing answered yet");
+        let reply =
+            json!({"type": "assistant", "timestamp": "2026-11-03T10:00:05Z", "message": {"id": "m1", "content": [{"type": "text", "text": "Set up."}]}});
+        std::fs::write(&path, format!("{command}\n{reply}\n")).unwrap();
+        let read = follow.read().unwrap();
+        assert_eq!(read.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Set up."]);
+        assert_eq!(read.title, "cockpit:setup");
     }
 
     #[test]

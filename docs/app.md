@@ -380,6 +380,9 @@ drags. The pane header shows a name given with Rename (`pane.rename`), and ctrl-
 
 **Herdr 0.1.18.** Code fences in the chat and in show notes are drawn by Herdr's read-only editor (`codeblock.js`):
 coloured by language and selectable, made just after the frame that first draws them and released once no frame does.
+A block is as tall as its lines, 40 at most. Herdr's editor scrolls half its own height past its last line, so the
+editor of a block that fits is made twice as tall as its lines and cut at their height (`heights`): with nowhere to
+scroll, it leaves the wheel to the page.
 Files, Changes, the machines list and live show blocks wait while `window().visible` is false; table and slider drags
 follow the pointer out of their element (`followDrag`, `on_window_mouse_move`); the chat attaches files through
 `pickFiles`; `mod.json` adds the two layouts and Cockpit settings to Herdr's palette; the Cockpit Chat panel's edge
@@ -536,8 +539,13 @@ rollout whose meta says `source.subagent`, in the parent's folder): found, match
 as `open`; the session index and the palette never list those files. With `subagent: <id>`, the view is that
 subagent's conversation instead: the parent's `agent` row, `session` with the parent's facts and `subagent: {id, name,
 state, started, ended, summary, parent, title}`, its `messages` paged like a parent's, and `question`, `next` and
-`tasks` empty. Act `task-stop {terminal, task}` stops a task of a session cockpit drives (its `stop_task` control
-request); a terminal's answers "stop it in its terminal".
+`tasks` empty. Each task carries `stop`, whether `task-stop` can end it. Act `task-stop {terminal, task}` stops a task
+of a session cockpit drives (its `stop_task` control request), and a terminal's background job whose result named the
+file it writes to (`backgroundOutputPath`, else "Output is being written to: …"): `agents/src/job.rs` finds the
+processes whose output or errors go to that file (/proc on Linux, `lsof` elsewhere) and ends each, with its group when
+it leads one, SIGTERM then SIGKILL after the grace. Its agent is then told the job failed, which ends the task. With no
+process left it answers "it had already ended"; any other task of a terminal answers "stop it in its terminal", as does
+every one on Windows.
 
 Built again when the agents view moves and when a transcript it follows grows (a long
 turn writes for minutes while its agent's status stays the same), in `herdr/tui/agents/src/chat.rs` from a
@@ -576,9 +584,10 @@ the agent did and thought, then the one thing it answers with — its last words
 ("Worked for 2m 14s") and opens on a click to every call it made and everything it said on the way; a rule under it
 separates the work from the answer. A call that started a task wears the task's kind and name and how the task
 stands (a spinner, a check, a cross), with Open for a subagent whose conversation was found; a folded running row adds
-"· 2 subagents running". While any task runs, a strip above the box lists each (kind, name, how long, Open, and Stop
-for a driven session through `chat task-stop`), and the terminals the agent started under its own (`hc run`, from
-`fleet.js`'s `childTerminals`, a click peeking at one). Open reads the subagent in place of its parent: the header
+"· 2 subagents running". While any task runs, a strip above the box counts them and the terminals the agent started
+under its own (`hc run`, from `fleet.js`'s `childTerminals`) on one line, "3 running", folded until clicked. Unfolded it
+lists each: kind, name, how long, Open (a subagent's conversation, a peek at a terminal) and Stop through
+`chat task-stop` where the task's `stop` says it can. A task stopped from the strip leaves it at once. Open reads the subagent in place of its parent: the header
 turns into "← Back to <parent>" and "Subagent · <name> · running", the box into a note that it takes no messages,
 and `chat:back` or the button returns to the parent. A turn still running keeps all its words in the fold and counts up to now; under
 it shows only the step the agent is on, as its terminal words it ("Reading the config" over `$ cat config.json`,
@@ -595,7 +604,7 @@ went into (a file written, a `cd`, a path under its folder in a command), never 
 with its folder (`cockpit.panel.where`); Files lists the folder as a tree opened down to each of them, marked, with a
 repository outside the folder listed above it, every changed file marked by its git status and what git ignores dimmed
 (`git check-ignore`); a filter finds any file of the project (Go to file's listing and ranking), a menu makes, renames,
-duplicates (each refusing to overwrite) and trashes files (Finder's Trash), and the file open in the editor is marked
+duplicates (each refusing to overwrite) and trashes files (Finder's Trash, or the Recycle Bin on Windows), and the file open in the editor is marked
 (revealed on `cockpit.files.reveal`). A watch on the folder reads the tree again after a change. Git shows one
 repository at a time (pills switch between them): Work lists the conflicts, the staged and the unstaged files with
 their line counts, stages and unstages a file (hover `+`/`−`) or a hunk (a click on its header in the diff below, `git
@@ -1329,13 +1338,16 @@ Herdr app. In the app it writes no herdr tokens: what the TUI's sidebar rows sho
   sidebar, which is in every layout, follows it (`followBrowser`): ten times a second it tells the hub the slot with
   `act browser slot` when it changed (its rectangle inside the window, whether the panel shows it, whether something of
   cockpit's covers it, the terminal in front), one request at a time, and it moves the panel with the session in front
-  (`panelSteps`). The hub adds the Herdr app's process, the owner, the worktree of the folder in focus and its servers;
-  the shell follows the Herdr window on screen through `cockpit browser track` and lays its window on the slot, one
-  step above the Herdr window, when the session in front has a browser. The hub's `browser` view (`{enabled, installed,
-  docked, running, run, shown, frame, current, tabs: {owner: count}, opened: {owner, at}}`) is what the slot draws: the
-  shell's last frame while its window is hidden, and `opened` is what brings the panel to a page an agent opens. Notes
-  a person sends from the page arrive as the shell's `grab.send {owner, markdown}` event, and the hub types them to
-  that owner through `deliver`. The hub closes the browsers of sessions whose terminal is gone.
+  (`panelSteps`). The browser package has no sidebar, so its `web` view follows the browser itself, in whatever layout
+  its block is put: `slot.js` finds the block in the layout's tree, the slot shows when nothing down to it is hidden and
+  every stack on the way is turned to it, and a page an agent opens or a Cmd-click brings it on screen. The hub adds the
+  Herdr app's process, the owner, the worktree of the folder in focus and its servers; the shell follows the Herdr
+  window on screen through `cockpit browser track` and lays its window on the slot, one step above the Herdr window,
+  when the session in front has a browser. The hub's `browser` view (`{enabled, installed, docked, running, run, shown,
+  frame, current, tabs: {owner: count}, opened: {owner, at}}`) is what the slot draws: the shell's last frame while its
+  window is hidden, and `opened` is what brings the panel to a page an agent opens. Notes a person sends from the page
+  arrive as the shell's `grab.send {owner, markdown}` event, and the hub types them to that owner through `deliver`. The
+  hub closes the browsers of sessions whose terminal is gone.
 - **Open in editor** (`editor.js`, `openInEditor(folder, machine)`) and **fork a session** (`agents fork`) are in the
   palette and on the pane header (`{app: "pane"}`, hover: editor, fork to a tab, split, zoom, close).
 
@@ -1731,9 +1743,11 @@ update.json's notes between the two.
 
 ## Views `mail` and `mail-thread` (the mail space, both halves)
 
-Built by `cockpit_mail::gui` from the hub's `mail` document (`{at, messages, notified, by?, error?}`, written by the hub
-through its own mail server or by a Claude Code session through the mail connector). The TUI app (`cockpit mail`, run in
-the `mail` space) draws the same model: the latest 15 unread messages, then the latest 15 read ones, each newest first.
+Built by `cockpit_mail::gui` from the hub's `mail` document (`{at, messages, notified, archived?, by?, error?}`, written
+by the hub through its own mail server or by a Claude Code session through the mail connector; `archived` holds the
+messages archived in the last ten minutes, which a listing that still has them leaves out). The TUI app (`cockpit mail`,
+run in the `mail` space) draws the same model: the latest 15 unread messages, then the latest 15 read ones, each newest
+first.
 
 ```jsonc
 {

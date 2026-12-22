@@ -114,7 +114,12 @@ pub fn of(agent: &Agent, ready: fn()) -> Listed {
 /// The models a routine of the agent picks from, its own default first (""): the ones only a routine takes, then the
 /// ones it offers everywhere.
 pub fn for_routine(agent: &Agent, ready: fn()) -> Vec<String> {
-    let offered = of(agent, ready).offers.into_iter().map(|o| o.id);
+    for_routine_in(&path(), agent, crate::seen::now_ms(), asks(), ready)
+}
+
+/// `for_routine` on the models kept in `file`.
+pub(crate) fn for_routine_in(file: &Path, agent: &Agent, now: u64, asks: bool, ready: fn()) -> Vec<String> {
+    let offered = of_in(file, agent, now, asks, ready).offers.into_iter().map(|o| o.id);
     let mut seen = std::collections::HashSet::new();
     std::iter::once(String::new()).chain(agent.routine_only()).chain(offered).filter(|m| seen.insert(m.clone())).collect()
 }
@@ -456,7 +461,11 @@ mod tests {
             let routine: Vec<String> = for_routine(a, nobody).into_iter().filter(|m| !m.is_empty() && !a.routine_only().contains(m)).collect();
             assert_eq!(picked, routine, "{}", a.id);
         }
-        assert_eq!(for_routine(&row("claude"), nobody), ["", "lightest", "opus", "sonnet", "haiku", "fable"], "lightest is a routine's alone");
+        assert_eq!(
+            for_routine_in(&file, &row("claude"), 2, false, nobody),
+            ["", "lightest", "opus", "sonnet", "haiku", "fable"],
+            "lightest is a routine's alone"
+        );
     }
 
     #[test]

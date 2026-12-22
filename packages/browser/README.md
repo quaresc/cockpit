@@ -1,10 +1,17 @@
 # Cockpit browser
 
-A real Chromium window inside Herdr, beside the agent whose page it shows. Cmd-click a URL in its terminal to open it there; point at an element, write a note, the agent gets it.
+**A browser per agent. Your notes go straight to it.**
 
 ![Cockpit browser](preview.png)
 
 A mod for the [Herdr app](https://herdr.dev), part of [cockpit](https://github.com/quaresc/cockpit).
+
+## What you get
+
+- **A real Chromium window** docked beside the agent whose page it shows, one per session.
+- **Point at an element and write a note**: the agent gets it as its next message.
+- **Mobile, tablet and desktop sizes** and DevTools, one click away.
+- **Cmd-click a URL** in the agent's terminal to open it there.
 
 ## Add it
 

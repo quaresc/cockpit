@@ -258,6 +258,18 @@ fn an_update_while_bin_cockpit_runs_leaves_the_process_alone_and_cleans_up_after
     assert_eq!(listing(&dir.path().join("bin")), [".version", "cockpit-extra", "cockpit.exe"]);
 }
 
+/// The release's folders replace bin/'s, and the old ones are deleted, not left aside.
+#[cfg(windows)]
+#[test]
+fn an_update_replaces_the_folders_in_bin_and_deletes_the_old_ones() {
+    let (dir, release) = (folder("9.9.9", &[(COCKPIT, "old"), ("app/old.js", "old"), (".version", "9.9.8\n")]), Release::serve());
+    release.publish("9.9.9", &[(COCKPIT, "new"), ("app/index.js", "new")], None);
+    assert_eq!(update(dir.path(), &release.url), Ok(Outcome::Installed("9.9.9".into())));
+    assert_eq!(read(dir.path(), "bin/app/index.js"), "new");
+    assert_eq!(listing(&dir.path().join("bin")), [".version", "app", "cockpit.exe"]);
+    assert_eq!(listing(&dir.path().join("bin/app")), ["index.js"]);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_space_apps_restarted_are_those_of_this_folders_binary() {

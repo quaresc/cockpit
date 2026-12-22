@@ -1,8 +1,10 @@
 //! `cockpit browser`: the Chromium side browser's own commands. It runs on macOS and shows in the Herdr app.
 
 pub mod agent;
+#[cfg(unix)]
 pub mod hub;
 pub mod install;
+#[cfg(unix)]
 pub mod ports;
 pub mod side;
 pub mod track;

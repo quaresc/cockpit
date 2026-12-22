@@ -4,7 +4,7 @@ import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 import { test } from "node:test";
 
 /** Cockpit Chat's top bar, its menus and its side panel's file, on a stand-in Herdr: 12 tabs in one space by default. */
-async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cockpit-chat", panelBody = "review", panelOpen = false, window = null, agents = null, live = [], focus = { tab: "t1", terminal: "t7" } } = {}) {
+async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cockpit-chat", panelBody = "review", panelOpen = false, window = null, agents = null, live = [], focus = { tab: "t1", terminal: "t7" }, platform = "macos" } = {}) {
   const calls = [], notices = [], overlays = [], acts = [];
   // Drawn elements as the calls made on them, so a test reads what a component drew.
   const element = () => {
@@ -30,7 +30,7 @@ async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cock
       setShared: (key, value) => state.set(key, value),
       notify: (n) => notices.push(n),
       openOverlay: (spec) => overlays.push(spec),
-      window: () => ({ platform: "macos", titlebar: "none", fullscreen: false }),
+      window: () => ({ platform, titlebar: "none", fullscreen: false }),
       layout: () => ({ ...tree, traffic_lights: [12, 16] }),
       panes: () => [{ pane: "p1", tab: "t1", terminal: "t7", focused: true }],
       focused: () => focus,
@@ -43,6 +43,7 @@ async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cock
     "gpui-base": { InputState: { new: () => ({ value: () => "", set_value() {}, focus() {}, on() {} }) }, h_flex: element, v_flex: element },
     "gpui-kit": { div: element },
     "./hub.js": {
+      cockpit: async (args) => (calls.push(["cockpit", ...args]), { code: 0, stdout: '{"pane":"acme-code"}' }),
       act: async (...a) => (acts.push(a), agents ? { note: "review sent to Fix the login redirect (1 comment)" } : (() => { throw new Error("no hub action expected"); })()),
       view: async () => (agents ? { agents } : null),
       openUrl: () => {},
@@ -368,4 +369,13 @@ test("a tab still at Herdr's number or its agent's name shows the title of its w
   const agent = [{ ...rows[0], agent_name: "Claude Code", program: "claude-code" }];
   eq(f.top.tabName({ id: "t3", name: "Claude Code" }, agent), "Daily quota limiter", "its agent's own name says nothing the bar does not");
   eq(f.top.tabName({ id: "t3", name: "claude-code" }, agent), "Daily quota limiter");
+});
+
+test("Windows editor splits use cockpit's window environment bridge", async () => {
+  const f = await fixture({ layoutName: "cockpit", platform: "windows" });
+  await f.code.openCode(String.raw`C:\acme\api\README.md`);
+  const call = f.calls.find((c) => c[0] === "cockpit");
+  assert.deepEqual(call.slice(0, 4), ["cockpit", "app", "do", "pane.split"]);
+  assert.equal(JSON.parse(call[4]).props.file, "C:/acme/api/README.md");
+  assert.equal(f.state.get("cockpit.code.panes").t1, "acme-code");
 });

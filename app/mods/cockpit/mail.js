@@ -193,8 +193,8 @@ export default class Mail {
     }
     this.askedAt = Date.now();
     cx.spawn(async (cx) => this.hubAct(cx, "mail_thread", [m.raw]));
-    // It is marked read once the reader moves on, so the list does not move under them.
-    if (m.unread) this.opened = m;
+    // It is marked read once the reader moves on, so the list does not move under them, where the mail tool can.
+    if ((m.acts ?? []).some((a) => a.id === "read")) this.opened = m;
     cx.notify();
   }
 

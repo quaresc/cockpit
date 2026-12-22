@@ -1,0 +1,57 @@
+<!-- The Review card's panels: the agent's diff with your comment on a line, and the agent's answer. -->
+<style>
+  .rv .head { display: flex; align-items: center; justify-content: space-between; padding: 50px 24px 14px; }
+  .rv .seg { display: flex; gap: 6px; padding: 5px; border-radius: 10px; background: #26262a; font-size: 19px; }
+  .rv .seg span { padding: 7px 18px; border-radius: 7px; color: #b9b6b0; }
+  .rv .seg span.on { background: #3a3a40; color: #fff; }
+  .rv .file { display: flex; justify-content: space-between; padding: 12px 24px; background: #232326; font-size: 19px; border-top: 1px solid #2e2e33; border-bottom: 1px solid #2e2e33; }
+  .rv .ln { display: flex; gap: 18px; padding: 4px 24px; font-size: 19px; white-space: nowrap; }
+  .rv .ln i { width: 28px; color: #6f6c67; font-style: normal; text-align: right; flex: none; }
+  .rv .ln.del { background: #4d1f1c; color: #ffb4aa; }
+  .rv .ln.add { background: #1b4329; color: #a9f5c2; }
+  .rv .box { margin: 10px 24px 12px 70px; padding: 14px 16px; border-radius: 12px; background: #26262a; outline: 2px solid var(--accent); font-size: 20px; }
+  .rv .box .btns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; font-size: 17px; }
+  .rv .box .btns span { padding: 7px 14px; border-radius: 8px; background: #3a3a40; }
+  .rv .box .btns span.go { background: #ecebe8; color: #17171a; font-weight: 600; }
+</style>
+
+<!-- The agent's diff -->
+<div class="pn rv mono" style="left:26px;top:210px;width:960px;height:770px">
+  <div class="head" style="font-family:ui-sans-serif, system-ui"><span style="font-size:21px"><b>api</b> <span class="dim">· me/eng-412-daily-quotas</span></span><div class="seg"><span class="on">Local</span><span>Branch</span><span>PR</span></div></div>
+  <div class="file"><span>src/api.ts</span><span><span style="color:#9ef0b8">+3</span> <span style="color:#ff9d90">−4</span></span></div>
+  <div class="ln"><i>1</i>import { isOver, remaining, Plan } from "./quotas";</div>
+  <div class="ln"><i>2</i></div>
+  <div class="ln"><i>3</i>export function handle(plan: Plan, calls: number) {</div>
+  <div class="ln del"><i>4</i>-  if (isOver(plan, calls)) return { status: 429 };</div>
+  <div class="ln del"><i>5</i>-  return { status: 200 };</div>
+  <div class="ln add"><i>4</i>+  if (isOver(plan, calls)) return { status: 429, left: 0 };</div>
+  <div class="ln add"><i>5</i>+  return { status: 200, left: remaining(plan, calls) };</div>
+  <div class="box" style="font-family:ui-sans-serif, system-ui">Name it <span class="mono">remainingToday</span>, it resets each day.<div class="btns"><span>Cancel</span><span class="go">Add comment</span></div></div>
+  <div class="ln"><i>6</i>}</div>
+  <div class="file"><span>src/quotas.ts</span><span><span style="color:#9ef0b8">+5</span></span></div>
+  <div class="ln add"><i>9</i>+export function remaining(plan: Plan, calls: number) {</div>
+  <div class="ln add"><i>10</i>+  return Math.max(0, plan.daily - calls);</div>
+  <div class="ln add"><i>11</i>+}</div>
+</div>
+<div class="tag" style="left:44px;top:190px">The agent's diff</div>
+
+<!-- The agent's answer -->
+<div class="pn chat" style="left:1010px;top:210px;width:564px;height:430px">
+  <div class="conv" style="padding-top:52px;gap:22px">
+    <div class="me" style="max-width:94%;font-size:21px">Review of <span class="mono" style="font-size:18px">api.ts:5</span>: name it <span class="mono" style="font-size:18px">remainingToday</span>, it resets each day.</div>
+    <div class="it" style="font-size:21px">Renamed in <span class="mono" style="font-size:18px">api.ts</span> and <span class="mono" style="font-size:18px">quotas.ts</span>. The tests still pass.</div>
+    <div class="me" style="max-width:94%;font-size:21px">Ship it.</div>
+    <div class="it" style="font-size:21px">Pushed. <span class="mono" style="font-size:18px">api#2198</span> is waiting on checks.</div>
+  </div>
+</div>
+<div class="tag" style="left:1028px;top:190px">Its next message</div>
+
+<!-- The walkthrough -->
+<div class="pn" style="left:1010px;top:690px;width:564px;height:290px"><div class="in list" style="gap:10px;padding-top:50px;font-size:20px">
+  <div style="font-size:22px;font-weight:600">Daily quotas per plan, in 3 steps</div>
+  <div class="row" style="justify-content:flex-start;gap:12px;padding:8px 10px;border-radius:8px;background:#2c2c31"><span class="dim">1</span><span>Each plan gets its own limit</span><span class="chip run" style="margin-left:auto">key</span></div>
+  <div class="row" style="justify-content:flex-start;gap:12px;padding:0 10px"><span class="dim">2</span><span>The API returns what is left</span></div>
+  <div class="row" style="justify-content:flex-start;gap:12px;padding:0 10px"><span class="dim">3</span><span>The banner shows it</span></div>
+  <div class="dim" style="font-size:17px;margin-top:4px">Written by an agent, in reading order.</div>
+</div></div>
+<div class="tag" style="left:1028px;top:670px">Walkthrough</div>

@@ -584,6 +584,12 @@ pub fn keys(handle: &str, keys: &[String]) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("could not press {} in {handle}", keys.join(" "))) }
 }
 
+/// Whether `type_text` can type all of it: an app terminal takes `hc keys`, which knows no key for `:`, `_`, an accent and
+/// the like, and refuses the whole call over one of them.
+pub fn typable(handle: &str, text: &str) -> bool {
+    !handle.starts_with(APP) || text.chars().filter(|c| !c.is_control()).all(|c| c.is_ascii_alphanumeric() || " ',-./;=[\\]`".contains(c))
+}
+
 /// Types text into a terminal's box, one key per character, and presses nothing: what lands there stays typed.
 pub fn type_text(handle: &str, text: &str) -> Result<(), String> {
     let keys: Vec<String> = text.chars().filter(|c| !c.is_control()).map(|c| if c == ' ' { "space".to_string() } else { c.to_string() }).collect();
@@ -657,6 +663,15 @@ fn demo_answered(world: &mut Value, handle: &str, done: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_terminal_types_only_what_hc_keys_can_press() {
+        assert!(typable(&format!("{APP}t1"), "/review it-412, [x] = `a\\b`; ok."));
+        for text in ["/postman:api-engineer", "/my_skill", "/what?", "/café"] {
+            assert!(!typable(&format!("{APP}t1"), text), "{text}");
+            assert!(typable("w1:p2", text), "herdr types {text} as text");
+        }
+    }
 
     fn rollout(dir: &Path, id: &str, cwd: &str, done: bool) -> PathBuf {
         let day = chrono::Local::now().format("%Y/%m/%d").to_string();

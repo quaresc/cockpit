@@ -17,7 +17,7 @@ import { modelChoices, asPills, listHint } from "./models.js";
 import {
   tokens, TEXT, RADIUS, Icon, Badge, Button, Kbd, PageHeader, SearchField, TextField, KeyHints, Empty, Skeleton,
   Command, Toaster, Flashes, Scroller, SidePanel, AlertDialog, Chip, Mono, Metric, StageHeading, Progress, Pills, Toggle,
-  Spinner, Callout, openMenu, alpha, Overline, Tiles, HubDownBody, AgentLogo, Markdown,
+  Spinner, Callout, openMenu, alpha, Overline, Tiles, HubDownBody, AgentLogo, Markdown, ownKey,
 } from "./ui.js";
 
 const ICONS = { run: "play", stop: "circle-stop", edit: "pencil", open: "file-text", talk: "message-circle", pause: "circle-pause", model: "sparkles", delete: "trash", worktree: "git-branch" };
@@ -603,7 +603,7 @@ export default class Routines {
           .border_t_1()
           .border_color(k.border)
           .child(Button("form-cancel", { label: "Cancel", variant: "outline", kbd: "esc", onClick: (_e, cx) => this.cancelForm(cx) }))
-          .child(Button("form-ok", { label: f.slug ? "Save" : "Add routine", icon: f.slug ? "check" : "plus", kbd: "⌘⏎", disabled: Boolean(p && !p.ok), onClick: (_e, cx) => this.submit(cx) })),
+          .child(Button("form-ok", { label: f.slug ? "Save" : "Add routine", icon: f.slug ? "check" : "plus", kbd: ownKey("cmd-enter"), disabled: Boolean(p && !p.ok), onClick: (_e, cx) => this.submit(cx) })),
       );
     return div()
       .id("routine-form-backdrop")
@@ -710,6 +710,7 @@ export default class Routines {
     switch (s) {
       case "ctrl-p":
       case "cmd-shift-p":
+      case "ctrl-shift-p":
         this.openPalette(cx);
         break;
       case "j":

@@ -1,8 +1,9 @@
 //! GitHub in one GraphQL query: my review requests (direct or through a team, bots apart, every page of them), my open
 //! PRs with their review state and checks, and what I merged these 30 days; the inbox's GitHub fields read from it, as the
-//! mod writes them.
+//! mod writes them. Where GitHub cuts that query off (HTTP 502), its searches go as requests of their own.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -44,37 +45,58 @@ const PR_BASE: &str = "number title url isDraft updatedAt headRefName baseRefNam
 /// and a hundred requests there made GitHub answer HTTP 502 (a page of fifty is lighter than the sixty it replaces).
 const REVIEW_PAGE: usize = 50;
 
+/// The page once the searches go apart: on a large organization even fifty review requests alone take GitHub past its
+/// ten seconds.
+const SPLIT_REVIEW_PAGE: usize = 25;
+
+/// Whether GitHub cut the one query off once: from then on, until the hub restarts, each search is a request of its own.
+static SPLIT: AtomicBool = AtomicBool::new(false);
+
 /// The most pages of review requests followed: a thousand PRs, far past what one person reviews by hand.
 const REVIEW_PAGES: usize = 20;
 
 /// The search for my review requests, one page of it: the first, or the one after the cursor `after`. Bots' PRs are
 /// listed with the rest (they are told apart on reading), so they must all be fetched for the people's not to be cut off.
 /// Review requests only need the rollup: listing the checks of every one makes the query too heavy for GitHub (HTTP 502).
-fn review_search(after: Option<&str>) -> String {
+fn review_search(after: Option<&str>, page: usize) -> String {
     let after = after.map(|c| c.chars().filter(|c| c.is_ascii_alphanumeric() || "=_-+/".contains(*c)).collect::<String>());
     let after = after.map(|c| format!(", after: \"{c}\"")).unwrap_or_default();
     format!(
-        r#"search(query: "is:pr is:open archived:false review-requested:@me", type: ISSUE, first: {REVIEW_PAGE}{after}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ __typename ... on PullRequest {{ {PR_BASE} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }} }} }} }}"#
+        r#"search(query: "is:pr is:open archived:false review-requested:@me", type: ISSUE, first: {page}{after}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ __typename ... on PullRequest {{ {PR_BASE} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }} }} }} }}"#
     )
 }
 
-/// My own PRs list their checks, which give both the failing names and the CI runs.
-pub fn query(org: &str, merged_since: &str) -> String {
+/// The inbox's searches, each with its field name. My own PRs list their checks, which give both the failing names and
+/// the CI runs.
+fn searches(org: &str, merged_since: &str, review_page: usize) -> [(&'static str, String); 4] {
     let org: String = org.chars().filter(|c| c.is_ascii_alphanumeric() || "_.-".contains(*c)).collect();
     let scope = if org.is_empty() { String::new() } else { format!(" org:{org}") };
-    let review = review_search(None);
-    format!(
-        r#"query {{
-  review: {review}
-  direct: search(query: "is:pr is:open archived:false user-review-requested:@me", type: ISSUE, first: 50) {{ nodes {{ ... on PullRequest {{ url }} }} }}
-  mine: search(query: "is:pr is:open archived:false author:@me{scope}", type: ISSUE, first: 30) {{ nodes {{ __typename ... on PullRequest {{ {PR_BASE} reviewThreads(first: 50) {{ nodes {{ isResolved }} }}
+    [
+        ("review", review_search(None, review_page)),
+        ("direct", r#"search(query: "is:pr is:open archived:false user-review-requested:@me sort:updated-desc", type: ISSUE, first: 50) { nodes { ... on PullRequest { url } } }"#.to_string()),
+        (
+            "mine",
+            format!(
+                r#"search(query: "is:pr is:open archived:false author:@me{scope}", type: ISSUE, first: 30) {{ nodes {{ __typename ... on PullRequest {{ {PR_BASE} reviewThreads(first: 50) {{ nodes {{ isResolved }} }}
     commits(last: 1) {{ nodes {{ commit {{ oid committedDate statusCheckRollup {{ state contexts(first: 30) {{ nodes {{
       ... on CheckRun {{ databaseId name status conclusion detailsUrl checkSuite {{ workflowRun {{ databaseId }} }} }}
-      ... on StatusContext {{ context state targetUrl }} }} }} }} }} }} }} }} }} }}
-  merged: search(query: "is:pr is:merged author:@me{scope} merged:>={merged_since}", type: ISSUE, first: 50) {{
-    nodes {{ ... on PullRequest {{ number url headRefName headRefOid createdAt mergedAt repository {{ name nameWithOwner }} mergeCommit {{ oid }} }} }} }}
-}}"#
-    )
+      ... on StatusContext {{ context state targetUrl }} }} }} }} }} }} }} }} }} }}"#
+            ),
+        ),
+        (
+            "merged",
+            format!(
+                r#"search(query: "is:pr is:merged author:@me{scope} merged:>={merged_since}", type: ISSUE, first: 50) {{
+    nodes {{ ... on PullRequest {{ number url headRefName headRefOid createdAt mergedAt repository {{ name nameWithOwner }} mergeCommit {{ oid }} }} }} }}"#
+            ),
+        ),
+    ]
+}
+
+/// Every search in one query.
+pub fn query(org: &str, merged_since: &str) -> String {
+    let fields: Vec<String> = searches(org, merged_since, REVIEW_PAGE).iter().map(|(name, search)| format!("  {name}: {search}")).collect();
+    format!("query {{\n{}\n}}", fields.join("\n"))
 }
 
 /// The inbox's GitHub fields, and my open PRs as GitHub gave them, for their CI runs.
@@ -111,20 +133,54 @@ pub fn fetch(token: &str, org: &str) -> Fetched<Github> {
     let since = (chrono::Utc::now() - chrono::Duration::days(30)).format("%Y-%m-%d").to_string();
     let auth = format!("bearer {token}");
     let url = format!("{}/graphql", api());
-    let body = http::post(&url, &[("Authorization", &auth)], &json!({"query": query(org, &since)}));
-    if matches!(&body, Err(Failure::Other(m)) if m.contains("token refused")) {
-        forget_token();
-    }
-    let body = body?;
-    if body["data"].is_null() {
-        return Err(Failure::Other(http::message(&body)));
-    }
-    let mut data = body["data"].clone();
+    let ask = |query: &str| {
+        let body = http::post(&url, &[("Authorization", &auth)], &json!({"query": query}));
+        if matches!(&body, Err(Failure::Other(m)) if m.contains("token refused")) {
+            forget_token();
+        }
+        let body = body?;
+        if body["data"].is_null() {
+            return Err(Failure::Other(http::message(&body)));
+        }
+        Ok(body["data"].clone())
+    };
+    Ok(parse(&gather(org, &since, &ask)?))
+}
+
+/// The searches' data, in one query or, once GitHub has cut it off, one request each, side by side; then the review
+/// requests' other pages.
+fn gather(org: &str, since: &str, ask: &(dyn Fn(&str) -> Fetched + Sync)) -> Fetched {
+    let mut data = if SPLIT.load(Ordering::Relaxed) {
+        apart(org, since, ask)?
+    } else {
+        match ask(&query(org, since)) {
+            Err(Failure::Other(m)) if m.starts_with("HTTP 502") || m.starts_with("HTTP 504") => {
+                SPLIT.store(true, Ordering::Relaxed);
+                apart(org, since, ask)?
+            }
+            answered => answered?,
+        }
+    };
+    let page = if SPLIT.load(Ordering::Relaxed) { SPLIT_REVIEW_PAGE } else { REVIEW_PAGE };
     with_every_review_request(&mut data, |cursor| {
-        let page = http::post(&url, &[("Authorization", &auth)], &json!({"query": format!("query {{ review: {} }}", review_search(Some(cursor)))})).ok()?;
-        Some(page["data"]["review"].clone()).filter(|r| !r.is_null())
+        let answer = ask(&format!("query {{ review: {} }}", review_search(Some(cursor), page))).ok()?;
+        Some(answer["review"].clone()).filter(|r| !r.is_null())
     });
-    Ok(parse(&data))
+    Ok(data)
+}
+
+/// Each search as a request of its own, all at once; any one failing fails them all, as the one query would.
+fn apart(org: &str, since: &str, ask: &(dyn Fn(&str) -> Fetched + Sync)) -> Fetched {
+    let parts = searches(org, since, SPLIT_REVIEW_PAGE);
+    let answers: Vec<Fetched> = std::thread::scope(|scope| {
+        let asked: Vec<_> = parts.iter().map(|(name, search)| scope.spawn(move || ask(&format!("query {{ {name}: {search} }}")))).collect();
+        asked.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(Failure::Other("a GitHub request panicked".into())))).collect()
+    });
+    let mut data = json!({});
+    for ((name, _), answer) in parts.iter().zip(answers) {
+        data[*name] = answer?[*name].clone();
+    }
+    Ok(data)
 }
 
 const FAILED: [&str; 5] = ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"];
@@ -288,9 +344,9 @@ mod tests {
 
     #[test]
     fn the_review_search_asks_for_a_page_after_a_cursor_that_is_only_cursor_characters() {
-        assert!(review_search(None).contains("first: 50) { pageInfo { hasNextPage endCursor } nodes"));
-        assert!(review_search(Some("Y3Vyc29yOjEwMA==")).contains(r#"first: 50, after: "Y3Vyc29yOjEwMA==")"#));
-        assert!(review_search(Some(r#"a"b) { x"#)).contains(r#"after: "abx")"#), "a quote or a brace never leaves the string");
+        assert!(review_search(None, 50).contains("first: 50) { pageInfo { hasNextPage endCursor } nodes"));
+        assert!(review_search(Some("Y3Vyc29yOjEwMA=="), 25).contains(r#"first: 25, after: "Y3Vyc29yOjEwMA==")"#));
+        assert!(review_search(Some(r#"a"b) { x"#), 50).contains(r#"after: "abx")"#), "a quote or a brace never leaves the string");
     }
 
     #[test]
@@ -323,5 +379,45 @@ mod tests {
         assert!(q.contains("author:@me org:acmeevil\""));
         assert!(q.contains("merged:>=2026-09-28"));
         assert!(!query("", "x").contains("org:"));
+    }
+
+    /// Past a page, the oldest requests are the ones left out, not a set GitHub ranks by relevance.
+    #[test]
+    fn review_requests_come_newest_first() {
+        assert!(query("", "x").contains("user-review-requested:@me sort:updated-desc\""));
+    }
+
+    /// A large organization: GitHub cuts the one query off, so its searches go one per request, with smaller review pages.
+    #[test]
+    fn a_query_github_cuts_off_goes_as_one_request_per_search() {
+        let asked = Mutex::new(Vec::<String>::new());
+        let ask = |query: &str| -> Fetched {
+            asked.lock().unwrap().push(query.to_string());
+            if query.contains("mine:") && query.contains("review:") {
+                return Err(Failure::Other("HTTP 502: Bad Gateway".into()));
+            }
+            let mut data = answer()["data"].clone();
+            data["review"]["pageInfo"] = json!({"hasNextPage": !query.contains("after:"), "endCursor": "c1"});
+            Ok(data)
+        };
+        let data = gather("acme", "2026-11-13", &ask).unwrap();
+        let asked = asked.into_inner().unwrap();
+        assert_eq!(asked.len(), 6, "the one query, its four searches, then the next page of review requests: {asked:?}");
+        assert!(asked[1..5].iter().all(|q| q.matches(": search(").count() == 1));
+        assert!(asked[1..].iter().filter(|q| q.contains("review:")).all(|q| q.contains("first: 25")));
+        assert_eq!(parse(&data).mine.len(), 2);
+        assert_eq!(list(&data["review"]["nodes"]).len(), 2 * list(&answer()["data"]["review"]["nodes"]).len());
+        // From then on the searches go apart from the start.
+        let again = Mutex::new(0);
+        gather("acme", "2026-11-13", &|query: &str| {
+            *again.lock().unwrap() += 1;
+            assert!(!(query.contains("mine:") && query.contains("review:")), "the one query is not tried again");
+            let mut data = answer()["data"].clone();
+            data["review"]["pageInfo"] = json!({"hasNextPage": false});
+            Ok(data)
+        })
+        .unwrap();
+        assert_eq!(again.into_inner().unwrap(), 4);
+        SPLIT.store(false, Ordering::Relaxed);
     }
 }

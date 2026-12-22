@@ -184,6 +184,8 @@ export type Config = {
   worktrees: boolean
   // How tight the space apps lay out their rows: compact puts a row's buttons on the row itself.
   density: 'comfortable' | 'compact'
+  // The keys the Herdr app binds and how it writes them: a Mac's ⌘⇧P or a PC's Ctrl+⇧+P; auto follows the platform.
+  keyboard: 'auto' | 'mac' | 'pc'
 }
 
 // A pinned space of your own: where it opens, its sidebar glyph, and the herdr key /cockpit:setup binds to it.
@@ -353,6 +355,7 @@ const DEFAULTS: Config = {
   runbookTools: [],
   worktrees: false,
   density: 'comfortable',
+  keyboard: 'auto',
 }
 
 let cached: { at: number; config: Config } | undefined
@@ -362,11 +365,14 @@ export function forgetConfig() {
   cached = undefined
 }
 
-// The home folder: HOME, else USERPROFILE. Throws without one, so nothing writes below `/`.
+// The home folder with forward slashes: HOME, else Windows' USERPROFILE or HOMEDRIVE+HOMEPATH. Throws without one, so nothing writes below `/`.
 export async function home($: Pick<$, 'env'>) {
-  const found = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+  const drive = await $.env.get('HOMEDRIVE')
+  const path = await $.env.get('HOMEPATH')
+  const found = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || (drive && path ? `${drive}${path}` : '')
   if (!found) throw new Error('no home folder: HOME and USERPROFILE are not set')
-  return found
+  const forward = found.replace(/\\/g, '/')
+  return /^(?:[A-Za-z]:)?\/$/.test(forward) ? forward : forward.replace(/\/+$/, '')
 }
 
 export async function cacheDir($: $) {
@@ -383,16 +389,19 @@ export async function claudeDir($: Pick<$, 'env'>) {
 // Where a config folder's status line goes under the cache's limits/: the folder's path, every other character a dash.
 export const limitsFile = (dir: string) => `limits/${dir.replace(/[^A-Za-z0-9]/g, '-')}.json`
 
-// The cockpit command: the herdr plugin's cockpit.sh through its link, else the binary `cockpit app install` noted in
-// the Herdr app's home, else the copy of the herdr folder the Claude plugin's marketplace holds.
+// The cockpit command: a Windows build (cockpit.exe) that `cockpit app install` noted in the Herdr app's home, else the
+// herdr plugin's cockpit.sh through its link, else any binary noted there, else the copy of the herdr folder the Claude
+// plugin's marketplace holds.
 export async function cockpitCommand($: $): Promise<string[] | undefined> {
   const dir = await home($)
   const exists = (path: string) => $.fs.stat(path).then(() => true, () => false)
-  const linked = `${dir}/.config/cockpit/herdr/cockpit.sh`
-  if (await exists(linked)) return ['sh', linked]
   const appHome = (await $.env.get('HERDR_APP_HOME')) || `${dir}/.config/herdr-app`
   const bin = (JSON.parse(await $.fs.read(`${appHome}/cockpit.json`).catch(() => '{}')) as { bin?: string }).bin
-  if (bin && (await exists(bin))) return [bin]
+  const binExists = bin ? await exists(bin) : false
+  if (bin && binExists && /\.exe$/i.test(bin)) return [bin]
+  const linked = `${dir}/.config/cockpit/herdr/cockpit.sh`
+  if (await exists(linked)) return ['sh', linked]
+  if (bin && binExists) return [bin]
   const shipped = `${dir}/.claude/plugins/marketplaces/cockpit/herdr/cockpit.sh`
   return (await exists(shipped)) ? ['sh', shipped] : undefined
 }
@@ -493,6 +502,17 @@ export function fill(template: string, values: Record<string, string>) {
   return template ? template.replace(/\{(\w+)\}/g, (_, key: string) => encodeURIComponent(values[key] ?? '')) : undefined
 }
 
+// The item lines of the to-do file, read without a CRLF file's `\r` (Notepad, a Windows checkout).
+export const todoItems = (body: string) => body.split(/\r?\n/).filter(l => /^- \[( |x)\] /.test(l))
+
+// The to-do file with a new open item on top, in the file's own line ending.
+export const todoAdded = (body: string, text: string) =>
+  ['# To-do', '', `- [ ] ${text}`, ...todoItems(body), ''].join(body.includes('\r\n') ? '\r\n' : '\n')
+
+// Whether the session runs on Windows, where Unix tools such as sh may not be on PATH.
+export async function isWindows($: $) {
+  return (await $.env.get('OS')) === 'Windows_NT'
+}
 
 /** What writing a file whole takes of the engine: `$` itself, or a test's stand-in. */
 export type Writer = { fs: Pick<$['fs'], 'write'>; process: Pick<$['process'], 'run'> }

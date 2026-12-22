@@ -88,8 +88,7 @@ pub fn agent_browser(pins: &Pins) -> PathBuf {
 }
 
 fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    cockpit_core::platform::executable(path)
 }
 
 /// Whether each program is there: Electron, then agent-browser.

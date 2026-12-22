@@ -507,5 +507,22 @@ impl Default for App {
 }
 
 pub fn is_alive(pid: u32) -> bool {
-    std::process::Command::new("kill").args(["-0", &pid.to_string()]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    cockpit_core::platform::alive(u64::from(pid))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_alive;
+
+    #[test]
+    fn a_running_process_is_alive_and_an_ended_one_is_not() {
+        assert!(is_alive(std::process::id()));
+        let mut child = cockpit_core::platform::command(&std::env::current_exe().unwrap().to_string_lossy(), ["--list"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!is_alive(pid));
+    }
 }

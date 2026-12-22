@@ -22,6 +22,7 @@ async function subjectFixture({ focusedOn = "t41", answers = {}, views = {} } = 
       setShared: (key, value) => (shared[key] = value),
       notify: () => {},
       layout: () => null,
+      home: () => "/Users/me",
     },
     "./hub.js": {
       subscribe: (_cx, spec) => (calls.push(["subscribe", spec]), { stop() {} }),
@@ -97,6 +98,8 @@ function turns(count) {
   return out;
 }
 
+const Chat_at = (rows, id) => rows.findIndex((r) => r.ids?.includes(id));
+
 function draw(f, cx, messages, all = f.mod.rowsOf(messages)) {
   const rows = f.chat.drawn(all);
   f.chat.settle(rows, cx);
@@ -127,6 +130,29 @@ test("reading further back keeps the message at the top in place even when the w
   assert.ok(holder > 0, "the grown row still holds it");
   flush();
   assert.equal(scrolled.at(-1), holder, "the view goes back to the row holding that message");
+});
+
+test("reading further back moves the window over the rows read, even when the chat is drawn while they load", async () => {
+  const f = await subjectFixture();
+  const { cx, flush } = reading(f);
+  const all = turns(60);
+  const window = all.slice(all.length - 400);
+  f.chat.target = "t41";
+  f.chat.value = { agent: { terminal: "app:t41" }, messages: window, more: true };
+  draw(f, cx, window);
+  flush();
+  f.chat.pinned = false;
+  f.chat.top = 0;
+  f.chat.earlier(cx);
+  const anchor = f.chat.restoring?.anchor;
+  f.chat.loadingEarlier = true;
+  draw(f, cx, window);
+  f.chat.loadingEarlier = false;
+  f.chat.value = { agent: { terminal: "app:t41" }, messages: all, more: false };
+  const after = draw(f, cx, all);
+  assert.ok(Chat_at(after, anchor) > 0, "rows read further back are drawn above the message that was at the top");
+  flush();
+  assert.equal(f.chat.restoring, null, "and reading back can go on");
 });
 
 test("reading back while rows keep coming: the drawn window stays, nothing above the reader goes", async () => {
@@ -250,4 +276,31 @@ test("the question card's keyboard belongs to its question: a newer one starts w
   q = { ask: "a2", permission: true, choices: [{ n: 1 }, { n: 2 }] };
   assert.equal(f.chat.pressed({ keystroke: "2" }, f.cx), false, "a newer question is not answered by the old card focus");
   assert.deepEqual(answered, [1]);
+});
+
+test("a turn gaining a tool call draws its own row again, and nothing else of the conversation", async () => {
+  const f = await subjectFixture();
+  const { cx } = reading(f);
+  const made = [];
+  const notified = [];
+  const list = { release() {} };
+  Object.assign(f.chat, { id: 1, listView: list, rowViews: new Map(), prints: new WeakMap(), printsByKey: new Map(), thumbs: new Map(), folds: new Map(), widths: new Map(), spaced: new Set(), codes: { sweep() {} } });
+  const sx = { ...cx, new: (_view, props) => (made.push(props.key), { key: props.key, release() {} }), notify: (target) => notified.push(target) };
+  const all = turns(6);
+  const before = all.slice(0, -2);
+  f.chat.target = "t41";
+  f.chat.value = { agent: { terminal: "app:t41" }, messages: before };
+  f.chat.sync(sx);
+  const rows = f.chat.rows.length;
+  assert.equal(made.length, rows, "a view of its own for each row");
+  assert.ok(notified.includes(list), "the column draws its rows");
+  notified.length = 0;
+  f.chat.value = { ...f.chat.value, messages: before.map((m) => ({ ...m })) };
+  f.chat.sync(sx);
+  assert.deepEqual(notified, [], "the same messages again draw nothing, though every one is a new object");
+  f.chat.value = { ...f.chat.value, messages: all.slice(0, -1) };
+  f.chat.sync(sx);
+  assert.equal(made.length, rows, "the turn keeps its view as it grows");
+  assert.equal(notified.length, 1, "only that turn is drawn again");
+  assert.equal(notified[0].key, f.chat.rows.at(-1).key);
 });

@@ -25,34 +25,8 @@ export const RUNNER = { cockpit: "status", "cockpit-chat": "chat-top" };
 // ---------------------------------------------------------------------------------------------------------------------
 // Keys
 
-const SYMBOL = { cmd: "⌘", shift: "⇧", alt: "⌥", ctrl: "⌃", enter: "↵", escape: "Esc", backspace: "⌫", space: "Space", tab: "⇥", up: "↑", down: "↓", left: "←", right: "→" };
-
-/** "cmd-shift-p" as the caps ⌘ ⇧ P. */
-export function keyCaps(k) {
-  const parts = k.endsWith("--") ? [...k.slice(0, -2).split("-"), "-"] : k.split("-");
-  return parts.map((p) => SYMBOL[p] ?? (p.length === 1 ? p.toUpperCase() : p.charAt(0).toUpperCase() + p.slice(1)));
-}
-
-/** A key as one string of caps: "⌘⌥0". */
-export const keyText = (k) => keyCaps(k).join("");
-
-/** The keys that work in a layout: its own section's, then Herdr's global ones it does not take over. */
-export function bindings(layout = shownLayout(), bound = keys()) {
-  const own = bound.filter((b) => b.section === `layout:${layout}`);
-  const taken = new Set(own.map((b) => b.keys));
-  return [...own, ...bound.filter((b) => b.section === "global" && !taken.has(b.keys))];
-}
-
-/** The key an action is bound to in a layout, or null. */
-export function keyFor(action, layout = shownLayout(), bound = keys()) {
-  return bindings(layout, bound).find((b) => b.action === action)?.keys ?? null;
-}
-
-/** A tooltip with its key after two spaces when the shown layout binds one: "Home  ⌘⌥0". */
-export function hint(label, action) {
-  const k = action ? keyFor(action) : null;
-  return k ? `${label}  ${keyText(k)}` : label;
-}
+export { keyCaps, keyText, bindings, keyFor, hint } from "./keymap.js";
+import { keyFor, keyText, bindings } from "./keymap.js";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What the commands are called

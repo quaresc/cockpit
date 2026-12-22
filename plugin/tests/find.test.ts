@@ -1,3 +1,4 @@
+import { cockpitCommand, home } from '../hooks/config'
 import { expect, test } from 'claude-code/testing'
 
 import { changesArgs, find, searchArgs } from '../hooks/find'
@@ -73,4 +74,34 @@ test('without a cockpit command the search says so and runs nothing', async () =
   } as unknown as Parameters<typeof find>[0]
   expect(await find(fake, { query: 'quota' }, searchArgs)).toEqual({ deny: 'cockpit search: no cockpit binary; run /cockpit:doctor' })
   expect(runs).toEqual([])
+})
+
+const envOf = (vars: Record<string, string>, files: Record<string, string> = {}) =>
+  ({
+    env: { get: async (name: string) => vars[name] },
+    fs: {
+      stat: async (path: string) => (path in files ? {} : Promise.reject(new Error('missing'))),
+      read: async (path: string) => (path in files ? files[path] : Promise.reject(new Error('missing'))),
+    },
+  }) as unknown as Parameters<typeof home>[0]
+
+test('the home is HOME, else the Windows profile with forward slashes, else an error', async () => {
+  expect(await home(envOf({ HOME: '/' }))).toBe('/')
+  expect(await home(envOf({ USERPROFILE: 'C:\\' }))).toBe('C:/')
+  expect(await home(envOf({ HOME: '/home/me', USERPROFILE: 'C:\\Users\\me' }))).toBe('/home/me')
+  expect(await home(envOf({ USERPROFILE: 'C:\\Users\\me' }))).toBe('C:/Users/me')
+  expect(await home(envOf({ HOMEDRIVE: 'C:', HOMEPATH: '\\Users\\me' }))).toBe('C:/Users/me')
+  await expect(home(envOf({}))).rejects.toThrow('no home folder')
+})
+
+test('a Windows binary noted by the app beats a linked cockpit.sh; a Unix one does not', async () => {
+  const exe = 'C:/Users/me/AppData/Local/herdr-app/cockpit.exe'
+  const note = { 'C:/Users/me/.config/herdr-app/cockpit.json': JSON.stringify({ bin: exe }), [exe]: '' }
+  const sh = { 'C:/Users/me/.config/cockpit/herdr/cockpit.sh': '' }
+  const win = { USERPROFILE: 'C:\\Users\\me' }
+  expect(await cockpitCommand(envOf(win, { ...note, ...sh }))).toEqual([exe])
+  expect(await cockpitCommand(envOf(win, sh))).toEqual(['sh', 'C:/Users/me/.config/cockpit/herdr/cockpit.sh'])
+  const bin = '/home/me/.local/bin/cockpit'
+  const unix = { '/home/me/.config/herdr-app/cockpit.json': JSON.stringify({ bin }), [bin]: '', '/home/me/.config/cockpit/herdr/cockpit.sh': '' }
+  expect(await cockpitCommand(envOf({ HOME: '/home/me' }, unix))).toEqual(['sh', '/home/me/.config/cockpit/herdr/cockpit.sh'])
 })

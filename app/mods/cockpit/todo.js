@@ -426,6 +426,7 @@ export default class Todo {
     switch (k) {
       case "ctrl-p":
       case "cmd-shift-p":
+      case "ctrl-shift-p":
         this.openPalette(cx);
         break;
       case "j":

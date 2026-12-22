@@ -165,6 +165,8 @@ export function fleet(rows, home) {
       checks: typeof r.ci === "object" && r.ci?.total ? { done: r.ci.done, total: r.ci.total } : null,
       changes: r.changes ? { added: r.changes.added ?? r.changes.add ?? 0, removed: r.changes.removed ?? r.changes.del ?? 0, files: r.changes.files ?? 0, ahead: r.changes.ahead ?? 0, behind: r.changes.behind ?? 0 } : null,
       cost: r.cost ?? null,
+      // CPU and memory of its process, {cpu, mem, history}: the chip on its Home card.
+      load: r.load ?? null,
       time: r.time ?? r.time_on_ticket ?? null,
       snoozed: r.snoozed ?? null,
       // Set aside by the person until it asks something new: {at}, or null.

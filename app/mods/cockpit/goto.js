@@ -5,12 +5,13 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { exec, props, openOverlay, closeOverlay, shared, setShared, settings, run } from "herdr";
-import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Badge, Spinner, Overline } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Badge, Spinner, Overline, ownKey, ownKeystroke } from "./ui.js";
 import { rank, parseQuery, pieces, pushRecent } from "./match.js";
 import { openCode, openOutside } from "./code.js";
 import { where, statusOf } from "./projects.js";
 import { layoutName } from "./screens.js";
 import { fileIcon } from "./files.js";
+import * as hub from "./hub.js";
 import { MOD } from "./mod.js";
 
 /** The most files read from a project. */
@@ -38,7 +39,7 @@ export function forgetListing(root) {
 /** The project's files, relative to its folder: git's list (tracked and untracked, not ignored), else every file not hidden. */
 async function listFiles(root) {
   const script = 'git -C "$1" ls-files --cached --others --exclude-standard -z 2>/dev/null | head -c 4000000 || true; [ "$(git -C "$1" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || find "$1" -type f -not -path "*/.*" -not -path "*/node_modules/*" 2>/dev/null | head -n 20000 | sed "s|^$1/||" | tr "\\n" "\\0"';
-  const r = await exec("sh", ["-c", script, "goto", root], { timeout: 20_000 });
+  const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(script), "goto", root], { timeout: 20_000 });
   const all = [...new Set(String(r?.stdout ?? "").split("\0").filter(Boolean))];
   return { paths: all.slice(0, MAX_FILES), more: all.length > MAX_FILES };
 }
@@ -122,7 +123,7 @@ export default class Goto {
     if (how === "outside") openOutside(abs, line);
     else if (how === "chat") {
       if (layoutName() === "cockpit-chat") run(`cockpit.chat:insert:@${m.path} `);
-      else exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "copy", `@${m.path}`]).catch(() => {});
+      else cx.write_to_clipboard(`@${m.path}`);
     } else openCode(abs, { line: line ?? undefined, col: col ?? undefined });
     cx.notify();
   }
@@ -135,7 +136,7 @@ export default class Goto {
     else if (k === "up" || k === "ctrl-p") this.at = Math.max(this.at - 1, 0);
     else if (k === "pagedown") this.at = Math.min(this.at + ROWS, n - 1);
     else if (k === "pageup") this.at = Math.max(this.at - ROWS, 0);
-    else if (k === "cmd-enter") this.open("chat", cx);
+    else if (ownKeystroke(k) === "cmd-enter") this.open("chat", cx);
     else if (k === "shift-enter") this.open("outside", cx);
     else if (k === "enter" && e.injected) this.open("editor", cx);
     else if (k === "alt" || k === "alt-alt") this.long = !this.long;
@@ -247,7 +248,7 @@ export default class Goto {
           .text_color(this.error ? k.destructive : k.mutedFg)
           .child(div().flex_1().min_w(0).truncate().child(status))
           .child(div().text_color(k.dim).child("name:12 goes to a line"))
-          .child(div().text_color(k.dim).child(`⏎ open · ⌘⏎ @ in ${layoutName() === "cockpit-chat" ? "chat" : "clipboard"} · ⇧⏎ outside`)),
+          .child(div().text_color(k.dim).child(`⏎ open · ${ownKey("cmd-enter")} @ in ${layoutName() === "cockpit-chat" ? "chat" : "clipboard"} · ${ownKey("shift-enter")} outside`)),
       );
     return div()
       .id("goto")

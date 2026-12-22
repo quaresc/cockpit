@@ -1,10 +1,17 @@
 # Cockpit show
 
-What the agent shows you, beside its session: charts, tables, figures, diagrams, diffs, logs and questions, drawn natively.
+**Your agent draws its work right beside the chat.**
 
 ![Cockpit show](preview.png)
 
 A mod for the [Herdr app](https://herdr.dev), part of [cockpit](https://github.com/quaresc/cockpit).
+
+## What you get
+
+- **Charts, figures and tables** for numbers, drawn natively rather than as text.
+- **Diagrams, plans, diffs and logs** that update as the agent works.
+- **Questions you answer in place**: your pick reaches the agent as its next message.
+- **Nothing to set up**: the agent calls cockpit's `show` tool, you read.
 
 ## Add it
 

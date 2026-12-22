@@ -1,0 +1,59 @@
+/* The drawn panels of the gallery cards: dark app surfaces, status chips, a chat, a diff, a page. */
+  .pn { position: absolute; border-radius: 14px; background: #1c1c1f; color: #e9e6e1; overflow: hidden;
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.08), 0 30px 70px -24px rgb(80 40 10 / 0.45); outline: 1px solid rgb(0 0 0 / 0.55);
+    font-size: 18px; line-height: 1.35; }
+  .pn .in { padding: 38px 22px 18px; }
+  .dim { color: #8d8a85; }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 8px; font-size: 16px; white-space: nowrap; }
+  .ok { background: #1c4a30; color: #9ef0b8; }
+  .run { background: #4d3c12; color: #ffd27a; }
+  .bad { background: #5c201b; color: #ff9d90; }
+  .idle { background: #2a2a2e; color: #b5b2ad; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+
+  /* Unified chat */
+  .chat { font-size: 24px; line-height: 1.42; }
+  .chat .tabs { display: flex; gap: 12px; padding: 42px 24px 0; }
+  .chat .tab { display: flex; align-items: center; gap: 9px; padding: 9px 15px; border-radius: 10px; background: #26262a; font-size: 18px; color: #b9b6b0; }
+  .chat .tab.on { background: #34343a; color: #fff; outline: 2px solid var(--accent, #e0561c); }
+  .chat .tab b { font-weight: 600; }
+  .chat .who { font-size: 15px; padding: 1px 7px; border-radius: 5px; background: #2f2f34; color: #c9c6c0; }
+  .chat .conv { padding: 30px 30px 0; display: flex; flex-direction: column; gap: 26px; }
+  .chat .me { align-self: flex-end; max-width: 78%; background: #2c2c31; padding: 12px 18px; border-radius: 16px; }
+  .chat .it { max-width: 92%; }
+  .chat .working { display: flex; align-items: center; gap: 12px; color: #9c9893; font-size: 21px; }
+  .chat .spin { width: 15px; height: 15px; border-radius: 50%; border: 2px solid #55524c; border-top-color: #e8c477; }
+  .composer { position: absolute; left: 22px; right: 22px; bottom: 22px; border: 1px solid #3b3b40; border-radius: 22px; background: #202023; padding: 18px 20px 14px; }
+  .composer .ph { color: #7f7c77; font-size: 21px; }
+  .composer .bar { display: flex; align-items: center; gap: 22px; margin-top: 24px; font-size: 19px; color: #b9b6b0; }
+  .composer .auto { color: #eba06d; }
+  .composer .grow { flex: 1; }
+  .composer .send { width: 46px; height: 46px; border-radius: 50%; background: #ecebe8; color: #17171a; display: grid; place-items: center; font-size: 20px; font-weight: 700; }
+
+  /* Review */
+  .diff { font-size: 17px; }
+  .diff .file { display: flex; justify-content: space-between; padding: 0 0 8px; color: #c9c6c0; }
+  .diff .l { padding: 3px 10px; border-radius: 4px; white-space: nowrap; }
+  .diff .del { background: #4d1f1c; color: #ffb4aa; }
+  .diff .add { background: #1b4329; color: #a9f5c2; }
+  .note { margin: 12px 0 0 30px; padding: 10px 14px; border-radius: 10px; background: #2b2b30; border-left: 3px solid var(--accent, #e0561c); font-size: 17px; }
+
+  /* Browser */
+  .web { background: #fbfaf8; color: #1d1d20; }
+  .web .chrome { display: flex; align-items: center; gap: 8px; padding: 34px 14px 10px; background: #232326; }
+  .web .url { flex: 1; background: #303034; color: #c9c6c0; border-radius: 7px; padding: 5px 12px; font-size: 16px; }
+  .web .page { padding: 16px 20px; }
+  .web h3 { margin: 0 0 4px; font-size: 23px; }
+  .web .warn { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: #fde9e6; color: #b2382b; font-size: 16px; }
+  .pin { position: absolute; width: 28px; height: 28px; border-radius: 50%; background: #3b6ff0; color: #fff; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
+  .sticky { position: absolute; white-space: nowrap; padding: 7px 10px; border-radius: 8px; background: #fff4c2; color: #4a3b06; font-size: 16px; box-shadow: 0 6px 18px rgb(0 0 0 / 0.18); }
+
+  /* Lists */
+  .list { display: flex; flex-direction: column; gap: 12px; }
+  .list .row { justify-content: space-between; }
+  .bar2 { height: 10px; border-radius: 4px; background: #2e2e33; overflow: hidden; }
+  .bar2 i { display: block; height: 100%; background: #7fe0a2; }
+  .links { display: flex; align-items: center; gap: 12px; padding: 0 20px; height: 100%; font-size: 18px; }
+  .links .b { padding: 6px 14px; border-radius: 8px; background: #2a2a2e; color: #dedbd6; }

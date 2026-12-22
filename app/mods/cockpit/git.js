@@ -9,7 +9,7 @@ import { h_flex, v_flex, Input, InputState, v_virtual_list, VirtualListScrollHan
 import { exec, readTextFile, settings, shared, setShared } from "herdr";
 import * as hub from "./hub.js";
 import { windowHidden } from "./front.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Button, Spinner, Empty, Avatar, Hover, Toaster, AlertDialog, Skeleton, Overline, openMenu, followDrag, dragPaths } from "./ui.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Button, Spinner, Empty, Avatar, Hover, Toaster, AlertDialog, Skeleton, Overline, openMenu, followDrag, dragPaths, ownKey, ownKeystroke } from "./ui.js";
 import { Pills } from "./pills.js";
 import { READ, where, whereKey, reposOf } from "./projects.js";
 import { LOG_FORMAT, REF_FORMAT, parseLog, lanes, parseRefs, parseStatus, parseNumstat, hunkPatch, shortAgo, parseStashes, stamp } from "./gitlog.js";
@@ -29,7 +29,7 @@ const MARK_TONE = { A: "success", "?": "success", D: "destructive", U: "warning"
 
 const mono = () => settings().font_family ?? "Menlo";
 const zoom = () => settings().zoom ?? 1;
-const nameOf = (p) => p.slice(p.lastIndexOf("/") + 1);
+const nameOf = (p) => p.split(/[\\/]/).pop();
 const folderOf = (p) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 
 /** The web page of a remote URL: github.com/acme/api for git@github.com:acme/api.git. */
@@ -252,7 +252,7 @@ export default class Git {
         const raw = await this.git(["diff", ...(staged ? ["--cached"] : []), "--no-color", "--no-ext-diff", "--", sel.path]);
         const patch = hunkPatch(raw.stdout, n);
         if (!patch) return { code: 1, stderr: "That hunk is gone: look again" };
-        return exec("sh", ["-c", 'printf "%s" "$1" | git apply --cached $2 -', "apply", patch, staged ? "-R" : ""], { cwd: this.root });
+        return exec(await hub.tool("sh"), ["-c", hub.shellScript('printf "%s" "$1" | git apply --cached $2 -'), "apply", patch, staged ? "-R" : ""], { cwd: this.root });
       },
     ], { done: staged ? "Unstaging…" : "Staging…" });
   }
@@ -324,7 +324,7 @@ export default class Git {
       this.confirm(`Set ${nameOf(a)} aside?`, "Its changes go to a stash of their own: git stash pop brings them back.", "Set aside", (cx) => this.discard(a, untracked, cx));
     } else if ((a = arg("git:open:"))) this.openFile(a);
     else if ((a = arg("git:outside:"))) this.outside(a);
-    else if ((a = arg("git:copy:"))) this.copyText(a);
+    else if ((a = arg("git:copy:"))) cx.write_to_clipboard(a);
     else if ((a = arg("git:checkout:"))) this.askCheckout(a);
     else if ((a = arg("git:branch-from:"))) this.startBranch(a);
     else if (c === "git:new-branch") this.startBranch(null);
@@ -338,10 +338,6 @@ export default class Git {
 
   outside(path) {
     openOutside(`${this.root}/${path}`);
-  }
-
-  copyText(text) {
-    exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "copy", text]).catch(() => {});
   }
 
   startBranch(from) {
@@ -401,7 +397,7 @@ export default class Git {
       return run(cx), true;
     }
     if (this.naming && k === "escape") return (this.naming = null), true;
-    if (k === "cmd-enter") return this.commitNow(cx), true;
+    if (ownKeystroke(k) === "cmd-enter") return this.commitNow(cx), true;
     if (this.diff.key(e)) return true;
     return false;
   }
@@ -633,7 +629,7 @@ export default class Git {
       .border_t_1()
       .border_color(k.border)
       .child(h_flex().h(32).px(10).flex_1().min_w(0).items_center().rounded(RADIUS.md).border_1().border_color(k.input).bg(k.background).child(Input.new(this.message).flex_1().h_full().text_size(TEXT.sm)))
-      .child(Button("git-commit", { label: this.busy === "Committing…" ? "Committing…" : staged ? "Commit" : "Commit all", size: "sm", disabled: !ready, tooltip: staged ? `Commit the ${staged} staged file${staged === 1 ? "" : "s"}  ⌘⏎` : "Stage everything and commit it  ⌘⏎", onClick: (_e, cx) => this.commitNow(cx) }));
+      .child(Button("git-commit", { label: this.busy === "Committing…" ? "Committing…" : staged ? "Commit" : "Commit all", size: "sm", disabled: !ready, tooltip: `${staged ? `Commit the ${staged} staged file${staged === 1 ? "" : "s"}` : "Stage everything and commit it"}  ${ownKey("cmd-enter")}`, onClick: (_e, cx) => this.commitNow(cx) }));
   }
 
   /** One row's lanes: the lines through it and its node. */
@@ -759,7 +755,7 @@ export default class Git {
               .font_family(mono())
               .tooltip("Copy the sha")
               .on_click((_e, cx) => {
-                exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "copy", c.sha]).catch(() => {});
+                cx.write_to_clipboard(c.sha);
                 this.toasts.push(cx, "Sha copied", { kind: "success", ms: 1500 });
               })
               .child(c.sha.slice(0, 7))
