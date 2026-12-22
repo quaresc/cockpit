@@ -315,7 +315,11 @@ async function presentPage($: $, name: string, spec: Spec) {
   }
   const path = `${await showDir($)}/${name}.html`
   await $.fs.write(path, pageHtml(spec, pageBlocks(spec.blocks, patches)))
-  await browse($, path, { size: 0.6, reload: true })
+  const failure = await browse($, path, { size: 0.6, reload: true }).then(
+    done => (done.exitCode === 0 ? undefined : done.stderr.trim() || `exit ${done.exitCode}`),
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  )
+  if (failure) return { deny: `The ${name} page is at ${path}, but it did not open: ${failure}` }
   return { result: `Opened the ${name} page in the browser beside this session.` }
 }
 

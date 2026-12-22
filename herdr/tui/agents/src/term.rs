@@ -397,9 +397,9 @@ fn codex_session_of(files: &[PathBuf]) -> Option<String> {
     only(locked.filter_map(|f| Some(f.file_stem()?.to_str()?.to_string())).collect())
 }
 
-/// The session Claude Code notes for one of its processes: `~/.claude/sessions/<pid>.json`.
+/// The session Claude Code notes for one of its processes: `sessions/<pid>.json` in its account's folder.
 fn claude_session_of(pid: u64) -> Option<String> {
-    let v = files::load(&transcripts::claude_home().join(format!("sessions/{pid}.json")))?;
+    let v = files::load(&transcripts::claude_file(&format!("sessions/{pid}.json"))?)?;
     v["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
