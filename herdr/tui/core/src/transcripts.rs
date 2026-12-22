@@ -1,7 +1,7 @@
 //! Agents' past sessions from the files each agent keeps: where they are, which one a terminal holds, and a reader per
 //! format (`agent::Transcripts`) giving its folder, title, times, model, branch, messages, tokens and context use.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
