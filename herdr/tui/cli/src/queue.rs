@@ -337,6 +337,7 @@ fn send(handle: &str, text: &str) -> Result<(), String> {
 
 /// Hands words over now, or queues them while the agent waits on a question, to go once it is answered. A queue that
 /// does not run on its own takes none: the refusal says why.
+#[cfg(unix)]
 pub fn send_or_queue(handle: &str, text: &str) -> Result<(), String> {
     match send(handle, text) {
         Err(why) if is_waiting(&why) && drains() && store::global().get("queue")["paused"][handle].is_null() => {

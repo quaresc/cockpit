@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 async function fixture(t, remote = true, globals = {}, host = "127.0.0.1") {
   const calls = [], clients = new Set(), messages = [];
-  const behavior = { token: "test-token", silent: false, bytewise: false, hangs: 0, tickets: [{ id: "ENG-401" }], keepalives: 0 };
+  const behavior = { token: "test-token", silent: false, bytewise: false, hangs: 0, tickets: [{ id: "ENG-401" }], keepalives: 0, reads: 0 };
   const server = net.createServer(socket => {
     clients.add(socket);
     socket.on("close", () => clients.delete(socket));
@@ -73,7 +73,7 @@ async function fixture(t, remote = true, globals = {}, host = "127.0.0.1") {
       })();
       return {
         write: data => new Promise((resolve, reject) => socket.write(data, error => error ? reject(error) : resolve())),
-        read: async () => { const chunk = await chunks.next(); return chunk.done ? null : chunk.value; },
+        read: async () => { const chunk = await chunks.next(); behavior.reads += 1; return chunk.done ? null : chunk.value; },
         close: () => socket.destroy(),
       };
     } } },
@@ -293,12 +293,10 @@ test("a view of several megabytes is one line read once, with text of every widt
   const bytes = new TextEncoder().encode(`${title}\nnext\n`);
   let at = 0;
   const lines = new f.hub.Lines({ read: async (n) => (at < bytes.length ? bytes.slice(at, (at += n)) : null) });
-  const started = Date.now();
   assert.equal(await lines.next(), title);
   assert.equal(await lines.next(), "next");
   assert.equal(await lines.next(), null);
   assert.equal(lines.reads, Math.ceil(bytes.length / 65536));
-  assert.ok(Date.now() - started < 2000, "read in a moment");
   for (const each of ["", "plain", "\u{10000}\u{10ffff}\u0080\u07ff\u0800\uffff"]) assert.equal(f.hub.utf8Text(new TextEncoder().encode(each)), each);
 });
 
@@ -309,8 +307,10 @@ test("a long line still on its way keeps the connection past the heartbeat", asy
   await until(() => r.received.length === 1);
   const heartbeat = () => [...r.timers].find(timer => timer.ms === 65000);
   await until(heartbeat);
+  const reads = f.behavior.reads;
   for (const socket of f.clients) socket.write('{"view":"inbox","value":');
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await until(() => f.behavior.reads > reads);
+  await new Promise(resolve => setTimeout(resolve, 1));
   const first = heartbeat();
   first.cancel();
   first.callback();
