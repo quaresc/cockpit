@@ -42,6 +42,7 @@ fn now_ms() -> u64 {
 }
 
 /// When this machine booted, in seconds (0 when unknown).
+#[cfg(not(windows))]
 pub fn boot_time() -> u64 {
     if cfg!(target_os = "macos") {
         let out = std::process::Command::new("sysctl").args(["-n", "kern.boottime"]).output().ok();
@@ -50,6 +51,24 @@ pub fn boot_time() -> u64 {
     }
     let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
     stat.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|n| n.trim().parse().ok()).unwrap_or(0)
+}
+
+/// When this machine booted, in seconds (0 when unknown): the kernel's own boot time, which does not drift between calls.
+// shortcut: the kernel moves its boot time when the system clock is stepped, which reads as a reboot; cache it if that shows up.
+#[cfg(windows)]
+pub fn boot_time() -> u64 {
+    use windows_sys::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemTimeOfDayInformation};
+    // The first field of SYSTEM_TIMEOFDAY_INFORMATION is the boot time in 100 ns ticks since 1601; the struct is 48 bytes and
+    // the kernel rejects a buffer that is not 8-aligned.
+    let mut info = [0i64; 6];
+    // SAFETY: the buffer is live, writable and as long as the length passed.
+    let status = unsafe { NtQuerySystemInformation(SystemTimeOfDayInformation, info.as_mut_ptr().cast(), 48, std::ptr::null_mut()) };
+    if status < 0 {
+        return 0;
+    }
+    let ticks = info[0];
+    const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+    u64::try_from((ticks - UNIX_EPOCH_TICKS) / 10_000_000).unwrap_or(0)
 }
 
 /// A session id as agents write them (a UUID, `ses_…`), the only kind of id ever typed into a shell.
@@ -287,6 +306,11 @@ pub fn dismiss(handle: &str) {
 
 /// Resumes one lost agent in its terminal when it still sits at a shell, else in a new space in its folder.
 pub fn resume(handle: &str) -> Result<String, String> {
+    resume_in(handle, false)
+}
+
+/// `resume`, its new space kept out of view when `behind`.
+fn resume_in(handle: &str, behind: bool) -> Result<String, String> {
     let record = files::load(&path()).unwrap_or(Value::Null);
     let entry = record["agents"][handle].clone();
     let session = entry["session"].as_str().unwrap_or_default().to_string();
@@ -304,7 +328,8 @@ pub fn resume(handle: &str) -> Result<String, String> {
         } else if frontend::exists(handle) {
             Err(format!("{name}'s terminal runs something else now: resume it yourself with `{line}`"))
         } else {
-            Ok(frontend::new_space(&cwd, &name).is_some_and(|h| frontend::run_in(&h, &line)))
+            let space = if behind { frontend::new_space_behind(&cwd, &name) } else { frontend::new_space(&cwd, &name) };
+            Ok(space.is_some_and(|h| frontend::run_in(&h, &line)))
         }
     })?;
     if !done {
@@ -327,7 +352,8 @@ pub fn resume_all() -> Result<String, String> {
     let mut done = 0;
     let mut failed = None;
     for e in &lost {
-        match resume(e["handle"].as_str().unwrap_or_default()) {
+        // Several at once open behind the space in view: none takes the screen from another.
+        match resume_in(e["handle"].as_str().unwrap_or_default(), lost.len() > 1) {
             Ok(_) => done += 1,
             Err(err) => failed = failed.or(Some(err)),
         }
@@ -367,6 +393,18 @@ mod tests {
 
     fn seen(handle: &str, session: &str, created: u64) -> Seen {
         Seen { handle: handle.into(), agent: "claude".into(), session: session.into(), cwd: "/code/api".into(), name: "api".into(), created }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_boot_time_is_stable_and_matches_the_uptime() {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+        let first = boot_time();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(first, boot_time());
+        let uptime = unsafe { GetTickCount64() } / 1000;
+        let estimate = now_ms() / 1000 - uptime;
+        assert!(first.abs_diff(estimate) <= 120, "boot {first} vs now - uptime {estimate}");
     }
 
     const A: &str = "0f0e0d0c-0b0a-0908-0706-050403020100";

@@ -4,6 +4,7 @@
 mod act;
 mod actions;
 mod browse;
+mod browser;
 mod connect;
 mod connector;
 mod doctor;
@@ -14,6 +15,7 @@ mod herdr_config;
 mod home;
 mod hub_env;
 #[cfg(test)]
+#[cfg(unix)]
 mod hub_restart;
 mod launch;
 mod mapper;
@@ -35,7 +37,10 @@ mod usage;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+use cockpit_core::platform;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
@@ -64,6 +69,7 @@ const USAGE: &str = "cockpit: the spaces' apps, the hub they share and the agent
     cockpit hub start                          starts the hub when none runs, prints {port, token, pid} for the Herdr app
     cockpit hub stop                           stops the hub; nothing starts it again until cockpit hub start
     cockpit hub shown <view>                   the args of every drawn copy of a Herdr app view, as JSON
+    cockpit hub view <name> [<args-json>]      a Herdr app view as the hub builds it now, as JSON (its time on stderr)
     cockpit hub act review send|walkthrough|stop_walkthrough <JSON args>
                                                a remote desk's review action, handed to this machine's hub
     cockpit app install|uninstall              the cockpit layout, mod and keys in the Herdr app (cockpit app for more)
@@ -91,7 +97,8 @@ const USAGE: &str = "cockpit: the spaces' apps, the hub they share and the agent
     cockpit doctor [--all]                     checks every part of cockpit: what is wrong, or with --all every check
     cockpit doctor --json [--cached]           the same checks as data, with getting started and the agents (--cached:
                                                the last report when under ten minutes old)
-    cockpit browse ...                         a page in terminal-browser beside a pane (cockpit browse for more)
+    cockpit browse ...                         a page in the side browser beside a pane (cockpit browse for more)
+    cockpit browser ...                        the Chromium side browser: install, status, profiles (cockpit browser for more)
     cockpit shots ...                          screenshots at phone, tablet and desktop sizes (cockpit shots for more)
     cockpit store ...                          the documents the hub keeps and its leases, for the mod (cockpit store for more)
     cockpit routine run <slug>                 a routine run now and waited for: how it went, what it called, its output
@@ -101,9 +108,40 @@ const USAGE: &str = "cockpit: the spaces' apps, the hub they share and the agent
     cockpit queue [list|add <terminal> <text>|send <terminal> [all|<id>]|clear <terminal>|pick [terminal]]
                                                an agent's prompt queue (terminal: app:t3 or a herdr pane id)";
 
+type EnvPairs<'a> = Vec<(&'a str, &'a str)>;
+
+/// Splits the leading `--env K=V` pairs off the arguments: the variables, then the command and its arguments.
+fn take_env(args: &[String]) -> Result<(EnvPairs<'_>, &[String]), String> {
+    let mut vars = Vec::new();
+    let mut rest = args;
+    while let [flag, pair, tail @ ..] = rest {
+        if flag != "--env" {
+            break;
+        }
+        let Some((key, value)) = pair.split_once('=').filter(|(k, _)| !k.is_empty()) else { return Err(format!("--env wants KEY=VALUE, got {pair:?}")) };
+        vars.push((key, value));
+        rest = tail;
+    }
+    if rest == ["--env"] {
+        return Err("--env wants KEY=VALUE".to_string());
+    }
+    Ok((vars, rest))
+}
+
 fn main() {
     cockpit_core::answer_version("cockpit");
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    // Applied first, while the process is still single-threaded: it lets a caller that cannot set an environment pass one.
+    let args = match take_env(&all) {
+        Ok((vars, rest)) => {
+            for (key, value) in vars {
+                // SAFETY: nothing has started a thread yet; main is still single-threaded here.
+                unsafe { std::env::set_var(key, value) };
+            }
+            rest.to_vec()
+        }
+        Err(why) => proc::fail(&why),
+    };
     let Some((command, rest)) = args.split_first() else { proc::fail(USAGE) };
     // Asking for help is not a mistake: it answers on stdout and exits 0, whole or for one command.
     if matches!(command.as_str(), "--help" | "-h" | "help") {
@@ -141,12 +179,16 @@ fn main() {
         "hub" if rest == ["start"] => gui::hub_start(),
         "hub" if rest == ["stop"] => gui::hub_stop(),
         "hub" if rest.len() == 2 && rest[0] == "shown" => gui::hub_shown(&rest[1]),
+        "hub" if rest.first().is_some_and(|a| a == "view") => gui::hub_view(&rest[1..]),
         "hub" if rest.first().is_some_and(|a| a == "act") => act::hub_act(&rest[1..]),
         "app" => gui::main(rest),
         "hub" if rest == ["ping"] => std::process::exit(if ping(Duration::from_secs(2)) { 0 } else { 1 }),
         "update" if rest.is_empty() => {
+            if cfg!(windows) {
+                proc::fail("Automatic update unavailable on the Windows build");
+            }
             let script = cockpit_core::files::herdr_dir().join("update.sh");
-            let status = std::process::Command::new("sh").arg(&script).env("PATH", proc::path()).status();
+            let status = platform::args(&mut std::process::Command::new(platform::shell()), [&script]).env("PATH", proc::path()).status();
             std::process::exit(status.ok().and_then(|s| s.code()).unwrap_or(1));
         }
         "update-apps" => update::main(rest),
@@ -160,6 +202,7 @@ fn main() {
         "options" => options::main(rest),
         "space" => space::main(rest),
         "browse" => browse::main(rest),
+        "browser" => browser::main(rest),
         "shots" => shots::main(rest),
         "store" => store::main(rest),
         "routine" => routine::main(rest),
@@ -250,7 +293,16 @@ fn setup_run(args: &[String]) {
     let [program, rest @ ..] = args else { proc::fail("cockpit setup-run <command> [args...]") };
     let status = std::process::Command::new(program).args(rest).status();
     let code = match status {
-        Ok(s) => s.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&s).unwrap_or(1)),
+        Ok(s) => {
+            #[cfg(unix)]
+            {
+                s.code().unwrap_or_else(|| 128 + std::os::unix::process::ExitStatusExt::signal(&s).unwrap_or(1))
+            }
+            #[cfg(windows)]
+            {
+                s.code().unwrap_or(1)
+            }
+        }
         Err(e) => proc::fail(&format!("cockpit setup-run: {program}: {e}")),
     };
     std::process::exit(code);
@@ -263,7 +315,13 @@ fn app(ended: std::io::Result<()>) {
     }
 }
 
+#[cfg(windows)]
+fn ping(timeout: Duration) -> bool {
+    cockpit_core::hub::request_if_running(&serde_json::json!({"op": "ping"}), timeout).is_ok_and(|answer| answer["ok"] == true)
+}
+
 /// Whether the hub answers a ping on its socket in time; one that is not running is not started.
+#[cfg(unix)]
 fn ping(timeout: Duration) -> bool {
     let Ok(mut stream) = UnixStream::connect(cockpit_core::hub::socket()) else { return false };
     stream.set_read_timeout(Some(timeout)).ok();
@@ -273,4 +331,29 @@ fn ping(timeout: Duration) -> bool {
     }
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).is_ok() && serde_json::from_str::<serde_json::Value>(&line).is_ok_and(|answer| answer["ok"] == true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_env;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_leading_env_pairs_are_taken() {
+        let given = args(&["--env", "A=1", "--env", "B=/x y=z", "notify", "--env", "C=3"]);
+        let (vars, rest) = take_env(&given).unwrap();
+        assert_eq!(vars, [("A", "1"), ("B", "/x y=z")]);
+        assert_eq!(rest, args(&["notify", "--env", "C=3"]));
+        assert_eq!(take_env(&args(&["hub", "ping"])).unwrap(), (vec![], &args(&["hub", "ping"])[..]));
+    }
+
+    #[test]
+    fn a_malformed_env_fails_clearly() {
+        for bad in [&["--env", "X", "hub"][..], &["--env", "=1", "hub"], &["--env"]] {
+            assert!(take_env(&args(bad)).unwrap_err().contains("--env wants KEY=VALUE"), "{bad:?}");
+        }
+    }
 }

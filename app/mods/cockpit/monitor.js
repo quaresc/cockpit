@@ -14,6 +14,7 @@ import {
   Toaster, Flashes, Scroller, Hover, SidePanel, AlertDialog, Avatar, Chip, Mono, Metric, StageHeading, Meter, Strip, SegBar,
   Tabs, Spinner, openMenu, alpha, Overline, Tiles, sourceKey, HubDownBody,
 } from "./ui.js";
+import { MOD } from "./mod.js";
 
 const ICONS = {
   investigate: "scan-eye", open: "external", argocd: "rocket", pin: "pin", mute: "volume-x", refresh: "refresh-cw", fix: "wrench", bug: "bug",
@@ -62,7 +63,7 @@ async function send(toasts, cx, a, armed) {
 
 /** Opens the release (or any row) as a window that stays, and comes back after a restart until closed. */
 export function popOut(key, title) {
-  openOverlay({ mod: "cockpit", kind: "window", frame: "none", key: `monitor:${key}`, keep: true, width: 460, height: 620, props: { app: "monitor-window", key, title } });
+  openOverlay({ mod: MOD, kind: "window", frame: "none", key: `monitor:${key}`, keep: true, width: 460, height: 620, props: { app: "monitor-window", key, title } });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -235,7 +236,7 @@ export function details(entry, { run, open, compact = false }) {
         out.push(h_flex().gap(8).items_center().child(verdictBadge(r.state)).child(Mono(r.tag, { size: TEXT.sm, color: k.foreground })).child(div().flex_1().truncate().text_size(TEXT.xs).text_color(k.mutedFg).child(`${r.who} · ${r.ago ?? ""}`)));
     }
     if (a.muted) out.push(div().text_size(TEXT.sm).text_color(k.mutedFg).child("Muted: not watched, nor announced, until you unmute it."));
-    else if (!a.watched) out.push(div().text_size(TEXT.sm).text_color(k.mutedFg).child("Not watched: no release today and not pinned. Pin it to watch it anyway."));
+    else if (!a.watched) out.push(div().text_size(TEXT.sm).text_color(k.mutedFg).child("Not watched: no recent release and not pinned. Pin it to watch it anyway."));
   } else if (kind === "issue") {
     const i = item;
     out.push(div().whitespace_normal().text_size(TEXT.base).text_color(k.foreground).child(i.message));
@@ -616,6 +617,7 @@ export default class Monitor {
     switch (s) {
       case "ctrl-p":
       case "cmd-shift-p":
+      case "ctrl-shift-p":
         this.openPalette(cx);
         break;
       case "j":

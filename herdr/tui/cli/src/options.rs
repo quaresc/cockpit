@@ -24,6 +24,9 @@ pub fn main(args: &[String]) {
             let (setting, value) = to_set(key, word, cockpit_agents::cli::at_a_terminal()).unwrap_or_else(|e| proc::fail(&e));
             options::save(&[(setting.key, value.clone())]).unwrap_or_else(|e| proc::fail(&e));
             println!("{}: {}", setting.title, options::words(setting, &value));
+            for line in rebind(&[setting.key]) {
+                println!("{line}");
+            }
         }
         ["seen", keys @ ..] => {
             let keys: Vec<&str> = if keys.is_empty() { options::ALL.iter().map(|s| s.key).collect() } else { keys.to_vec() };
@@ -272,11 +275,23 @@ fn set(values: Map<String, Value>) -> Result<String, String> {
     }
     let picked: Vec<(&str, Value)> = values.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
     options::save(&picked)?;
+    rebind(&picked.iter().map(|(k, _)| *k).collect::<Vec<_>>());
     // The values as they were written: a time with its two digits, a text trimmed.
     let said = |key: &str, value: &Value| {
         options::get(key).map(|s| options::words(s, &options::checked(s, value).unwrap_or_else(|_| value.clone()))).unwrap_or_default()
     };
     Ok(picked.iter().map(|(k, v)| format!("{k} {}", said(k, v))).collect::<Vec<_>>().join(", "))
+}
+
+/// After `keyboard` changed: the Herdr window binds the keymap for the keyboard it names now, where cockpit is installed.
+/// What it says: the person's own keys that stayed, or why the keys stayed as they were.
+fn rebind(keys: &[&str]) -> Vec<String> {
+    let home = frontend::app_home();
+    if !keys.contains(&"keyboard") || !home.join("mods/cockpit").is_dir() {
+        return Vec::new();
+    }
+    crate::gui::bind_keys(&crate::gui::source(), &home, crate::gui::pc_keymap(&files::config()))
+        .unwrap_or_else(|e| vec![format!("the window's keys stayed: {e}")])
 }
 
 #[cfg(test)]
@@ -317,11 +332,25 @@ mod tests {
         let (said, picked) = asked(&updated(), &json!({}), answers.into_iter(), &mut out);
         let shown = String::from_utf8(out).unwrap();
         assert!(shown.starts_with("Cockpit 0.41.0 is installed") && !shown.contains("cockpit options set"), "{shown}");
-        assert_eq!(shown.matches("Turn it on? (y/n)").count(), 3);
+        assert_eq!(shown.matches("Turn it on? (y/n)").count(), 6);
         assert!(shown.contains("Suggest next prompts\n  After each turn") && shown.contains("Turn it on? (y/n) [n] "), "{shown}");
         let got: Vec<(&str, bool)> = picked.iter().map(|(s, on)| (s.key, *on)).collect();
-        assert_eq!(got, [("queue.drain", false), ("ci.tellAgents", true), ("chat.nextSteps", true)], "an answer that is no y or n keeps the value");
-        assert!(said.contains("Now: queue.drain off, ci.tellAgents on, chat.nextSteps on."), "{said}");
+        assert_eq!(
+            got,
+            [
+                ("links.fromBranch", false),
+                ("queue.drain", true),
+                ("ci.tellAgents", true),
+                ("chat.nextSteps", false),
+                ("chat.projectPanels", true),
+                ("dockBadge", true)
+            ],
+            "an answer that is no y or n keeps the value, and so does the input ending"
+        );
+        assert!(
+            said.contains("Now: links.fromBranch off, queue.drain on, ci.tellAgents on, chat.nextSteps off, chat.projectPanels on, dockBadge on."),
+            "{said}"
+        );
         // The input ending keeps every value.
         let (_, kept) = asked(&updated(), &json!({"chat": {"nextSteps": true}}), std::iter::empty(), &mut Vec::new());
         assert!(kept.iter().all(|(s, on)| *on == (s.default == options::Def::On || s.key == "chat.nextSteps")));
@@ -346,7 +375,7 @@ mod tests {
         let mut shown = updated();
         shown["update"]["shown"] = json!(true);
         assert!(!worth_showing(&shown));
-        assert!(!worth_showing(&json!({"update": {"from": "1.0.0", "to": "1.0.1", "notes": [], "shown": false}})));
+        assert!(!worth_showing(&json!({"update": {"from": options::NEXT, "to": "9.0.0", "notes": [], "shown": false}})));
         assert!(!worth_showing(&json!({})));
     }
 
@@ -365,7 +394,7 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("  Morning brief time: 08:30 (default 08:30)\n") && said.contains("       cockpit options set brief.at <text>\n"), "{said}");
-        assert!(said.contains("  Model for next prompts: set by hand in config.json (default the conversation's own model)\n"), "{said}");
+        assert!(said.contains("  Model for next prompts: set by hand in config.json (default the agent's lightest model)\n"), "{said}");
         // The sections in the registry's order, then what only the file holds.
         let at = |words: &str| said.find(words).unwrap_or_else(|| panic!("{words} missing in {said}"));
         let heads: Vec<usize> = options::SECTIONS.iter().map(|section| at(&format!("\n{section}\n\n"))).collect();

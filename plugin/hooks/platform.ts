@@ -40,7 +40,9 @@ export function pick(value: unknown, path: string | undefined): unknown {
   return undefined
 }
 
-export const text = (value: unknown) => (value === undefined || value === null ? undefined : String(value))
+// A value as text: strings as they are, an object in its JSON form.
+export const text = (value: unknown) =>
+  value === undefined || value === null ? undefined : typeof value === 'object' && !Array.isArray(value) ? JSON.stringify(value) : String(value)
 export const list = (value: unknown) => (Array.isArray(value) ? (value as unknown[]) : [])
 
 // The list at a dotted path of an answer, where a `[]` segment flattens a list on the way
@@ -111,7 +113,8 @@ export async function callRecipe($: $, server: string, recipe: Recipe, values: R
   const answered = block && 'text' in block ? String(block.text) : ''
   if (result.isError) throw new Error(`${server} ${recipe.tool}: ${answered.slice(0, 160)}`)
   // Claude Code saves an answer too long for the model to a file and answers with its path: the whole answer is there.
-  const saved = answered.match(/exceeds maximum allowed tokens\. Output has been saved to (\/\S+?\.(?:txt|json))/)?.[1]
+  // Older versions say so in one sentence, newer ones in a <persisted-output> block ("Full output saved to: <path>").
+  const saved = answered.match(/(?:exceeds maximum allowed tokens\. Output has been saved to|Full output saved to:) ((?:\/|[A-Za-z]:[\\/])\S+?\.(?:txt|json))/)?.[1]
   const body = saved ? await $.fs.read(saved).catch(() => answered) : answered
   try {
     return body ? (JSON.parse(body) as unknown) : {}

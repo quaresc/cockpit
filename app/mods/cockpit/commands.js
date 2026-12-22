@@ -4,17 +4,20 @@
 import { run, shared, setShared, keys, commands, focused, openOverlay, spaces, notify, terminals } from "herdr";
 import * as hub from "./hub.js";
 import { fleet, goToAgent } from "./fleet.js";
-import { show, showWork, showTab, screens, screensOf, layoutName, shownLayout, toggleSidebar, nodeOf, agentInView, CHAT_SUBJECT, CHAT_PIN, pinChat } from "./screens.js";
+import { show, showWork, screens, screensOf, layoutName, shownLayout, toggleSidebar, nodeOf, agentInView, CHAT_SUBJECT, CHAT_PIN, pinChat } from "./screens.js";
 import { shownScreen } from "./front.js";
 import { follow } from "./notify.js";
 import { openUpdate } from "./update.js";
 import { openCode } from "./code.js";
+import { openGoto } from "./goto.js";
 import { openSettings } from "./doctor.js";
 import { openUsage } from "./usage.js";
 import { openStart } from "./start.js";
 import { keyed, take } from "./person.js";
 import { openMenu } from "./ui.js";
 import { undoToast } from "./agentsui.js";
+import { projectPanels } from "./projects.js";
+import { MOD } from "./mod.js";
 
 /** The view that runs the window's commands in each layout: always shown there, and only once. */
 export const RUNNER = { cockpit: "status", "cockpit-chat": "chat-top" };
@@ -22,34 +25,8 @@ export const RUNNER = { cockpit: "status", "cockpit-chat": "chat-top" };
 // ---------------------------------------------------------------------------------------------------------------------
 // Keys
 
-const SYMBOL = { cmd: "⌘", shift: "⇧", alt: "⌥", ctrl: "⌃", enter: "↵", escape: "Esc", backspace: "⌫", space: "Space", tab: "⇥", up: "↑", down: "↓", left: "←", right: "→" };
-
-/** "cmd-shift-p" as the caps ⌘ ⇧ P. */
-export function keyCaps(k) {
-  const parts = k.endsWith("--") ? [...k.slice(0, -2).split("-"), "-"] : k.split("-");
-  return parts.map((p) => SYMBOL[p] ?? (p.length === 1 ? p.toUpperCase() : p.charAt(0).toUpperCase() + p.slice(1)));
-}
-
-/** A key as one string of caps: "⌘⌥0". */
-export const keyText = (k) => keyCaps(k).join("");
-
-/** The keys that work in a layout: its own section's, then Herdr's global ones it does not take over. */
-export function bindings(layout = shownLayout(), bound = keys()) {
-  const own = bound.filter((b) => b.section === `layout:${layout}`);
-  const taken = new Set(own.map((b) => b.keys));
-  return [...own, ...bound.filter((b) => b.section === "global" && !taken.has(b.keys))];
-}
-
-/** The key an action is bound to in a layout, or null. */
-export function keyFor(action, layout = shownLayout(), bound = keys()) {
-  return bindings(layout, bound).find((b) => b.action === action)?.keys ?? null;
-}
-
-/** A tooltip with its key after two spaces when the shown layout binds one: "Home  ⌘⌥0". */
-export function hint(label, action) {
-  const k = action ? keyFor(action) : null;
-  return k ? `${label}  ${keyText(k)}` : label;
-}
+export { keyCaps, keyText, bindings, keyFor, hint } from "./keymap.js";
+import { keyFor, keyText, bindings } from "./keymap.js";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // What the commands are called
@@ -72,6 +49,8 @@ export const CATALOGUE = [
   entry("cockpit.next:blocked", "Next blocked agent", "circle-dot", "Agents", "needs you"),
   entry("cockpit.next:done", "Next finished agent", "circle-check", "Agents", "done"),
   entry("cockpit.recap", "Recap the agents", "sparkles", "Agents", "whose move stages summary"),
+  entry("cockpit.search", "Search the project", "search", "Window", "find grep replace text in files"),
+  entry("cockpit.goto", "Go to file…", "search", "Window", "open file quick find fuzzy name path"),
   entry("cockpit.usage", "Usage and limits", "gauge", "Agents", "quota limits tokens spend estimate account plan"),
   entry("cockpit.start", "Start work…", "play", "Agents", "new agent worktree ticket pr prompt task branch"),
   entry("cockpit.resume", "Resume stopped agents", "play", "Agents", "restart reboot resume session"),
@@ -90,10 +69,11 @@ export const CATALOGUE = [
   entry("cockpit.panel:review", "Side panel: Review", "git-pull-request", "Side panel", "diff comments"),
   entry("cockpit.panel:runbook", "Side panel: Runbook", "book", "Side panel", "steps ticket"),
   entry("cockpit.panel:files", "Side panel: Files", "folder", "Side panel", "tree"),
-  entry("cockpit.panel:changes", "Side panel: Changes", "git-fork", "Side panel", "git diff"),
+  entry("cockpit.panel:changes", "Side panel: Git", "git-fork", "Side panel", "git diff changes commit history graph branches"),
+  entry("cockpit.panel:search", "Side panel: Search", "search", "Side panel", "find grep replace project text"),
   entry("cockpit.sidebar", "Sidebar", "panel-right", "Window", "pin drawer open close", { layouts: ["cockpit-chat"] }),
   entry("cockpit.new", "Start something new", "plus", "Window", "terminal agent space worktree tab", { layouts: ["cockpit-chat"] }),
-  entry("cockpit.tabs", "Every tab, the hidden and archived ones too", "app-window", "Window", "tabs more overflow archived restore switch", { layouts: ["cockpit-chat"] }),
+  entry("cockpit.tabs", "Every tab, the ones that do not fit too", "app-window", "Window", "tabs more overflow switch", { layouts: ["cockpit-chat"] }),
 ];
 
 /** Older names of commands, which keys bound to them still run: the keys sheet names each as what it opens now. */
@@ -116,6 +96,8 @@ export const NAMED = [
   ["pane.split", { direction: "down" }, "Pane", "Split down", "horizontal"],
   ["pane.close", {}, "Pane", "Close pane", "kill"],
   ["pane.zoom", {}, "Pane", "Zoom pane", "maximize fullscreen"],
+  ["pane.rename", {}, "Pane", "Rename pane", "name title"],
+  ...["left", "right", "up", "down"].map((d) => ["pane.resize", { direction: d }, "Pane", `Move pane edge ${d}`, "resize size wider narrower taller"]),
   ...["left", "right", "up", "down"].map((d) => ["pane.go", { direction: d }, "Pane", `Focus pane ${d}`, "move go"]),
   ...["left", "right", "up", "down"].map((d) => ["pane.swap", { direction: d }, "Pane", `Swap pane ${d}`, "move"]),
   ["space.new", {}, "Space", "New space", "workspace"],
@@ -197,7 +179,13 @@ export function sheet(layout = layoutName(), bound = keys(), section = shownLayo
   const rows = bindings(section, bound).map((b) => ({ keys: b.keys, action: b.action, ...describe(b.action, layout) }));
   rows.push(...VIEW_KEYS.map(([k, title]) => ({ keys: k, action: null, title, group: "In the apps", icon: null })));
   rows.push(...CHAT_KEYS.filter(([, , l]) => l === layout).map(([k, title]) => ({ keys: k, action: null, title, group: "This agent", icon: null })));
-  const sorted = rows.map((r, i) => [r, i]).sort(([a, i], [b, j]) => at(a) - at(b) || i - j).map(([r]) => r);
+  // Herdr's commands a layout binds keep NAMED's order (left, right, up, down), whatever order keys() lists them in.
+  const named = (r) => {
+    const [name, value] = splitAction(r.action ?? "");
+    const n = NAMED.findIndex(([c, args]) => c === name && (value === undefined || Object.values(args)[0] === value));
+    return n < 0 ? NAMED.length : n;
+  };
+  const sorted = rows.map((r, i) => [r, i]).sort(([a, i], [b, j]) => at(a) - at(b) || named(a) - named(b) || i - j).map(([r]) => r);
   return SHEET.map((title) => ({ title, rows: sorted.filter((r) => r.group === title) })).filter((g) => g.rows.length > 0);
 }
 
@@ -217,7 +205,17 @@ export function runAction(action) {
 // The side panel
 
 /** The side panel's children by the names keys and the activity bar use. */
-export const PANELS = { show: "show", review: "review", runbook: "runbook-panel", files: "files", changes: "changes" };
+export const PANELS = { show: "show", review: "review", runbook: "runbook-panel", files: "files", changes: "changes", search: "search" };
+
+/**
+ * The panel a name shows: cockpit's Files and Changes, which follow the projects the chat's agent works in, where the
+ * layout has them and `chat.projectPanels` is on, else Herdr's.
+ */
+export function panelChild(name, tree) {
+  const child = PANELS[name] ?? name;
+  const ours = `project-${child}`;
+  return (child === "files" || child === "changes") && projectPanels() && nodeOf(ours, tree) ? ours : child;
+}
 
 /** Whether the side panel is open, and on what, as last set; `panelOpen` reads what the shown layout really does. */
 export const PANELED = "cockpit.panel.open";
@@ -239,7 +237,7 @@ export function settlePanel(tree) {
 
 /** Opens the side panel on that child, left open when it already shows it. */
 export function openPanel(name) {
-  const child = PANELS[name] ?? name ?? shared(PANEL_CHILD) ?? "show";
+  const child = (name && panelChild(name)) ?? shared(PANEL_CHILD) ?? "show";
   setShared(PANELED, true);
   setShared(PANEL_CHILD, child);
   run("layout.select", { stack: "panel-body", child });
@@ -256,7 +254,7 @@ export function closePanel() {
 
 /** Opens the side panel on that child, or closes it when it already shows it. */
 export function togglePanel(name) {
-  const child = PANELS[name] ?? name;
+  const child = name && panelChild(name);
   const showing = nodeOf("panel-body")?.active ?? shared(PANEL_CHILD);
   if (panelOpen() && (!child || showing === child)) closePanel();
   else openPanel(child);
@@ -265,7 +263,7 @@ export function togglePanel(name) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Overlays
 
-const PALETTE = { mod: "cockpit", kind: "popup", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 } };
+const PALETTE = { mod: MOD, kind: "popup", frame: "none", width: 1, height: 1, at: { x: 0, y: 0 } };
 
 /** When an open palette last answered `cockpit.palette` or `cockpit.keys` itself, so the runner opens none then. */
 export const ANSWERED = "cockpit.palette.closed";
@@ -283,7 +281,7 @@ export function togglePalette(cx, sheet = null) {
 
 /** The recap of every agent, on one of its tabs. */
 export function openRecap(tab) {
-  openOverlay({ mod: "cockpit", props: { app: "recap", popup: true, ...(tab ? { tab } : {}) }, kind: "dialog", width: 0.8, height: 0.8 });
+  openOverlay({ mod: MOD, props: { app: "recap", popup: true, ...(tab ? { tab } : {}) }, kind: "dialog", width: 0.8, height: 0.8 });
 }
 
 /** Herdr's own new menu: a terminal, an agent, a space, a worktree. */
@@ -449,14 +447,14 @@ function openTerminal(cx) {
     const row = await rowOf(key);
     // Nothing known of it: no terminal is opened on a guess.
     if (!row) return notify({ title: "No terminal to open", body: row === undefined ? "Cockpit's hub is not answering." : "No agent by that name runs now.", level: "info" });
-    if (!row.driven) return openTerminalWindow(key);
+    if (!row.driven) return windowFor(key);
     if (hub.remoteMachine()) return notify({ title: "It runs on the runner", body: "A remote desk cannot hand it over to a terminal.", level: "info" });
     handOn("chat", "chat:handover", cx);
   });
 }
 
 /** The terminal of an agent Herdr runs, in a window over the reading layout with its own head bar. */
-export function openTerminalWindow(key) {
+function windowFor(key) {
   const address = key.replace(/^app:/, "");
   openOverlay({
     kind: "window",
@@ -471,7 +469,7 @@ export function openTerminalWindow(key) {
       border: { width: 1, color: "border" },
       shadow: "lg",
       children: [
-        { type: "block", size: { px: 34 }, content: { mod: "cockpit", props: { app: "agent-head", place: "overlay", agent: address } } },
+        { type: "block", size: { px: 34 }, content: { mod: MOD, props: { app: "agent-head", place: "overlay", agent: address } } },
         { type: "block", content: { terminal: address } },
       ],
     },
@@ -568,15 +566,13 @@ const WINDOW = {
   // The name the sheet had: a key bound to it still opens it, on the checks it showed.
   diagnostics: (_a, _cx, ctx) => openSettings({ tab: "health", person: ctx.person }),
   usage: () => openUsage(),
+  goto: () => openGoto(),
+  // Search and Files take turns: the key goes back to the tree from the search.
+  search: () => openPanel(panelOpen() && (nodeOf("panel-body")?.active ?? shared(PANEL_CHILD)) === "search" ? "files" : "search"),
   start: () => openStart(),
-  kit: () => openOverlay({ mod: "cockpit", props: { app: "kit" }, kind: "window", key: "cockpit-kit", width: 0.85, height: 0.9 }),
-  "kit:": (tab) => openOverlay({ mod: "cockpit", props: { app: "kit", tab }, kind: "window", key: "cockpit-kit", width: 0.85, height: 0.9 }),
+  kit: () => openOverlay({ mod: MOD, props: { app: "kit" }, kind: "window", key: "cockpit-kit", width: 0.85, height: 0.9 }),
+  "kit:": (tab) => openOverlay({ mod: MOD, props: { app: "kit", tab }, kind: "window", key: "cockpit-kit", width: 0.85, height: 0.9 }),
   "code:open:": (path) => openCode(path),
-  // An archived tab back, from the archive toast's Undo or the "+N" menu: whichever layout shows when it is clicked.
-  "tabs:restore:": (id) => {
-    run("tab.unsettle", { id });
-    showTab(id);
-  },
 };
 
 /** What only one layout has: Home and the lone agent in Cockpit, the sidebar and the new menu in Cockpit Chat. */

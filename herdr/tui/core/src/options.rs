@@ -5,13 +5,19 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::{agent, files, jsonedit};
+use crate::{accounts, agent, files, jsonedit};
 
 /// The version the options below arrive in: the one number to change at release.
-pub const NEXT: &str = "1.0.0";
+pub const NEXT: &str = "1.5.0";
+
+/// The side browser that is cockpit's own Chromium window, which only the Herdr app on macOS shows.
+pub const CHROMIUM: &str = "chromium";
+
+/// Whether this machine can run the Chromium side browser.
+pub const CHROMIUM_HERE: bool = cfg!(target_os = "macos");
 
 /// The layout an update offers to try, once, to a window on another layout, and the version that brought it.
-pub const LAYOUT: (&str, &str) = ("cockpit-chat", NEXT);
+pub const LAYOUT: (&str, &str) = ("cockpit-chat", "1.0.0");
 
 /// The values a choice takes, each with its name in words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +25,8 @@ pub enum Choices {
     Fixed(&'static [(&'static str, &'static str)]),
     /// The installed agents by id, and "" for the first one installed.
     Agents,
+    /// The Claude Code config folders with an account, written from `~`, and "" for the one cockpit runs with.
+    ClaudeAccounts,
 }
 
 /// What a text field takes.
@@ -143,6 +151,16 @@ pub const ALL: &[Setting] = &[
         default: Def::Word(""),
         kind: Kind::Choice(Choices::Agents),
     },
+    Setting {
+        key: "claude.default",
+        section: "Agents",
+        since: None,
+        title: "The default Claude Code account",
+        description: "Its limits show when no Claude session is in focus, and on the herdr sidebar. Each account is a Claude Code config \
+                      folder (CLAUDE_CONFIG_DIR); `claude.accounts` in the config names them.",
+        default: Def::Word(""),
+        kind: Kind::Choice(Choices::ClaudeAccounts),
+    },
     toggle(
         "names",
         "Agents",
@@ -152,13 +170,24 @@ pub const ALL: &[Setting] = &[
     ),
     brought(
         toggle(
+            "links.fromBranch",
+            "Agents",
+            "Read links from the branch too",
+            "An agent's ticket, PR and CI also come from its branch name and the pull requests on it. Off, only what its conversation \
+             cites or creates counts.",
+            false,
+        ),
+        NEXT,
+    ),
+    brought(
+        toggle(
             "queue.drain",
             "Queue and CI",
             "Send queued prompts on their own",
             "A prompt you queue for an agent goes by itself once the agent rests; off, you send each one.",
             true,
         ),
-        NEXT,
+        "1.0.0",
     ),
     brought(
         toggle(
@@ -168,7 +197,7 @@ pub const ALL: &[Setting] = &[
             "A failed CI run on an agent's pull request is queued to that agent, once per commit.",
             true,
         ),
-        NEXT,
+        "1.0.0",
     ),
     toggle(
         "github.reviewBots",
@@ -187,7 +216,7 @@ pub const ALL: &[Setting] = &[
              account.",
             false,
         ),
-        NEXT,
+        "1.0.0",
     ),
     text(
         "chat.nextStepsModel",
@@ -196,7 +225,18 @@ pub const ALL: &[Setting] = &[
         "The model that writes the suggested prompts, such as haiku.",
         "",
         Check::Word,
-        Some("the conversation's own model"),
+        Some("the agent's lightest model"),
+    ),
+    brought(
+        toggle(
+            "chat.projectPanels",
+            "Chat",
+            "Files and Changes follow the agent's projects",
+            "In Cockpit Chat, the side panel's Files and Changes show the repositories the agent works in, even from a \
+             folder of several; off, Herdr's own follow the focused terminal's folder.",
+            true,
+        ),
+        "1.3.0",
     ),
     choice(
         "agents.pace",
@@ -250,6 +290,7 @@ pub const ALL: &[Setting] = &[
         "mine",
         &[("mine", "Mine"), ("all", "All"), ("none", "None")],
     ),
+    brought(toggle("dockBadge", "Notifications", "Count on the Dock icon", "The Herdr app's Dock icon shows how many agents need you, on macOS.", true), NEXT),
     toggle("brief.enabled", "Briefs and recaps", "Morning brief", "Each morning, your meetings, reviews, CI and tickets in one page.", true),
     text("brief.at", "Briefs and recaps", "Morning brief time", "When the morning brief is written, such as 08:30.", "08:30", Check::Time, None),
     toggle("brief.weekends", "Briefs and recaps", "Morning brief on weekends", "The morning brief is written on Saturday and Sunday too.", false),
@@ -288,6 +329,15 @@ pub const ALL: &[Setting] = &[
         "comfortable",
         &[("comfortable", "Comfortable"), ("compact", "Compact")],
     ),
+    choice(
+        "keyboard",
+        "Apps",
+        "Keyboard",
+        "The keys the window binds and how it writes them: a Mac's, on ⌘ (⌘⇧P), or a PC's, on Ctrl (Ctrl+⇧+P), which leaves the \
+         Windows (Super) key to the desktop. By default, this computer's.",
+        "auto",
+        &[("auto", "This computer's"), ("mac", "Mac: ⌘⇧P"), ("pc", "PC: Ctrl+⇧+P")],
+    ),
     text("editor", "Apps", "Editor", "The command Open in editor runs, such as code, cursor or zed.", "", Check::Word, Some("code")),
     choice(
         "e2eBrowser",
@@ -301,10 +351,57 @@ pub const ALL: &[Setting] = &[
         "browserIdleMinutes",
         "Apps",
         "Minutes before an idle browser closes",
-        "A browser pane whose space stayed out of view this long closes; 0 keeps it.",
+        "A browser pane whose space stayed out of view this long closes, and a Chromium tab out of view this long sleeps; 0 keeps them.",
         60,
         (0, 10_080, "min"),
     ),
+    brought(
+        choice(
+            "sideBrowser",
+            "Apps",
+            "Side browser",
+            "The browser beside an agent: terminal-browser in a pane, or a Chromium window docked in the Herdr app's side panel on macOS.",
+            "terminal-browser",
+            &[("terminal-browser", "In a terminal pane"), (CHROMIUM, "Chromium, docked")],
+        ),
+        "1.1.0",
+    ),
+    brought(
+        choice(
+            "links.open",
+            "Apps",
+            "Links clicked in a terminal",
+            "Where a Cmd-click (Ctrl-click) on a web link in a Herdr app terminal opens it: your browser, or the side browser \
+             beside that terminal.",
+            "browser",
+            &[("browser", "Your browser"), ("side", "The side browser")],
+        ),
+        NEXT,
+    ),
+    toggle(
+        "browser.dock",
+        "Apps",
+        "Dock the Chromium browser",
+        "The Chromium browser sits in the side panel and follows the window; off, it is a window of its own.",
+        true,
+    ),
+    choice(
+        "browser.profileScope",
+        "Apps",
+        "Browser profiles",
+        "The sign-ins a worktree's Chromium browser starts with: one profile for all, one per repo, or one per worktree.",
+        "shared",
+        &[("shared", "One for all"), ("repo", "One per repo"), ("worktree", "One per worktree")],
+    ),
+    choice(
+        "browser.popups",
+        "Apps",
+        "Pop-up windows",
+        "A page's pop-up opens as a tab of the Chromium browser, or is blocked.",
+        "tab",
+        &[("tab", "Open as a tab"), ("block", "Block")],
+    ),
+    text("browser.downloads", "Apps", "Downloads folder", "Where the Chromium browser saves what you download.", "", Check::Folder, Some("~/Downloads")),
 ];
 
 /// What config.json holds that no switch or field sets: its key and one line, in the order it is listed.
@@ -329,6 +426,7 @@ pub const IN_FILE: &[(&str, &str)] = &[
     ("deployWatch", "The check after a deploy: tools, agent."),
     ("runbookTools", "Extra tools a runbook's background refresh may use."),
     ("footer.links", "The links under Claude Code's prompt: on in a terminal, off in the Herdr app."),
+    ("artifactGuard", "false lets every claude.ai artifact through, for a machine with no pane to draw in."),
     ("frontend", "tui or app, when cockpit cannot tell which it runs in."),
 ];
 
@@ -360,10 +458,25 @@ pub fn default_of(setting: &Setting) -> Value {
 
 /// The values a choice takes with their names, the installed agents read now; empty for another kind.
 pub fn choices(setting: &Setting) -> Vec<(String, String)> {
+    offered(setting, CHROMIUM_HERE)
+}
+
+/// The values a choice takes on a machine that can, or cannot, run the Chromium side browser.
+fn offered(setting: &Setting, chromium: bool) -> Vec<(String, String)> {
     match setting.kind {
-        Kind::Choice(Choices::Fixed(values)) => values.iter().map(|(value, label)| (value.to_string(), label.to_string())).collect(),
+        Kind::Choice(Choices::Fixed(values)) => {
+            let here = |value: &str| chromium || !(setting.key == "sideBrowser" && value == CHROMIUM);
+            values.iter().filter(|(value, _)| here(value)).map(|(value, label)| (value.to_string(), label.to_string())).collect()
+        }
         Kind::Choice(Choices::Agents) => std::iter::once((String::new(), "The first installed".to_string()))
             .chain(agent::all().into_iter().filter(agent::Agent::installed).map(|a| (a.id, a.name)))
+            .collect(),
+        Kind::Choice(Choices::ClaudeAccounts) => std::iter::once((String::new(), "The one cockpit runs with".to_string()))
+            .chain(accounts::all().into_iter().map(|a| {
+                let folder = accounts::shown(&a.dir);
+                let label = if a.name == folder { folder.clone() } else { format!("{} ({folder})", a.name) };
+                (folder, label)
+            }))
             .collect(),
         _ => Vec::new(),
     }
@@ -392,6 +505,11 @@ pub fn value(config: &Value, setting: &Setting) -> Value {
 /// Whether a switch is on in a config.
 pub fn is_on(config: &Value, setting: &Setting) -> bool {
     value(config, setting) == true
+}
+
+/// Whether an agent's ticket, PR and CI are read from its branch too (`links.fromBranch`), off unless `true`.
+pub fn links_from_branch(config: &Value) -> bool {
+    config["links"]["fromBranch"] == true
 }
 
 /// Whether config.json holds an object or a list there, which no switch or field shows (a model per agent): set by
@@ -445,7 +563,7 @@ fn checked_text(setting: &Setting, check: Check, blank: Option<&'static str>, te
                 _ => Err(format!("{title} takes a time of day, such as 08:30")),
             }
         }
-        Check::Folder if !(text.starts_with('/') || text == "~" || text.starts_with("~/")) => {
+        Check::Folder if !(text.starts_with('/') || text == "~" || text.starts_with("~/") || (cfg!(windows) && Path::new(text).is_absolute())) => {
             Err(format!("{title} is written from the root (/…) or from your home folder (~/…)"))
         }
         Check::Folder if expanded(text).is_dir() => Ok(text.to_string()),
@@ -599,9 +717,9 @@ fn set_value(value: &mut Value, key: &str, to: &Value) {
 }
 
 /// Whether saving this value takes the key out of config.json rather than writing it: the agent "the first
-/// installed" is no agent's id, so the file says nothing.
+/// installed" is no agent's id, nor "the one cockpit runs with" a folder, so the file says nothing.
 fn removes(setting: &Setting, value: &Value) -> bool {
-    matches!(setting.kind, Kind::Choice(Choices::Agents)) && value == ""
+    matches!(setting.kind, Kind::Choice(Choices::Agents | Choices::ClaudeAccounts)) && value == ""
 }
 
 /// The config's text with the option at `key` taken out, every other byte kept.
@@ -676,7 +794,6 @@ fn save_in(values: &[(&str, Value)], path: &Path, resolved: &Path, state: &Path)
 /// one: the file it points to is written. A write that fails leaves no temporary file behind.
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let linked = path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
     let target = if linked { std::fs::canonicalize(path)? } else { path.to_path_buf() };
     if let Some(dir) = target.parent() {
@@ -685,10 +802,7 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = target.with_file_name(format!(".config.json.{}-{n}.tmp", std::process::id()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let written = crate::platform::private_file(std::fs::OpenOptions::new().write(true).create_new(true))
         .open(&tmp)
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .and_then(|()| std::fs::rename(&tmp, &target));
@@ -771,12 +885,30 @@ mod tests {
         let order: Vec<usize> = ALL.iter().map(|s| SECTIONS.iter().position(|name| *name == s.section).unwrap()).collect();
         assert!(order.windows(2).all(|w| w[0] <= w[1]), "the options are listed section by section");
         assert!(SECTIONS.iter().all(|name| ALL.iter().any(|s| s.section == *name)), "no empty section");
-        assert_eq!(since("0.40.3").iter().map(|s| s.key).collect::<Vec<_>>(), ["queue.drain", "ci.tellAgents", "chat.nextSteps"]);
+        assert_eq!(
+            since("0.40.3").iter().map(|s| s.key).collect::<Vec<_>>(),
+            ["links.fromBranch", "queue.drain", "ci.tellAgents", "chat.nextSteps", "chat.projectPanels", "dockBadge", "sideBrowser", "links.open"]
+        );
+        assert_eq!(
+            since("1.0.1").iter().map(|s| s.key).collect::<Vec<_>>(),
+            ["links.fromBranch", "chat.projectPanels", "dockBadge", "sideBrowser", "links.open"]
+        );
+        assert_eq!(since("1.2.0").iter().map(|s| s.key).collect::<Vec<_>>(), ["links.fromBranch", "chat.projectPanels", "dockBadge", "links.open"]);
+        assert_eq!(since("1.4.1").iter().map(|s| s.key).collect::<Vec<_>>(), ["links.fromBranch", "dockBadge", "links.open"]);
+        assert!(!links_from_branch(&json!({})) && links_from_branch(&json!({"links": {"fromBranch": true}})));
         assert_eq!(get("chat.nextSteps").map(|s| s.default), Some(Def::Off));
         assert!(get("nope").is_none());
         for (key, line) in IN_FILE {
             assert!(!key.is_empty() && line.ends_with('.'), "{key}");
         }
+    }
+
+    #[test]
+    fn chromium_is_offered_only_where_it_runs() {
+        let side = get("sideBrowser").unwrap();
+        assert_eq!(offered(side, true).iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(), ["terminal-browser", CHROMIUM]);
+        assert_eq!(offered(side, false).iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(), ["terminal-browser"]);
+        assert_eq!(offered(get("browser.popups").unwrap(), false).len(), 2);
     }
 
     #[test]
@@ -985,6 +1117,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_save_writes_each_kind_keeps_unknown_keys_and_only_its_owner_reads_the_file() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
@@ -1033,6 +1166,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_linked_config_stays_a_link_and_a_failed_write_leaves_nothing() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
@@ -1111,7 +1245,8 @@ mod tests {
             (&names["section"], &names["kind"], &names["since"], &names["seen"], &names["new"]),
             (&json!("Agents"), &json!("toggle"), &Value::Null, &json!(true), &json!(false))
         );
-        assert_eq!(option("queue.drain")["since"], NEXT);
+        assert_eq!((&option("queue.drain")["since"], &option("chat.projectPanels")["since"]), (&json!("1.0.0"), &json!("1.3.0")));
+        assert_eq!(option("links.open")["since"], json!(NEXT));
         let pace = option("agents.pace");
         assert_eq!(pace["choices"], json!([{"value": "week", "label": "Whole week"}, {"value": "weekdays", "label": "Weekdays"}]));
         let every = option("refresh.github");
@@ -1128,6 +1263,6 @@ mod tests {
         assert_eq!(option("meetingBrief.model")["by_hand"], true);
         let in_file = view["in_file"].as_array().unwrap();
         assert!(in_file.iter().any(|f| f["key"] == "agents.commands") && in_file.iter().any(|f| f["key"] == "usage.commands"));
-        assert!(view["path"].as_str().unwrap().ends_with(".config/cockpit/config.json"));
+        assert!(Path::new(view["path"].as_str().unwrap()).ends_with(".config/cockpit/config.json"));
     }
 }

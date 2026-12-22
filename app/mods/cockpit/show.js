@@ -5,20 +5,25 @@
 
 import { div, image, PathBuilder } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, InputState, Input, TextView } from "gpui-base";
-import { exec, appHome, focused, panes, run, layout, shared, setShared, props, settings, window as win } from "herdr";
+import { exec, appHome, focused, run, readTextFile, layout, shared, setShared, props, settings, window as win } from "herdr";
 import * as hub from "./hub.js";
 import { take } from "./person.js";
-import { layoutName, frontAgent, CHAT_SUBJECT } from "./screens.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Badge, Button, Kbd, ChoiceKey, Empty, Toaster, Progress, Spinner, openMenu, dur } from "./ui.js";
+import { layoutName, frontAgent, CHAT_SUBJECT, PENDING_VIEW } from "./screens.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Badge, Button, Kbd, ChoiceKey, Empty, Toaster, Progress, Spinner, openMenu, dur, followDrag } from "./ui.js";
 import { Chart, Figures, zoomed, compact } from "./plot.js";
 import { parseFlowchart, flowGraph, laidOut, Graph, graphSize, Sequence, sequenceSize, fit } from "./diagram.js";
 import { DiffView } from "./diff.js";
+import { windowHidden } from "./front.js";
+import { CodeBlocks, segments } from "./codeblock.js";
+import { MOD } from "./mod.js";
 
 const ICON = {
   markdown: "file-text", stats: "chart-column", table: "table", chart: "chart-column", flow: "workflow", mermaid: "workflow", blueprint: "map", sequence: "list-ordered",
   image: "image", compare: "square-split", diff: "git-compare", log: "scroll-text", ci: "activity", choice: "circle-help", confirm: "shield-check",
 };
 const ROW = 32;
+/** The narrowest a dragged table column gets, in pixels. */
+const MIN_COL = 48;
 const hhmm = (ms) => {
   if (!ms) return "";
   const d = new Date(ms);
@@ -51,11 +56,20 @@ export function followed() {
   return frontAgent(f) ?? f?.shown ?? f?.terminal ?? null;
 }
 
+/** The view asked for while the panel still followed another terminal, taken once it follows `terminal`. */
+function pendingFor(terminal) {
+  const p = shared(PENDING_VIEW);
+  if (!p || p.terminal !== terminal || Date.now() - (p.at ?? 0) > PENDING_MS) return null;
+  setShared(PENDING_VIEW, null);
+  return p.name ?? null;
+}
+const PENDING_MS = 10_000;
+
 /** Whether the layout shows the block holding `app` (a pane copy, outside the layout, always is). */
 function shownInLayout(app) {
   const walk = (node, ok) => {
     if (!node || typeof node !== "object") return null;
-    if (node.content?.mod === "cockpit" && node.content?.props?.app === app) return ok && !node.hidden;
+    if (node.content?.mod === MOD && node.content?.props?.app === app) return ok && !node.hidden;
     for (const child of node.children ?? []) {
       const visible = ok && !node.hidden && !child.hidden && (node.type !== "stack" || (node.active ?? node.children?.[0]?.id) === child.id);
       const found = walk(child, visible);
@@ -68,6 +82,7 @@ function shownInLayout(app) {
 
 export default class Show {
   init(p, cx) {
+    this.codes = new CodeBlocks();
     const pr = props() ?? p ?? {};
     this.name = pr.name ?? null;
     this.panel = !this.name;
@@ -99,28 +114,40 @@ export default class Show {
     this.asking = null;
     this.ask = InputState.new({ placeholder: "What should change in this step?" });
     this.ask.on("submit", (_e, cx) => this.sendAsk(cx));
-    this.other = InputState.new({ placeholder: "Something else…" });
-    this.other.on("submit", (_e, cx) => {
-      const n = this.focus;
-      const text = this.other.value().trim();
-      if (n !== null && text) this.answer(cx, n, "choice", text, text);
-    });
+    // Each question's "Something else…" box, by its block: each keeps its own words and answers its own question.
+    this.others = new Map();
+    // The text boxes in focus: while one is, its keys are typed, never taken as the view's shortcuts.
+    this.typing = new Set();
+    for (const box of [this.input, this.ask]) this.watchTyping(box);
     this.subscribe(cx);
-    if (this.name) {
-      // A pane split from the agent's is focused for a moment: that is how this copy learns which pane it is.
-      const learn = () => {
-        const f = focused();
-        const mine = f?.pane && panes().find((x) => x.pane === f.pane && x.mod === "cockpit");
-        if (mine && !this.pane) this.pane = f.pane;
-      };
-      learn();
-      cx.timer.after(150, () => learn());
-    }
+  }
+
+  watchTyping(box) {
+    box.on("focus", () => this.typing.add(box));
+    box.on("blur", () => this.typing.delete(box));
+  }
+
+  /** The "Something else…" box of question block `n`, made when the view arrives: a draw only reads it. */
+  otherBox(n) {
+    this.others ??= new Map();
+    let box = this.others.get(n);
+    if (box) return box;
+    box = InputState.new({ placeholder: "Something else…" });
+    this.watchTyping(box);
+    box.on("submit", (_e, cx) => {
+      const text = box.value().trim();
+      if (!text) return;
+      this.answer(cx, n, "choice", text, text);
+      this.handle.focus();
+    });
+    this.others.set(n, box);
+    return box;
   }
 
   close() {
     this.subscription = (this.subscription ?? 0) + 1;
     this.sub?.stop();
+    this.codes?.clear();
   }
 
   /** The panel's picked view survives a reload of the mod. */
@@ -163,7 +190,11 @@ export default class Show {
     if (!view) return;
     if (!before || before.name !== view.name || before.at !== view.at) {
       this.first = 0;
-      if (before?.name !== view.name) [this.focus, this.asking] = [null, null];
+      if (before?.name !== view.name) {
+        [this.focus, this.asking] = [null, null];
+        for (const box of this.others?.values() ?? []) this.typing?.delete(box);
+        this.others?.clear();
+      }
       if (this.pendingGo?.startsWith(`${view.name}#`)) {
         const go = this.pendingGo;
         this.pendingGo = null;
@@ -173,6 +204,7 @@ export default class Show {
     }
     if (this.focus !== null && this.focus >= view.blocks.length) this.focus = null;
     for (const b of view.blocks) {
+      if (b.type === "choice") this.otherBox(b.n);
       if (b.type === "image" && b.src) this.ensure(b.src, cx);
       if (b.type === "compare") [b.before, b.after].forEach((s) => s && this.ensure(s, cx));
     }
@@ -203,7 +235,7 @@ export default class Show {
 
   tick(cx) {
     const view = this.view();
-    if (!view || !shownInLayout(this.panel ? "show" : "__pane__")) return;
+    if (!view || !shownInLayout(this.panel ? "show" : "__pane__") || windowHidden()) return;
     const now = Date.now();
     // A blueprint's "updated 2m ago" moves on.
     if (now - (this.aged ?? 0) >= 15000 && view.blocks.some((b) => b.type === "blueprint")) {
@@ -261,7 +293,7 @@ export default class Show {
     const script = `mkdir -p "$(dirname "$1")" && { [ -s "$1" ] || ${fetch}; } && ${size}`;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", script, "sh", `${appHome()}/${rel}`, pic.src]);
+        const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(script), "sh", `${appHome()}/${rel}`, pic.src]);
         const dims = [...r.stdout.matchAll(/(\d+) ?x ?(\d+)/g)].pop();
         const w = Number(/pixelWidth: (\d+)/.exec(r.stdout)?.[1] ?? dims?.[1]), h = Number(/pixelHeight: (\d+)/.exec(r.stdout)?.[1] ?? dims?.[2]);
         this.images.set(pic.key, r.code === 0 ? { state: "ready", rel, w: w || 800, h: h || 500 } : { state: "failed", error: r.stderr.trim() || "could not read the picture" });
@@ -340,9 +372,13 @@ export default class Show {
     if (url) hub.openUrl(url).catch(() => {});
   }
 
-  hide() {
-    if (this.pane) run("pane.close", { pane: this.pane });
-    else run("pane.close");
+  /** Closes this view's pane: the one the plugin named with `show:pane`, else the one it wrote to <name>.app (the message can
+   *  reach a view still starting); without either nothing (a close without a pane takes the focused one). */
+  async hide() {
+    const { cache, machine } = await hub.install().catch(() => ({}));
+    const kept = !this.pane && cache ? await readTextFile(`${cache}/show/${this.name}.app`, machine ? { on: machine } : undefined).then((t) => JSON.parse(t).pane).catch(() => null) : null;
+    const pane = this.pane ?? kept;
+    if (pane) run("pane.close", { pane });
   }
 
   copyCsv(cx, b) {
@@ -379,6 +415,7 @@ export default class Show {
     if (scope !== "show") return;
     const arg = rest.join(":");
     if (action === "hide" && arg === this.name) this.hide();
+    else if (action === "pane" && this.name && arg.startsWith(`${this.name}:`)) this.pane = arg.slice(this.name.length + 1);
     else if (action === "go") this.goTo(arg, cx, take(c, key));
     else if (action === "copy") {
       const b = this.view()?.blocks?.[Number(arg)];
@@ -408,6 +445,7 @@ export default class Show {
     const view = this.view();
     const key = e.keystroke;
     if (this.palette) return this.paletteKey(e, cx);
+    if (this.typing?.size && key !== "escape") return false;
     const b = this.focus !== null ? view?.blocks?.[this.focus] : null;
     if (b && this.blockKey(b, e, cx)) return true;
     const n = view?.blocks?.length ?? 0;
@@ -575,7 +613,7 @@ export default class Show {
         this.subscription = (this.subscription ?? 0) + 1;
         this.sub?.stop();
         this.data = null;
-        this.pick = null;
+        this.pick = pendingFor(terminal);
         this.focus = null;
         this.asking = null;
         this.pendingGo = null;
@@ -590,6 +628,8 @@ export default class Show {
   }
 
   render(cx) {
+    this.codes.sweep();
+    cx.timer.after(0, (cx) => this.codes.make() && cx.notify());
     const k = tokens();
     this.follow(cx);
     const view = this.view();
@@ -744,7 +784,7 @@ export default class Show {
 
   blockBody(k, b, cx, room, narrow) {
     switch (b.type) {
-      case "markdown": return TextView.markdown(`show-md-${this.liveKey(b)}`, String(b.text ?? "").slice(0, 24000)).selectable(true).text_size(TEXT.base).on_link_click((url) => this.openUrl(url));
+      case "markdown": return this.note(k, b);
       case "stats": return Figures(`show-stats-${b.n}`, b.items);
       case "table": return this.table(k, this.tableBlock(b), cx);
       case "chart": return this.chart(k, b, cx, room);
@@ -803,19 +843,39 @@ export default class Show {
     const st = this.state(b);
     const rows = this.rowsOf(b);
     const cols = b.columns ?? [];
+    // Columns share the width until one is dragged: then each has its own, and a table wider than its card scrolls.
+    const widths = st.widths?.length === cols.length ? st.widths : null;
+    const sized = (el, i) => (widths ? el.w(widths[i]).flex_none() : el.flex_1());
     const cell = (i, content, head) => {
-      let el = h_flex().flex_1().min_w(0).px(8).items_center();
+      let el = sized(h_flex(), i).min_w(0).px(8).items_center();
       if (b.numeric?.[i]) el = el.justify_end();
       return el.child(div().truncate().when(Boolean(b.numeric?.[i]) && !head, (e) => e.font_family("JetBrains Mono").text_size(TEXT.sm)).child(content));
     };
+    const z = () => Number(settings().zoom ?? 1) || 1;
+    if (!st.seen) st.seen = [];
+    const edge = (i) => div().id(`show-tw-${b.n}-${i}`).absolute().top(0).right(-4).w(8).h_full().cursor_col_resize()
+      .tooltip("Drag to resize the column, double-click to fit them all")
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        if (e.click_count >= 2) {
+          st.widths = null;
+          st.resize = null;
+        } else {
+          st.widths = widths ?? cols.map((_, j) => Math.max(MIN_COL, Math.round(st.seen[j] ?? 120)));
+          st.resize = { i, x: e.position.x, w: st.widths[i] };
+        }
+        cx.notify();
+      });
     const header = h_flex().h(34).border_b_1().border_color(k.border).children(cols.map((c, i) => {
       const on = st.sort?.i === i;
-      return h_flex().id(`show-th-${b.n}-${i}`).flex_1().min_w(0).px(8).gap(4).items_center().cursor_pointer().when(Boolean(b.numeric?.[i]), (e) => e.justify_end())
+      return sized(h_flex().id(`show-th-${b.n}-${i}`), i).relative().min_w(0).px(8).gap(4).items_center().cursor_pointer().when(Boolean(b.numeric?.[i]), (e) => e.justify_end())
         .text_size(TEXT.sm).font_medium().text_color(on ? k.foreground : k.mutedFg).hover((s) => s.text_color(k.foreground))
         .tooltip(`Sort by ${c} (${i + 1})`)
+        .on_size_change((size) => (st.seen[i] = size.width / z()))
         .on_click((_e, cx) => { this.sortBy(st, i); cx.notify(); })
         .child(div().truncate().child(c))
-        .child(Icon(on ? (st.sort.desc ? "chevron-down" : "chevron-up") : "chevrons-up-down", { size: 12 }));
+        .child(Icon(on ? (st.sort.desc ? "chevron-down" : "chevron-up") : "chevrons-up-down", { size: 12 }))
+        .child(edge(i));
     }));
     if (!this.tableScroll) this.tableScroll = new Map();
     const key = this.liveKey(b);
@@ -830,11 +890,38 @@ export default class Show {
         cx.notify();
       });
     const height = Math.min(rows.length, 12) * ROW;
-    return v_flex().w_full().rounded(RADIUS.md).border_1().border_color(k.border).overflow_hidden()
+    const grid = v_flex().when(Boolean(widths), (e) => e.w(widths.reduce((a, w) => a + w, 0)).flex_none()).when(!widths, (e) => e.w_full())
       .child(header)
-      .child(div().relative().h(Math.max(ROW, height)).child(list).child(Scrollbar.vertical(`show-rows-${key}`).viewport_from_layout().absolute().inset_0()))
+      .child(div().relative().h(Math.max(ROW, height)).child(list).child(Scrollbar.vertical(`show-rows-${key}`).viewport_from_layout().absolute().inset_0()));
+    const table = v_flex().id(`show-table-${b.n}`).w_full().rounded(RADIUS.md).border_1().border_color(k.border).overflow_hidden();
+    // The drag follows the pointer until the press ends.
+    return followDrag(table, (e, cx) => {
+      const r = st.resize;
+      if (!r || !st.widths) return;
+      const w = Math.max(MIN_COL, Math.round(r.w + (e.position.x - r.x) / z()));
+      if (w !== st.widths[r.i]) {
+        st.widths = st.widths.map((x, j) => (j === r.i ? w : x));
+        cx.notify();
+      }
+    }, (cx) => { if (st.resize) { st.resize = null; cx.notify(); } })
+      .child(widths ? div().id(`show-tx-${b.n}`).w_full().overflow_x_scrollbar().child(grid) : grid)
       .child(h_flex().h(28).px(8).items_center().bg(alpha(k.muted, 0.5)).text_size(TEXT.xs).text_color(k.mutedFg)
         .child(`${rows.length} row${rows.length === 1 ? "" : "s"}${st.sort ? ` · by ${cols[st.sort.i]} ${st.sort.desc ? "↓" : "↑"}` : ""}`));
+  }
+
+  /** A note's Markdown, its fenced code drawn as coloured, selectable blocks. */
+  note(k, b) {
+    const key = this.liveKey(b);
+    const md = (id, text) => TextView.markdown(id, text).selectable(true).text_size(TEXT.base).on_link_click((url) => this.openUrl(url));
+    const parts = segments(String(b.text ?? "").slice(0, 24000));
+    if (!parts.some((p) => p.code)) return md(`show-md-${key}`, String(b.text ?? "").slice(0, 24000));
+    return v_flex().w_full().gap(6).children(parts.map((p, i) => {
+      if (!p.code) return md(`show-md-${key}-${i}`, p.text);
+      const id = `show-code-${key}-${i}`;
+      return v_flex().w_full().rounded(RADIUS.md).border_1().border_color(k.border).bg(k.card).overflow_hidden()
+        .when(Boolean(p.lang), (e) => e.child(h_flex().h(24).px(12).items_center().border_b_1().border_color(k.border).text_size(TEXT.xs).text_color(k.dim).child(p.lang)))
+        .child(this.codes.view(id, p.lang, p.text.replace(/\n$/, ""), k));
+    }));
   }
 
   // Charts and diagrams -------------------------------------------------------------------------------------------------
@@ -1028,13 +1115,11 @@ export default class Show {
           if (e.local_position) st.split = Math.max(0, Math.min(100, (e.local_position.x / w) * 100));
           cx.notify();
         })
-        .on_mouse_up("left", (_e, cx) => { st.drag = false; cx.notify(); })
-        .on_hover((on, cx) => { if (!on) st.drag = false; cx.notify(); })
-        .on_mouse_move((e, cx) => {
-          if (!st.drag) return;
+        .when(true, (el) => followDrag(el, (e, cx) => {
+          if (!st.drag || !e.local_position) return;
           st.split = Math.max(0, Math.min(100, (e.local_position.x / w) * 100));
           cx.notify();
-        })
+        }, (cx) => { if (st.drag) { st.drag = false; cx.notify(); } }))
         .child(image(c.rel).absolute().left(0).top(0).w(w).h(h))
         .child(div().absolute().left(0).top(0).h(h).w((w * split) / 100).overflow_hidden().child(image(a.rel).absolute().left(0).top(0).w(w).h((w * a.h) / a.w)))
         .child(div().absolute().top(0).h(h).w(2).ml(-1).left((w * split) / 100).bg(k.background))
@@ -1127,12 +1212,12 @@ export default class Show {
             .child(Icon("corner-down-left", { size: 14, color: on ? k.ring : k.dim }));
         }))
         .when(Boolean(preview), (e) => e.child(div().p(10).rounded(RADIUS.md).bg(k.muted).child(TextView.markdown(`show-pv-${b.n}-${st.at}`, String(preview ?? "")).text_size(TEXT.sm))))
-        .child(h_flex().gap(8).items_center()
-          .child(Input.new(this.other).flex_1().h(32).px(8).rounded(RADIUS.md).border_1().border_color(k.input).bg(k.background).text_size(TEXT.sm))
+        .when(Boolean(this.others?.get(b.n)), (e) => e.child(h_flex().gap(8).items_center()
+          .child(Input.new(this.others.get(b.n)).flex_1().h(32).px(8).rounded(RADIUS.md).border_1().border_color(k.input).bg(k.background).text_size(TEXT.sm))
           .child(Button(`show-other-${b.n}`, { label: "Send", size: "sm", variant: "outline", onClick: (_e, cx) => {
-            const text = this.other.value().trim();
+            const text = this.others.get(b.n).value().trim();
             if (text) this.answer(cx, b.n, "choice", text, text);
-          } }))));
+          } })))));
   }
 
   confirm(k, b, cx) {

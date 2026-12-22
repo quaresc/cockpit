@@ -269,21 +269,55 @@ fn new_file(repo: &str, path: &str) -> String {
     format!("{head}--- /dev/null\n+++ b/{path}\n@@ -0,0 +{count} @@\n{body}")
 }
 
-/// The repo's changes against `base`, untracked files included as new ones.
+/// What `git diff` prints for `revs` in the repo, or why it failed.
+fn diff(repo: &str, revs: &[&str]) -> Result<String, String> {
+    let out = Command::new("git").arg("-C").arg(repo).arg("diff").args(revs).arg("--").output().map_err(|err| format!("git did not answer: {err}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() { format!("git diff {} failed", revs.join(" ")) } else { err })
+}
+
+/// The repo's working tree against `base`, untracked files included as new ones.
 pub fn git_diff(repo: &str, base: Option<&str>) -> Result<String, String> {
-    let base = base.unwrap_or("HEAD");
-    let run = |args: &[&str]| Command::new("git").arg("-C").arg(repo).args(args).output();
-    let patch = match run(&["diff", base, "--"]) {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-        Ok(out) => {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if err.is_empty() { format!("git diff {base} failed") } else { err });
-        }
-        Err(err) => return Err(format!("git did not answer: {err}")),
-    };
-    let untracked = run(&["ls-files", "--others", "--exclude-standard"]).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let patch = diff(repo, &[base.unwrap_or("HEAD")])?;
+    let untracked = Command::new("git").arg("-C").arg(repo).args(["ls-files", "--others", "--exclude-standard"]).output();
+    let untracked = untracked.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let extra: String = untracked.lines().filter(|f| !f.is_empty()).take(30).map(|f| new_file(repo, f)).collect();
     Ok(patch + &extra)
+}
+
+/// The committed changes from `from` to `to`, two revisions: a branch that is not checked out has no working tree to add.
+pub fn git_diff_range(repo: &str, from: &str, to: &str) -> Result<String, String> {
+    diff(repo, &[from, to])
+}
+
+/// The patch of one side of the working tree, or of a commit, limited to `paths` when some are named: `staged` the
+/// index against HEAD, `unstaged` the working tree against the index (untracked files among `paths` as new ones), and a
+/// commit against its first parent (a root commit against nothing).
+pub fn git_diff_part(repo: &str, part: &str, commit: Option<&str>, paths: &[String]) -> Result<String, String> {
+    let mut args: Vec<String> = match (part, commit) {
+        ("staged", _) => vec!["diff".into(), "--cached".into()],
+        ("commit", Some(sha)) => ["diff-tree", "-p", "--root", "-m", "--first-parent", "--no-commit-id", sha].map(str::to_string).to_vec(),
+        ("commit", None) => return Err("no commit named".into()),
+        _ => vec!["diff".into()],
+    };
+    args.extend(["--no-color", "--no-ext-diff", "--"].map(str::to_string));
+    args.extend(paths.iter().cloned());
+    let out = Command::new("git").arg("-C").arg(repo).args(&args).output().map_err(|err| format!("git did not answer: {err}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() { format!("git {} failed", args[0]) } else { err });
+    }
+    let mut patch = String::from_utf8_lossy(&out.stdout).into_owned();
+    if part == "unstaged" {
+        let mut ls = Command::new("git");
+        ls.arg("-C").arg(repo).args(["ls-files", "--others", "--exclude-standard", "--"]).args(paths);
+        let untracked = ls.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        patch.extend(untracked.lines().filter(|f| !f.is_empty()).take(30).map(|f| new_file(repo, f)));
+    }
+    Ok(patch)
 }
 
 /// About 1 MB of diff: 30 files of 10 hunks, then one file of 1500 small hunks.

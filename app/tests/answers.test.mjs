@@ -21,7 +21,6 @@ async function fixture({ layout = "cockpit-chat", shown = null, answers = {}, do
   const imports = {
     herdr: {
       agents: () => [],
-      focused: () => ({ tab: "demo-tab", space: "demo-space" }),
       spaces: () => [],
       run: (...args) => calls.push(args),
       setShared: (key, value) => (shared[key] = value),
@@ -66,7 +65,7 @@ async function fixture({ layout = "cockpit-chat", shown = null, answers = {}, do
     modules.set(name, module);
     return module;
   }
-  const entry = 'export * from "./fleet.js"; export * from "./front.js"; export { AgentsModel } from "./agentsui.js"; export { default as Chat, digitAnswers } from "./chat.js"; export { default as Home } from "./home.js"; export { keyed, unkey } from "./person.js";';
+  const entry = 'export * from "./fleet.js"; export * from "./front.js"; export { AgentsModel, openPlan, planTitle, planNumber } from "./agentsui.js"; export { default as Chat, digitAnswers } from "./chat.js"; export { default as Home } from "./home.js"; export { keyed, unkey } from "./person.js";';
   const module = new SourceTextModule(entry, { context });
   await module.link(load);
   await module.evaluate();
@@ -238,7 +237,15 @@ test("a mode that runs tools without asking waits for a yes about its own sessio
   const chat = Object.create(mod.Chat.prototype);
   const focus = { focus() {}, is_focused: () => true };
   const session = { key: "claude:demo-421", mode: "default", cwd: "/Users/me/code/api", messages: [{ role: "user", text: "Make the daily quota configurable per plan" }] };
-  Object.assign(chat, { confirm: null, sessions: { session }, handle: focus, cancelFocus: focus });
+  // Its agent's modes, as the row's `picks` list them (Claude Code's).
+  const modes = [
+    { id: "default", aliases: ["manual"], label: "Asks first", icon: "shield-check", loud: false, offered: true, unasked: false, cycle: true },
+    { id: "acceptEdits", aliases: [], label: "Edits freely", icon: "triangle-alert", loud: true, offered: true, unasked: false, cycle: true },
+    { id: "plan", aliases: [], label: "Plan only", icon: "map", loud: false, offered: true, unasked: false, cycle: true },
+    { id: "bypassPermissions", aliases: [], label: "Full access", icon: "triangle-alert", loud: true, offered: true, unasked: true, cycle: false },
+    { id: "auto", aliases: [], label: "Auto", icon: "zap", loud: true, offered: false, unasked: true, cycle: false },
+  ];
+  Object.assign(chat, { confirm: null, sessions: { session }, handle: focus, cancelFocus: focus, model: { row: () => ({ picks: { modes } }) } });
   const { cx, settled } = context();
   chat.command("mode:bypassPermissions", cx);
   await settled();
@@ -296,62 +303,48 @@ test("a mode that runs tools without asking waits for a yes about its own sessio
   assert.equal(chat.confirm?.mode, "acceptEdits", "it asks instead");
 });
 
-test("a terminal-only permission or unreadable wait opens the floating terminal without replacing the chat", async () => {
-  for (const row of [
-    { ...terminal, question: { ...terminal.question, permission: true, terminal_only: "Review the full command in its terminal" } },
-    { ...terminal, question: null, waits: { kind: "terminal", text: "Waiting at its terminal" } },
-  ]) {
-    const { mod, calls, acts, shared, overlays } = await fixture({ shown: "chat" });
-    const model = Object.create(mod.AgentsModel.prototype);
-    Object.assign(model, { view: "chat", busy: new Map(), drawn: new Map() });
-    const { cx, settled } = context();
-    model.go(cx, row);
-    await settled();
-    assert.equal(shared["cockpit.app"], "chat");
-    assert.equal(overlays.at(-1).kind, "window");
-    assert.equal(overlays.at(-1).key, "cockpit-chat-terminal");
-    assert.equal(overlays.at(-1).layout.children.at(-1).content.terminal, row.address);
-    assert.ok(calls.some(([name, arg]) => name === "agent.focus" && arg.terminal === row.address));
-    assert.ok(!calls.some(([name, arg]) => name === "layout.select" && arg.child === "tab"));
-    assert.ok(acts.every(({ action }) => action === "seen"), "navigation never answers or approves the request");
+test("a plan opens in the side panel of its session, and its card names it in one line", async () => {
+  const { mod, calls, shared } = await fixture({ layout: "cockpit" });
+  assert.equal(mod.planTitle("Intro line\n\n## Must-have **fixes**\n\n1. One"), "Must-have fixes");
+  assert.equal(mod.planTitle(""), "");
+  assert.equal(mod.planNumber("plan-9d2e0000-12"), 12);
+  assert.equal(mod.planNumber(null), null);
+  mod.openPlan({ terminal: "app:t41", address: "t41" }, "plan-9d2e0000-2");
+  const pending = shared["cockpit.show.pending"];
+  assert.deepEqual([pending.terminal, pending.name], ["t41", "plan-9d2e0000-2"], "the panel opens on it once it follows the agent");
+  assert.equal(JSON.stringify(calls.find((c) => c[0] === "agent.focus")), JSON.stringify(["agent.focus", { terminal: "t41" }]));
+  assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(["cockpit.doc:plan-9d2e0000-2"]));
+  const q = mod.questionOf({ question: { text: "Proceed?", kind: "single", permission: true, markdown: true, view: "plan-9d2e0000-2", preview: "# P", choices: [] } });
+  assert.equal(q.view, "plan-9d2e0000-2");
+});
+
+test("a terminal mode confirmation names the Windows folder by its basename", async () => {
+  const { mod } = await fixture({ shown: "chat" });
+  const chat = Object.create(mod.Chat.prototype);
+  Object.assign(chat, {
+    session: () => null,
+    row: () => ({ terminal: "app:t41", title: "Fix ENG-412", cwd: "C:\\acme\\api" }),
+    value: { session: { switch: { mode: true } } },
+    cancelFocus: { focus() {} },
+  });
+  const { cx } = context();
+  chat.askMode("auto", null, cx);
+  assert.equal(chat.confirm.folder, "api");
+  assert.equal(chat.confirm.key, "app:t41");
+});
+
+
+test("driven mode confirmations name folders with either path separator", async () => {
+  const { mod } = await fixture({ shown: "chat" });
+  for (const cwd of ["C:\\acme\\api", "C:/acme\\api", "/acme/api"]) {
+    const chat = Object.create(mod.Chat.prototype);
+    Object.assign(chat, {
+      session: () => ({ key: "claude:demo-421", title: "Fix ENG-412", cwd }),
+      cancelFocus: { focus() {} },
+    });
+    const { cx } = context();
+    chat.askMode("auto", null, cx);
+    assert.equal(chat.confirm.folder, "api");
+    assert.equal(chat.confirm.key, "claude:demo-421");
   }
-});
-
-test("readable questions and driven sessions keep their normal chat navigation", async () => {
-  for (const row of [terminal, driven]) {
-    const { mod, calls, acts, shared } = await fixture({ shown: "chat" });
-    const model = Object.create(mod.AgentsModel.prototype);
-    Object.assign(model, { view: "chat", busy: new Map(), drawn: new Map() });
-    const { cx, settled } = context();
-    model.go(cx, row);
-    await settled();
-    assert.equal(shared["cockpit.app"], "chat");
-    assert.ok(!calls.some(([name, arg]) => name === "layout.select" && arg.child === "tab"));
-    assert.ok(acts.every(({ action }) => action === "seen"));
-  }
-});
-
-test("a terminal-only navigation from a window command marks nothing seen", async () => {
-  const { mod, acts, shared, overlays } = await fixture({ shown: "chat" });
-  const model = Object.create(mod.AgentsModel.prototype);
-  Object.assign(model, { view: "chat", busy: new Map(), drawn: new Map() });
-  const { cx, settled } = context();
-  model.go(cx, { ...terminal, question: { ...terminal.question, terminal_only: "Open its terminal" } }, false);
-  await settled();
-  assert.equal(shared["cockpit.app"], "chat");
-  assert.equal(overlays.at(-1).kind, "window");
-  assert.equal(acts.length, 0);
-});
-
-test("a complete terminal permission is answered from its chat card with the shown question identity", async () => {
-  const { mod, acts } = await fixture({ shown: "chat" });
-  const row = { ...terminal, question: { ...terminal.question, permission: true, cut: false, terminal_only: null, preview: "$ mix test test/api/quota_test.exs" } };
-  const model = Object.create(mod.AgentsModel.prototype);
-  Object.assign(model, { view: "chat", busy: new Map(), picks: new Map(), drawn: new Map() });
-  const { cx, settled } = context();
-  model.answer(cx, row, 1);
-  await settled();
-  assert.equal(acts.length, 1);
-  assert.equal(acts[0].action, "answer");
-  assert.deepEqual(plain(acts[0].args[0]), { terminal: row.terminal, choice: 1, asked: row.question.asked, source: "chat:click" });
 });

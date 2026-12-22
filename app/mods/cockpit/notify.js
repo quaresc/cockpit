@@ -5,6 +5,7 @@
 import { notify, window as win } from "herdr";
 import * as hub from "./hub.js";
 import { openUpdate } from "./update.js";
+import { MOD } from "./mod.js";
 
 const LEVEL = { "🔴": "error", "❌": "error", "⚠️": "warning", "✅": "success", "🟢": "success", "🚀": "success" };
 
@@ -16,7 +17,7 @@ const WHERE = { inbox: "the inbox", runbook: "the runbook", meeting: "Meetings",
  */
 export function deliver(n, install, cx) {
   const always = Boolean(install?.machine) || install?.env?.COCKPIT_TOASTS === "always";
-  if (!win().active && !always) {
+  if (!win()?.active && !always) {
     cx.spawn(async () => hub.cockpit(["notify", "--system", n.title ?? "", n.body ?? "", n.action ?? "", ...(n.buttons ?? [])]));
     return;
   }
@@ -30,7 +31,7 @@ export function deliver(n, install, cx) {
     title: n.title ?? "",
     body: `${n.body ?? ""}${more}`,
     level,
-    ...(n.from ? {} : { icon: "mods/cockpit/cockpit.svg" }),
+    ...(n.from ? {} : { icon: `mods/${MOD}/cockpit.svg` }),
     timeout: level === "error" ? 12000 : 6000,
     ...(target ? { action: { name: `cockpit.target:${target}` } } : {}),
   });
@@ -58,7 +59,7 @@ export function rowOf(target) {
  */
 export function follow(target, cx) {
   if (/^https?:\/\//.test(target)) cx.spawn(async () => hub.openUrl(target));
-  else if (target === "update") openUpdate();
+  else if (target === "update") openUpdate({ out: true });
   // A remote desk refuses what needs its own terminals: the click says so instead of going nowhere.
   else cx.spawn(async () => hub.cockpit(["focus", rowOf(target)]).catch((e) => notify({ title: "Could not follow it", body: String(e?.message ?? e), level: "warning", timeout: 5000 })));
 }

@@ -11,7 +11,7 @@ import { fleet, goToAgent, agentAct } from "./fleet.js";
 import { hint, keyFor, keyText, available } from "./commands.js";
 import { layoutName } from "./screens.js";
 import { statusColor } from "./agentsui.js";
-import { tokens, TEXT, Spinner, Button, Chip, Mono, dur, AgentLogo } from "./ui.js";
+import { tokens, TEXT, Icon, Spinner, Button, Chip, Mono, dur, AgentLogo } from "./ui.js";
 
 // The agents, Home and queue views, followed once per window whichever copies ask (feed.js).
 const following = sharing(hub.subscribe);
@@ -127,14 +127,21 @@ export default class AgentHead {
           .flex_none()
           .gap(5)
           .items_center()
-          .child(a.status === "working" ? Spinner({ size: 11, color }) : div().size(7).rounded(4).bg(color))
-          .child(div().text_size(TEXT.xs).text_color(a.status === "blocked" || a.status === "failed" ? color : k.mutedFg).child(`${a.status === "done" && a.interrupted ? "stopped by you" : (WORD[a.status] ?? a.status)}${since ? ` · ${dur(this.now - since)}` : ""}`)),
+          .child(a.status === "working" ? (a.background ? Icon("hourglass", { size: 11, color }) : Spinner({ size: 11, color })) : div().size(7).rounded(4).bg(color))
+          .child(div().text_size(TEXT.xs).text_color(a.status === "blocked" || a.status === "failed" ? color : k.mutedFg).child(`${a.status === "done" && a.interrupted ? "stopped by you" : (a.status === "working" && a.background ? a.background : (WORD[a.status] ?? a.status))}${since ? ` · ${dur(this.now - since)}` : ""}`)),
       )
       .when(Boolean(a.branch), (e) => e.child(div().min_w(0).truncate().child(Mono(a.branch, { color: k.dim }))))
       .children(
         (a.row?.links ?? [])
-          .filter((l) => l.kind === "ticket" || l.kind === "pr")
-          .map((l) => Chip(l.label ?? l.name, { id: `head-${l.kind}`, icon: l.icon, tooltip: hint(l.detail ? `${l.name} · ${l.detail}` : l.name, l.kind === "pr" ? "cockpit.pr" : "cockpit.ticket"), onClick: (_e, cx) => cx.spawn(async () => hub.openUrl(l.url)) })),
+          .filter((g) => g.kind === "ticket" || g.kind === "pr")
+          .map((g, i) => {
+            // A group's chip opens its first item (the row's own PR or ticket) and counts the rest.
+            const items = g.items ?? [g];
+            const first = items[0] ?? {};
+            const label = items.length > 1 ? `${g.label ?? g.name} · ${items.length}` : (g.label ?? g.name);
+            const tip = items.length > 1 ? `${g.name} · ${items.length}` : first.detail ? `${g.name} · ${first.detail}` : g.name;
+            return Chip(label, { id: `head-${g.kind}-${i}`, icon: g.icon, tooltip: hint(tip, g.kind === "pr" ? "cockpit.pr" : "cockpit.ticket"), onClick: (_e, cx) => cx.spawn(async () => hub.openUrl(first.url)) });
+          }),
       )
       .child(div().flex_1())
       .when(queue, (e) =>

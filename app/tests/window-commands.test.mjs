@@ -21,7 +21,7 @@ async function fixture({ layout = "cockpit", shown = "home", sandbox = false, fo
       const inner = now === "chat" || now === "tab";
       return { id: "root", children: [{ id: "screen", type: "stack", active: inner ? "work" : now, children: [{ id: "work", children: [{ id: "view", type: "stack", active: inner ? now : "chat", children: [] }] }] }] };
     }
-    return { id: "root", children: [{ id: "center", type: "stack", active: now, children: [{ id: "home" }] }] };
+    return { id: "root", children: [{ id: "center", type: "stack", active: now, children: [{ id: "home" }] }, { id: "home-agent", hidden: true }] };
   };
   const context = createContext({ console, setTimeout });
   const env = sandbox ? "COCKPIT_SANDBOX=/tmp/cc-x\nCOCKPIT_TEST_KEYS=1\nHOME=/h\n" : "COCKPIT_TEST_KEYS=1\nHOME=/h\n";
@@ -87,6 +87,9 @@ async function fixture({ layout = "cockpit", shown = "home", sandbox = false, fo
     'export { default as Start } from "./start.js";',
     'export { default as Review } from "./review.js";',
     'export { default as Code } from "./code.js";',
+    'export { default as Files } from "./files.js";',
+    'export { default as Git } from "./git.js";',
+    'export { default as Search } from "./search.js";',
     'export { default as Palette } from "./palette.js";',
     'export { default as Recap } from "./recap.js";',
     'export { default as ChatTop } from "./chat-top.js";',
@@ -363,6 +366,36 @@ test("monitor, routines, inbox, mail, meetings and to-do do nothing on a bare wi
   mt.command("meetings:prepare:e1", cx, mod.unkey(mod.keyed("meetings:prepare:e1")).key);
   await settled();
   assert.deepEqual(plain(requests.map((r) => [r.app, r.action])), [["monitor", "fix"], ["mail", "mail_reply"], ["meetings", "prepare"]]);
+});
+
+test("a key typed into a show view's text box is typed, never taken as a shortcut", async () => {
+  const { mod, acts } = await fixture();
+  const s = Object.create(mod.Show.prototype);
+  const view = { name: "ask", url: "https://example.com/view", blocks: [{ n: 0, type: "choice", prompt: "Which one?", options: [{ label: "Maya" }, { label: "Sam" }] }] };
+  Object.assign(s, { name: null, panel: false, handle: focus(), ui: new Map(), toasts: toasts(), view: () => view, first: 0, focus: 0, pointed: false, typing: new Set(["other"]) });
+  const { cx, settled } = context();
+  for (const keystroke of ["j", "k", "o", "r", "n", "space", "1", "enter", "a", "e"]) assert.equal(s.key({ keystroke }, cx), false, keystroke);
+  await settled();
+  assert.equal(acts.length, 0, "no answer from a digit or ⏎ typed in the box");
+  s.typing.clear();
+  assert.equal(s.key({ keystroke: "j" }, cx), true, "with no box in focus, j moves through the options");
+});
+
+test("each question of a show view has its own Something else box", async () => {
+  const { mod } = await fixture();
+  const s = Object.create(mod.Show.prototype);
+  Object.assign(s, { typing: new Set() });
+  const [first, second] = [s.otherBox(1), s.otherBox(2)];
+  assert.notEqual(first, second);
+  assert.equal(s.otherBox(1), first, "a box is drawn again as the same one");
+  first.set_value("Maya first");
+  assert.equal(second.value(), "", "words typed in one question stay out of the others");
+  // They are made when the hub's view arrives, never while a block is drawn (Herdr refuses state made in a render).
+  const t = Object.create(mod.Show.prototype);
+  Object.assign(t, { typing: new Set(), panel: false, focus: null, toasts: toasts(), ensure() {} });
+  const { cx } = context();
+  t.take({ view: { name: "ask", at: 1, blocks: [{ n: 0, type: "choice" }, { n: 1, type: "markdown" }, { n: 2, type: "choice" }] } }, cx);
+  assert.deepEqual([...t.others.keys()], [0, 2]);
 });
 
 test("show:go puts a confirm block in view, but only a click or a move to it answers it", async () => {
@@ -669,21 +702,35 @@ const SHAPES = {
   "todo:up:*": ["todo:up:k1", "act"], "todo:down:*": ["todo:down:k1", "act"], "todo:mark:*": ["todo:mark:k1", "act"], "todo:delete:*": ["todo:delete:k1", "act"],
   "*:act:*:*": ["runbook:act:eng-1#2:run", "act"], "*:add:*": ["runbook:add:eng-1#2", "nav"], "*:edit:*:command": ["runbook:edit:eng-1#2:command", "nav"],
   "*:edit:*:status": ["runbook:edit:eng-1#2:status", "nav"], "*:edit:*:step": ["runbook:edit:eng-1#2:step", "nav"], "*:edit:*:where": ["runbook:edit:eng-1#2:where", "nav"],
-  "*:pick:*": ["runbook:pick:eng-1#2", "act"], "*:status:*:*": ["runbook:status:eng-1#2:0", "act"],
+  "*:pick:*": ["runbook:pick:eng-1#2", "act"], "*:status:*:*": ["runbook:status:eng-1#2:0", "act"], "*:select:*": ["runbook:select:eng-1", "nav"],
   "tabs:select:*": ["tabs:select:t1", "nav"], "tabs:open:*": ["tabs:open:claude:1", "nav"], "tabs:restore:*": ["tabs:restore:t2", "nav"], "tabs:restore:": ["tabs:restore:t2", "nav"],
   "bell:*": ["bell:t3", "nav"], "cockpit.go:*": ["go:inbox", "nav"], "cockpit.go:needs": ["go:needs", "nav"],
   // Commands views parse that no menu lists: shells, other views and Herdr's toasts send them.
   "chat:open:*": ["chat:open:app:t3", "nav"], reply: ["reply", "nav"], "chat:earlier": ["chat:earlier", "nav"], "chat:end": ["chat:end", "nav"],
-  "chat:handover": ["chat:handover", "nav"], "chat:start:type:*": ["chat:start:type:hello", "nav"], "chat:start:send": ["chat:start:send", "act"],
+  "chat:handover": ["chat:handover", "nav"], "chat:back": ["chat:back", "nav"], "chat:start:type:*": ["chat:start:type:hello", "nav"], "chat:start:send": ["chat:start:send", "act"],
   "chat:merge:*": ["chat:merge:0", "act"], "chat:pr:open": ["chat:pr:open", "nav"], "chat:start:new:*": ["chat:start:new:Fix the login redirect", "nav"],
+  "chat:mirror:*": ["chat:mirror:/model", "act"],
   "start:type:*": ["start:type:ENG-412", "nav"], "palette:type:*": ["palette:type:fork", "act"], "show:go:*": ["show:go:deploy#go", "nav"],
   "show:ask:*": ["show:ask:1:A", "nav"], "show:hide:*": ["show:hide:deploy", "nav"], "review:submit": ["review:submit", "act"],
   "review:open:*": ["review:open:/Users/me/code/api", "nav"], "review:follow:*": ["review:follow:app:t3", "nav"], "review:scope:*": ["review:scope:branch", "nav"],
+  "review:branch:*|*": ["review:branch:feat|/Users/me/code/api", "nav"],
   "review:mode:*": ["review:mode:walkthrough", "nav"], "code:save": ["code:save", "act"], "routines:template:*": ["routines:template:standup", "act"],
   "routines:change:*": ["routines:change:sweep", "nav"], "runbook:book:*": ["runbook:book:eng-1:talk", "act"], "runbook:done:*": ["runbook:done:eng-1#2", "act"],
   "monitor:close-windows": ["monitor:close-windows", "nav"], "monitor:close:*": ["monitor:close:iss-1", "nav"],
   "inbox:file": ["inbox:file", "nav"], "inbox:refresh": ["inbox:refresh", "nav"],
   "update:next": ["update:next", "act"], "update:save": ["update:save", "act"], "update:skip": ["update:skip", "act"], "update:try": ["update:try", "act"],
+  // The workbench: go to file, the editor's tabs, Files, Git and Search.
+  goto: ["goto", "nav"], search: ["search", "nav"], "code:reveal:*": ["code:reveal:/Users/me/code/api/README.md", "nav"], "files:find-in:*": ["files:find-in:/Users/me/code/api/lib", "nav"],
+  "code:close:*": ["code:close:/w/a.ex", "act"], "code:others:*": ["code:others:/w/a.ex", "act"], "code:saved": ["code:saved", "act"], "code:pin:*": ["code:pin:/w/a.ex", "act"],
+  "code:copy:*": ["code:copy:/w/a.ex", "act"], "code:outside:*": ["code:outside:/w/a.ex", "act"],
+  "files:new-file:*": ["files:new-file:/w/lib", "act"], "files:new-folder:*": ["files:new-folder:/w/lib", "act"], "files:rename:*": ["files:rename:/w/a.ex", "act"],
+  "files:duplicate:*": ["files:duplicate:/w/a.ex", "act"], "files:copy:*": ["files:copy:/w/a.ex", "act"], "files:finder:*": ["files:finder:/w/a.ex", "act"],
+  "files:outside:*": ["files:outside:/w/a.ex", "act"], "files:ask:*": ["files:ask:/w/a.ex", "act"], "files:trash:*": ["files:trash:/w/a.ex", "act"],
+  "git:stage:*": ["git:stage:lib/a.ex", "act"], "git:unstage:*": ["git:unstage:lib/a.ex", "act"], "git:discard:*": ["git:discard:lib/a.ex", "act"],
+  "git:open:*": ["git:open:lib/a.ex", "act"], "git:outside:*": ["git:outside:lib/a.ex", "act"], "git:copy:*": ["git:copy:abc123", "act"], "git:copy:*/*": ["git:copy:/w/lib/a.ex", "act"],
+  "git:checkout:*": ["git:checkout:eng-412", "act"], "git:new-branch": ["git:new-branch", "act"], "git:branch-from:*": ["git:branch-from:abc123", "act"], "git:web:*": ["git:web:abc123", "act"],
+  "search:open:*": ["search:open:lib/a.ex", "act"], "search:outside:*": ["search:outside:lib/a.ex", "act"], "search:copy:*": ["search:copy:lib/a.ex", "act"],
+  "search:replace-file:*": ["search:replace-file:lib/a.ex", "act"], "search:ask:*": ["search:ask:lib/a.ex", "act"], "search:dismiss:*": ["search:dismiss:lib/a.ex", "act"],
 };
 
 /** The command shapes the mod's sources register: menu items, `run("cockpit.…")`, the catalogue, keys.json, the runner. */
@@ -737,7 +784,15 @@ function views(mod, f) {
   Object.assign(review, { handle: focus(), toasts: toasts(), rows: [t3], model: {}, reviewed: () => "/Users/me/code/api", here: () => "/Users/me/code/api", recipient: () => ({ kind: "agent", row: t3 }),
     submit() { f.effects.push("review submit"); }, openRecipients() {}, setScope() {}, setMode() {}, load() {}, withOpen: (d) => d, focusFacts: () => null });
   const code = Object.create(mod.Code.prototype);
-  Object.assign(code, { save() { f.effects.push("code save"); } });
+  const did = (what) => () => f.effects.push(what);
+  Object.assign(code, { save: did("code save"), closeTab: did("code close"), closeOthers: did("code others"), closeSaved: did("code saved"), pin: did("code pin"), copyText: did("code copy"), outside: did("code outside") });
+  const files = Object.create(mod.Files.prototype);
+  Object.assign(files, { startNaming: did("files naming"), copyText: did("files copy"), finder: did("files finder"), outside: did("files outside"), ask: did("files ask"), askTrash: did("files trash") });
+  const git = Object.create(mod.Git.prototype);
+  Object.assign(git, { stage: did("git stage"), unstage: did("git unstage"), confirm: did("git confirm"), openFile: did("git open"), outside: did("git outside"), copyText: did("git copy"),
+    askCheckout: did("git checkout"), startBranch: did("git branch"), openWeb: did("git web"), show() {}, pickCommit() {} });
+  const search = Object.create(mod.Search.prototype);
+  Object.assign(search, { openFile: did("search open"), outside: did("search outside"), copyText: did("search copy"), preview: did("search preview"), dismiss: did("search dismiss"), ask: did("search ask"), run() {} });
   const palette = Object.create(mod.Palette.prototype);
   Object.assign(palette, { input: { set_value: () => f.effects.push("palette typed") }, changed() {}, sheet: null, dismiss() {}, setSheet() {} });
   const chat = Object.create(mod.Chat.prototype);
@@ -746,11 +801,18 @@ function views(mod, f) {
     sessions: { session: { key: "claude:1", mode: "default", messages: [] } }, cancelFocus: focus(), handle: focus(), modeKey: null,
     starter: { start: () => f.effects.push("chat start"), command: (c) => f.effects.push(`starter ${c}`) }, row: () => null, hints: () => ({ items: [] }), merging: null,
     prMerges: { url: PR, arg: { url: PR, number: 9 }, base: "main", choices: [{ do: "merge", method: "squash", label: "Squash and merge" }] },
-    open() {}, earlier() {}, handover() {}, toEnd() {}, pick: (what) => what === "clipboard" && f.effects.push(`attach ${what}`), sessionAct: (action) => f.effects.push(`session ${action}`),
+    open() {}, earlier() {}, back() {}, handover() {}, toEnd() {}, pick: (what) => what === "clipboard" && f.effects.push(`attach ${what}`), sessionAct: (action) => f.effects.push(`session ${action}`),
     choose: (what) => f.effects.push(`chat pick ${what}`) });
   chat.session = () => chat.sessions.session;
   // The PR chip's menu was opened on t3's PR: its merges wait on their key.
   chat.row = () => ({ terminal: "app:t3", pr: { url: PR, number: 9 } });
+  // Its agent's modes, as the row's `picks` list them: ⇧⇥ cycles the first three.
+  chat.picksOf = () => ({ modes: [
+    { id: "default", aliases: ["manual"], label: "Asks first", icon: "shield-check", loud: false, offered: true, unasked: false, cycle: true },
+    { id: "acceptEdits", aliases: [], label: "Edits freely", icon: "triangle-alert", loud: true, offered: true, unasked: false, cycle: true },
+    { id: "plan", aliases: [], label: "Plan only", icon: "map", loud: false, offered: true, unasked: false, cycle: true },
+    { id: "bypassPermissions", aliases: [], label: "Full access", icon: "triangle-alert", loud: true, offered: true, unasked: true, cycle: false },
+  ] });
   const top = Object.create(mod.ChatTop.prototype);
   Object.assign(top, { sizes: new Map(), sessions: [], openTabs() {} });
   // The update dialog on the options an update brought, one picked differently, and Cockpit settings on its Options tab.
@@ -761,7 +823,7 @@ function views(mod, f) {
   Object.assign(settings, { p: {}, tab: "options", all: false, at: 0, optionAt: 0, pointed: true, asking: null, report: null, toasts: toasts(), handle: focus(), rowAt: {},
     options: [{ key: "chat.nextSteps", title: "Suggest next prompts", kind: "toggle", value: false }, { key: "agents.pace", title: "Pace of the 7-day limit", kind: "choice", value: "week", choices: [{ value: "week", label: "Whole week" }, { value: "weekdays", label: "Weekdays" }] }],
     saving: new Set(), errors: {}, fields: new Map(), drafts: {}, field: null, hubState: "live", v: null, checking: false });
-  const all = { sidebar, home: h, runbook, monitor, routines, inbox, mail, meetings, todo, show, start, review, code, palette, chat, top, update, settings };
+  const all = { sidebar, home: h, runbook, monitor, routines, inbox, mail, meetings, todo, show, start, review, code, files, git, search, palette, chat, top, update, settings };
   const armed = () => ({ home: h.confirm, runbook: runbook.confirm, monitor: monitor.confirm, routines: routines.confirm, inbox: inbox.dialog, chat: chat.confirm ?? chat.merging, startTyped: start.started, homeSel: h.sel, picked: runbook.picked.size,
     options: update.pointed && settings.pointed ? null : "armed", updateStep: update.at });
   return { all, armed };
@@ -783,6 +845,7 @@ const mark = (f) => ({ effects: f.effects.length, acts: f.acts.length, requests:
 /** A command broadcast to every view and the runner, as main.js does, with or without a key. */
 async function dispatch(f, v, layout, command, key) {
   const { cx, settled } = context();
+  cx.write_to_clipboard = (text) => f.effects.push(["clipboard", text]);
   for (const [name, view] of Object.entries(v.all)) {
     // The top bar is the reading layout's runner; Cockpit's, the status bar, only runs the window's commands.
     if (name === "top" && layout !== "cockpit-chat") continue;
@@ -823,8 +886,9 @@ test("every registered command, sent from outside the window, does nothing but n
 
 test("every action, sent with the key its menu, the palette or a click minted, acts", async () => {
   const layoutOf = { "chat:mode": "cockpit-chat", "chat:stop": "cockpit-chat", session: "cockpit-chat" };
-  // Acts a sample cannot show here: a confirm's own key (agents|unasked, mode) and palette typing, which takes none.
-  const skip = new Set(["*", "mode:*:*", "palette:type:*", "chat:start:send"]);
+  // Acts a sample cannot show here: a confirm's own key (agents|unasked, mode), palette typing, which takes none, and a
+  // command typed through a terminal's mirror, which the fixture has none of.
+  const skip = new Set(["*", "mode:*:*", "palette:type:*", "chat:start:send", "chat:mirror:*"]);
   for (const [shape, [sample, kind]] of Object.entries(SHAPES)) {
     if (kind !== "act" || skip.has(shape)) continue;
     const layout = layoutOf[sample] ?? "cockpit";

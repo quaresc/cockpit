@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 async function fixture(t, remote = true, globals = {}, host = "127.0.0.1") {
   const calls = [], clients = new Set(), messages = [];
-  const behavior = { token: "test-token", silent: false, bytewise: false, hangs: 0, tickets: [{ id: "ENG-401" }] };
+  const behavior = { token: "test-token", silent: false, bytewise: false, hangs: 0, tickets: [{ id: "ENG-401" }], keepalives: 0 };
   const server = net.createServer(socket => {
     clients.add(socket);
     socket.on("close", () => clients.delete(socket));
@@ -16,8 +16,13 @@ async function fixture(t, remote = true, globals = {}, host = "127.0.0.1") {
       pending += data;
       while (pending.includes("\n")) {
         const end = pending.indexOf("\n");
-        const request = JSON.parse(pending.slice(0, end));
+        const line = pending.slice(0, end);
         pending = pending.slice(end + 1);
+        if (!line.trim()) {
+          behavior.keepalives += 1;
+          continue;
+        }
+        const request = JSON.parse(line);
         messages.push(request);
         if (behavior.silent) continue;
         if (request.token !== behavior.token) socket.end('{"error":"a request on TCP needs hub.json\'s token"}\n');
@@ -41,8 +46,9 @@ async function fixture(t, remote = true, globals = {}, host = "127.0.0.1") {
         calls.push(["read", path, options]);
         if (path === "C:/Herdr/cockpit.json") return JSON.stringify(install);
         if (path.endsWith("/hub.stopped")) return behavior.stopped ? "" : null;
-        if (behavior.noInfo) return null;
         assert.equal(options?.on, install.machine);
+        if (path.endsWith("/config.json")) return behavior.configFiles?.[path] ?? null;
+        if (behavior.noInfo) return null;
         return JSON.stringify(info);
       },
       exec: async (...args) => {
@@ -197,7 +203,8 @@ test("links and navigation stay on the desktop", async t => {
   await f.hub.act("inbox", "open_url", ["https://github.com/acme/api/pull/4"]);
   await f.hub.go({ app: "inbox", key: "https://github.com/acme/api/pull/4" });
   const command = f.calls.find(call => call[0] === "exec");
-  assert.equal(command[1], "cmd");
+  assert.equal(command[1], "rundll32");
+  assert.equal(command[2].join(" "), "url.dll,FileProtocolHandler https://github.com/acme/api/pull/4");
   assert.equal(command[3]?.on, undefined);
   assert.deepEqual(f.calls.find(call => call[0] === "run"), ["run", "cockpit.go:inbox"]);
   assert.equal(f.messages.length, 0);
@@ -278,6 +285,23 @@ test("subscriptions deliver changes, reconnect after a silent link and stop clea
   subscription.stop();
   await Promise.all(r.tasks);
   await until(() => f.clients.size === 0);
+});
+
+test("subscriptions promise the hub a line every half minute and keep it", async t => {
+  const clock = { offset: 0 };
+  const f = await fixture(t, true, { Date: { now: () => Date.now() + clock.offset } }), r = runtime(t);
+  const subscription = f.hub.subscribe(r.cx, { views: ["inbox"] }, r.message, r.state);
+  t.after(() => subscription.stop());
+  await until(() => r.received.length === 1);
+  assert.equal(f.messages.find(m => m.op === "subscribe").keepalive, 30);
+  for (const socket of f.clients) socket.write("\n");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(f.behavior.keepalives, 0, "a line soon after the last write needs no answer");
+  clock.offset = 26_000;
+  for (const socket of f.clients) socket.write("\n");
+  await until(() => f.behavior.keepalives === 1);
+  subscription.stop();
+  await Promise.all(r.tasks);
 });
 
 test("subscriptions rediscover the port and token after a hub restart", async t => {
@@ -549,4 +573,34 @@ test("a window that came up before its hub goes live as soon as hub.json names o
   started.catch(() => {});
   assert.equal(f.calls.filter((c) => c[0] === "exec" && c[2].includes("start")).length, 1);
   sidebar.stop();
+});
+
+test("the desktop uses the runner's saved spaces ahead of an older resolved list", async t => {
+  const f = await fixture(t);
+  const raw = "/runner/.config/cockpit/config.json", cached = "/runner/cache/config.json";
+  f.behavior.configFiles = {
+    [raw]: JSON.stringify({ spaces: ["inbox", { name: "to-do" }] }),
+    [cached]: JSON.stringify({ spaces: ["inbox", "runbook", "meetings"] }),
+  };
+  assert.deepEqual(Array.from(await f.hub.pinnedSpaces()), ["inbox", "to-do"]);
+  assert.deepEqual(f.calls.filter(c => c[0] === "read" && c[1].endsWith("config.json")).map(c => [c[1], c[2]?.on]), [[raw, "runner"]]);
+  f.behavior.configFiles[raw] = '{ "spaces": [] }';
+  assert.deepEqual(Array.from(await f.hub.pinnedSpaces()), []);
+  f.behavior.configFiles[raw] = '{ /* comment in the saved file */ }';
+  assert.deepEqual(Array.from(await f.hub.pinnedSpaces()), ["inbox", "runbook", "meetings"]);
+});
+
+test("pinned spaces load when the hub reconnects and survive a failed read", async t => {
+  const f = await fixture(t), r = runtime(t), lists = [];
+  const onState = f.hub.followPinnedSpaces(r.cx, spaces => lists.push(Array.from(spaces)));
+  await Promise.all(r.tasks);
+  assert.deepEqual(lists, []);
+  f.behavior.configFiles = { "/runner/cache/config.json": '{"spaces":["inbox","to-do"]}' };
+  onState("live", r.cx);
+  await Promise.all(r.tasks);
+  assert.deepEqual(lists, [["inbox", "to-do"]]);
+  delete f.behavior.configFiles;
+  onState("live", r.cx);
+  await Promise.all(r.tasks);
+  assert.deepEqual(lists, [["inbox", "to-do"]]);
 });

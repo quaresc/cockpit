@@ -2,6 +2,7 @@
 //! the app crates), `cockpit hub start` the mod runs, and `cockpit app install` that puts the layout, the mod and its
 //! keys into the Herdr app's home.
 
+use cockpit_core::platform;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use crate::proc::fail;
 pub fn register() {
     views::register(Def {
         name: "agents",
-        docs: &["inbox", "ci", "agents"],
+        docs: &["agents"],
         dirs: cockpit_agents::gui::dirs,
         build: cockpit_agents::gui::view,
         act: cockpit_agents::gui::act,
@@ -49,7 +50,7 @@ pub fn register() {
     cockpit_agents::session::on_queued(crate::queue::waiting);
     views::register(Def {
         name: "chat",
-        docs: &["inbox", "ci", "agents"],
+        docs: &["agents"],
         dirs: cockpit_agents::chat::dirs,
         build: cockpit_agents::chat::view,
         act: cockpit_agents::chat::act,
@@ -118,6 +119,8 @@ pub fn register() {
         build: |_, _| cockpit_core::usage::view(cockpit_core::seen::now_ms()),
         act: |_, _| None,
     });
+    #[cfg(unix)]
+    crate::browser::hub::register();
     cockpit_core::usage::stream_from(|| cockpit_agents::session::keys().iter().filter_map(|k| cockpit_agents::session::summary(k)).collect());
 }
 
@@ -143,7 +146,10 @@ pub fn hub_start() {
         let _ = cockpit_core::hub::request(&json!({"op": "ping"}), Duration::from_secs(3));
         // A hub whose socket takes a connection is there, only slow to answer or to write hub.json: waited on, never
         // stopped.
+        #[cfg(unix)]
         let there = std::os::unix::net::UnixStream::connect(cockpit_core::hub::socket()).is_ok();
+        #[cfg(windows)]
+        let there = cockpit_core::hub::request_if_running(&json!({"op": "ping"}), Duration::from_secs(3)).is_ok();
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(if there { 15 } else { 3 }) {
             if let Some(info) = files::load(&path).filter(|i| alive(i["pid"].as_u64().unwrap_or(0))) {
@@ -160,19 +166,22 @@ pub fn hub_start() {
 }
 
 fn alive(pid: u64) -> bool {
-    // SAFETY: kill with signal 0 only checks the process exists.
-    pid > 0 && unsafe { libc::kill(pid as i32, 0) } == 0
+    platform::alive(pid)
 }
 
-/// The hubs of this home: the one hub.json names and whoever holds the unix socket, which can be another one.
-fn hubs() -> Vec<u64> {
+/// The hubs of this home: the one hub.json names and, on Unix, whoever holds the socket, which can be another one.
+pub(crate) fn hubs() -> Vec<u64> {
     let named = files::load(&files::cache().join("hub.json")).and_then(|i| i["pid"].as_u64());
+    // there is no socket: the hubs of a home are the one hub.json names, and its lock admits no other.
+    #[cfg(unix)]
     let held = std::process::Command::new("lsof")
         .arg("-t")
         .arg(cockpit_core::hub::socket())
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
+    #[cfg(windows)]
+    let held = String::new();
     let mut pids: Vec<u64> = named.into_iter().chain(held.lines().filter_map(|l| l.trim().parse().ok())).collect();
     pids.sort_unstable();
     pids.dedup();
@@ -180,6 +189,7 @@ fn hubs() -> Vec<u64> {
     pids
 }
 
+#[cfg(unix)]
 fn is_hub(pid: u64) -> bool {
     let command = std::process::Command::new("ps")
         .args(["-o", "command=", "-p", &pid.to_string()])
@@ -189,15 +199,30 @@ fn is_hub(pid: u64) -> bool {
     command.trim_end().ends_with("cockpit hub")
 }
 
-/// SIGTERM to each, then waits a few seconds for them to go.
+/// Windows has no command line to read without WMI: the process image being a cockpit executable is the check, enough
+/// against a recycled pid because the pid comes from this home's hub.json.
+#[cfg(windows)]
+fn is_hub(pid: u64) -> bool {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_ascii_lowercase());
+    let ours = std::env::current_exe().ok().and_then(|p| name(&p));
+    platform::image(pid).is_some_and(|image| ours.is_some() && name(&image) == ours)
+}
+
+/// Stops each hub and waits for it to leave. Windows hubs read the stop marker before a forced fallback; their runs
+/// live in jobs of their own and survive for the next hub to finish.
 fn stop(pids: &[u64]) {
+    #[cfg(unix)]
     for &pid in pids {
-        // SAFETY: a plain SIGTERM to a hub's own pid.
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        platform::terminate(pid);
     }
     let started = Instant::now();
-    while pids.iter().any(|&p| alive(p)) && started.elapsed() < Duration::from_secs(3) {
+    let wait = Duration::from_secs(if cfg!(windows) { 6 } else { 3 });
+    while pids.iter().any(|&p| alive(p)) && started.elapsed() < wait {
         std::thread::sleep(Duration::from_millis(50));
+    }
+    #[cfg(windows)]
+    for &pid in pids.iter().filter(|&&pid| alive(pid) && is_hub(pid)) {
+        platform::kill(pid);
     }
 }
 
@@ -206,6 +231,19 @@ fn stop(pids: &[u64]) {
 pub fn hub_stop() {
     let _ = std::fs::write(cockpit_core::hub::stopped_file(), b"");
     stop(&hubs());
+}
+
+/// Prints a view as the hub builds it now, as JSON, and how long the round trip took on stderr; `args` is JSON.
+pub fn hub_view(args: &[String]) {
+    let Some(name) = args.first() else {
+        eprintln!("usage: cockpit hub view <name> [<args-json>]");
+        std::process::exit(2);
+    };
+    let view_args: Value = args.get(1).and_then(|a| serde_json::from_str(a).ok()).unwrap_or(Value::Null);
+    let started = std::time::Instant::now();
+    let answer = cockpit_core::hub::request(&json!({"op": "view", "name": name, "args": view_args}), Duration::from_secs(30)).unwrap_or_default();
+    eprintln!("{name}: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    println!("{}", answer.get("value").cloned().unwrap_or(Value::Null));
 }
 
 /// Prints the args of every drawn copy of a view, as JSON: `[]` when none is, or no hub runs.
@@ -223,10 +261,17 @@ const USAGE: &str = "The Herdr app half of cockpit.
                                                   (HERDR_APP_HOME, else ~/.config/herdr-app); --watch keeps copying
                                                   what changes in the checkout, for working on them (Herdr loads no
                                                   mod through a symlink: its icons would not show)
+    cockpit app do <command> <json>               a Herdr app command, returning what it made
     cockpit app uninstall                         takes the layouts, the mod and cockpit.json out again (keys and themes stay)";
 
 pub fn main(args: &[String]) {
     match args.first().map(String::as_str) {
+        Some("do") => {
+            let [_, command, body] = args else { fail(USAGE) };
+            let body: Value = serde_json::from_str(body).unwrap_or_else(|e| fail(&format!("cockpit app do: invalid JSON: {e}")));
+            let answer = frontend::app_do(command, &body).unwrap_or_else(|| fail("cockpit app do: Herdr app did not answer"));
+            println!("{answer}");
+        }
         Some("install") => {
             let from = args.iter().position(|a| a == "--from").and_then(|i| args.get(i + 1)).map(PathBuf::from).unwrap_or_else(source);
             let from = std::fs::canonicalize(&from).unwrap_or(from);
@@ -296,7 +341,7 @@ fn watch(from: &Path, home: &Path) {
 }
 
 /// The checkout's app/ folder beside the herdr plugin folder, else the one the release packs beside this binary.
-fn source() -> PathBuf {
+pub(crate) fn source() -> PathBuf {
     // Through the ~/.config/cockpit/herdr link, the checkout's app/ is beside the folder the link names.
     let herdr = files::herdr_dir();
     let herdr = std::fs::canonicalize(&herdr).unwrap_or(herdr);
@@ -322,7 +367,22 @@ fn place(from: &Path, to: &Path, link: bool) -> std::io::Result<()> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    if link { std::os::unix::fs::symlink(from, to) } else { std::fs::copy(from, to).map(|_| ()) }
+    #[cfg(unix)]
+    {
+        if link { platform::link_dir(from, to) } else { std::fs::copy(from, to).map(|_| ()) }
+    }
+    #[cfg(windows)]
+    {
+        if link && from.is_dir() {
+            platform::link_dir(from, to)
+        } else if link {
+            // A hard link needs no privilege and follows edits made in place; it goes stale when the source is replaced by a
+            // new file (as git does), and across volumes it fails: then a copy stands in.
+            std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()))
+        } else {
+            std::fs::copy(from, to).map(|_| ())
+        }
+    }
 }
 
 /// Every file under a folder, folders followed, as paths relative to it.
@@ -343,11 +403,24 @@ fn install_env(vars: impl Iterator<Item = (String, String)>) -> Map<String, Valu
 }
 
 pub fn install(from: &Path, home: &Path, link: bool) -> Result<Vec<String>, String> {
+    install_with(from, home, link, &platform::shell())
+}
+
+/// `install` with the shell whose folder holds the unix tools the mod runs on Windows.
+fn install_with(from: &Path, home: &Path, link: bool, shell: &Path) -> Result<Vec<String>, String> {
     if !from.join("mods/cockpit/main.js").exists() {
         return Err(format!("no cockpit mod in {}: pass --from <the checkout's app folder>", from.display()));
     }
     let mut lines = Vec::new();
     let err = |e: std::io::Error| e.to_string();
+    // Resolved before anything is copied, so a failed install leaves the home as it was.
+    let unixbin = if cfg!(windows) {
+        // The mod's exec() takes no environment and resolves bare names through the app's PATH, which a stock Git for Windows does not extend.
+        let missing = || format!("no env.exe beside {}: install Git for Windows, or set COCKPIT_SH to its sh.exe", shell.display());
+        Some(unix_bin(shell).ok_or_else(missing)?)
+    } else {
+        None
+    };
     let mut layouts = Vec::new();
     tree(&from.join("layouts"), Path::new(""), &mut layouts);
     for rel in &layouts {
@@ -391,25 +464,62 @@ pub fn install(from: &Path, home: &Path, link: bool) -> Result<Vec<String>, Stri
     ));
     let exe = std::env::current_exe().map_err(err)?;
     let env = install_env(std::env::vars());
-    let info = json!({"bin": exe, "cache": files::cache(), "home": files::home(), "version": env!("CARGO_PKG_VERSION"), "env": env});
-    files::write(&home.join("cockpit.json"), &info).map_err(err)?;
-    let (keys, skipped) = merge_keys(&files::load(&home.join("keys.json")).unwrap_or(json!({})), &files::load(&from.join("keys.json")).unwrap_or(json!({})));
-    files::write(&home.join("keys.json"), &keys).map_err(err)?;
-    for (section, key, theirs) in skipped {
-        lines.push(format!("kept your {key} in {section} ({theirs}): bind a cockpit key there yourself if you want one"));
+    let mut info = json!({"bin": exe, "cache": files::cache(), "home": files::home(), "version": env!("CARGO_PKG_VERSION"), "env": env});
+    if let Some(unixbin) = &unixbin {
+        info["unixbin"] = json!(unixbin);
     }
+    files::write(&home.join("cockpit.json"), &info).map_err(err)?;
+    lines.extend(bind_keys(from, home, pc_keymap(&files::config()))?);
     Ok(lines)
+}
+
+/// Whether cockpit binds its PC keymap (keys.pc.json, Ctrl where the Mac's has ⌘): as the `keyboard` option says, else
+/// on every platform but macOS, where the Windows (Super) key belongs to the desktop.
+pub fn pc_keymap(config: &Value) -> bool {
+    match config["keyboard"].as_str() {
+        Some("mac") => false,
+        Some("pc") => true,
+        _ => !cfg!(target_os = "macos"),
+    }
+}
+
+/// Binds cockpit's keymap for the keyboard in the Herdr home's keys.json: `from`'s keys.json (a Mac's) or keys.pc.json,
+/// the other one's bindings taken out where they still read as cockpit wrote them. A checkout without keys.pc.json binds
+/// the Mac's. The lines name the person's own keys that stayed.
+pub fn bind_keys(from: &Path, home: &Path, pc: bool) -> Result<Vec<String>, String> {
+    let load = |name: &str| files::load(&from.join(name));
+    let (ours, other) = match (pc, load("keys.json"), load("keys.pc.json")) {
+        (true, mac, Some(pc)) => (pc, mac.unwrap_or(json!({}))),
+        (_, mac, pc) => (mac.unwrap_or(json!({})), pc.unwrap_or(json!({}))),
+    };
+    let (keys, skipped) = merge_keys(&files::load(&home.join("keys.json")).unwrap_or(json!({})), &ours, &other);
+    files::write(&home.join("keys.json"), &keys).map_err(|e| e.to_string())?;
+    Ok(skipped
+        .into_iter()
+        .map(|(section, key, theirs)| format!("kept your {key} in {section} ({theirs}): bind a cockpit key there yourself if you want one"))
+        .collect())
 }
 
 /// Bindings cockpit replaced, as (section, key, command): an install takes out exactly these, so their key takes what
 /// cockpit binds there now, and a key the person bound themselves stays theirs.
 const RETIRED: &[(&str, &str, &str)] = &[("layout:cockpit-chat", "escape", "cockpit.stop"), ("layout:cockpit-chat", "shift-tab", "cockpit.mode")];
+/// The folder holding `env.exe`: beside `shell`, or in `usr/bin` of the Git folder when the shell is its `bin/sh.exe`.
+fn unix_bin(shell: &Path) -> Option<PathBuf> {
+    let dir = shell.parent()?;
+    [dir.to_path_buf(), dir.join("../usr/bin")].into_iter().find(|d| d.join("env.exe").is_file())
+}
 
 /// The person's keys with cockpit's added; a key they already bind to something else stays theirs: (section, key,
-/// their action) for each. A binding cockpit replaced (`RETIRED`) goes first.
-pub fn merge_keys(theirs: &Value, ours: &Value) -> (Value, Vec<(String, String, String)>) {
+/// their action) for each. A binding cockpit replaced (`RETIRED`) goes first, and so does each binding of `other` (the
+/// keymap for the other keyboard) that still reads as cockpit wrote it.
+pub fn merge_keys(theirs: &Value, ours: &Value, other: &Value) -> (Value, Vec<(String, String, String)>) {
     let mut merged = theirs.as_object().cloned().unwrap_or_default();
     let mut skipped = Vec::new();
+    for (section, keys) in other.as_object().into_iter().flatten() {
+        if let Some(into) = merged.get_mut(section).and_then(Value::as_object_mut) {
+            into.retain(|key, action| keys.get(key) != Some(action));
+        }
+    }
     for (section, keys) in ours.as_object().into_iter().flatten() {
         let into = merged.entry(section.clone()).or_insert_with(|| Value::Object(Map::new()));
         let Some(into) = into.as_object_mut() else { continue };
@@ -432,13 +542,48 @@ mod tests {
     fn keys_merge_without_taking_the_persons() {
         let theirs = json!({"global": {"cmd-k": "app.palette", "ctrl-shift-t": "tab.new"}});
         let ours = json!({"global": {"cmd-k": "cockpit.palette", "cmd-1": "cockpit.inbox"}, "mod:cockpit": {"/": "cockpit.filter"}});
-        let (merged, skipped) = merge_keys(&theirs, &ours);
+        let (merged, skipped) = merge_keys(&theirs, &ours, &json!({}));
         assert_eq!(merged["global"]["cmd-k"], "app.palette");
         assert_eq!(merged["global"]["cmd-1"], "cockpit.inbox");
         assert_eq!(merged["mod:cockpit"]["/"], "cockpit.filter");
         assert_eq!(skipped, [("global".to_string(), "cmd-k".to_string(), "app.palette".to_string())]);
-        let (again, none) = merge_keys(&merged, &ours);
+        let (again, none) = merge_keys(&merged, &ours, &json!({}));
         assert_eq!((again, none.len()), (merged, 1));
+    }
+
+    #[test]
+    fn the_other_keyboards_keymap_goes_where_cockpit_wrote_it_and_the_persons_keys_stay() {
+        let theirs = json!({"layout:cockpit": {"cmd-shift-p": "cockpit.palette", "cmd-j": "my.own", "ctrl-x": "app.palette"}});
+        let mac = json!({"layout:cockpit": {"cmd-shift-p": "cockpit.palette", "cmd-j": "cockpit.next-waiting"}});
+        let pc = json!({"layout:cockpit": {"ctrl-shift-p": "cockpit.palette", "ctrl-shift-j": "cockpit.next-waiting"}});
+        let (merged, skipped) = merge_keys(&theirs, &pc, &mac);
+        assert_eq!(
+            merged["layout:cockpit"],
+            json!({"ctrl-shift-p": "cockpit.palette", "ctrl-shift-j": "cockpit.next-waiting", "cmd-j": "my.own", "ctrl-x": "app.palette"})
+        );
+        assert!(skipped.is_empty());
+        let (back, _) = merge_keys(&merged, &mac, &pc);
+        assert_eq!(back["layout:cockpit"], json!({"cmd-shift-p": "cockpit.palette", "cmd-j": "my.own", "ctrl-x": "app.palette"}));
+    }
+
+    #[test]
+    fn the_keymap_follows_the_keyboard_option_else_the_platform() {
+        assert!(pc_keymap(&json!({"keyboard": "pc"})));
+        assert!(!pc_keymap(&json!({"keyboard": "mac"})));
+        assert_eq!(pc_keymap(&json!({"keyboard": "auto"})), !cfg!(target_os = "macos"));
+        assert_eq!(pc_keymap(&json!({})), !cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn a_checkout_without_a_pc_keymap_binds_the_macs() {
+        let from = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(from.path().join("keys.json"), r#"{"layout:cockpit": {"cmd-p": "cockpit.goto"}}"#).unwrap();
+        bind_keys(from.path(), home.path(), true).unwrap();
+        assert_eq!(files::load(&home.path().join("keys.json")).unwrap()["layout:cockpit"]["cmd-p"], "cockpit.goto");
+        std::fs::write(from.path().join("keys.pc.json"), r#"{"layout:cockpit": {"ctrl-shift-g": "cockpit.goto"}}"#).unwrap();
+        bind_keys(from.path(), home.path(), true).unwrap();
+        assert_eq!(files::load(&home.path().join("keys.json")).unwrap()["layout:cockpit"], json!({"ctrl-shift-g": "cockpit.goto"}));
     }
 
     #[test]
@@ -448,7 +593,7 @@ mod tests {
             "cmd-u": "cockpit.go:mail", "ctrl-x": "app.palette", "cmd-shift-p": "cockpit.palette"},
             "layout:cockpit": {"escape": "cockpit.stop"}});
         let ours = json!({"layout:cockpit-chat": {"escape": "cockpit.chat:stop", "shift-tab": "cockpit.chat:mode", "cmd-shift-p": "cockpit.palette"}});
-        let (merged, skipped) = merge_keys(&theirs, &ours);
+        let (merged, skipped) = merge_keys(&theirs, &ours, &json!({}));
         let chat = &merged["layout:cockpit-chat"];
         assert_eq!((chat["escape"].as_str(), chat["shift-tab"].as_str()), (Some("cockpit.chat:stop"), Some("cockpit.chat:mode")));
         assert_eq!(chat["ctrl-."], "cockpit.stop", "a key the person bound themselves stays, whatever it runs");
@@ -462,6 +607,40 @@ mod tests {
         let vars = [("COCKPIT_HUB_FEED", "off"), ("COCKPIT_TEST_KEYS", "1"), ("COCKPIT_FRONTEND", "app"), ("HOME", "/h")];
         let env = install_env(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         assert_eq!(Value::Object(env), json!({"COCKPIT_HUB_FEED": "off"}));
+    }
+
+    #[test]
+    fn the_unix_tools_folder_is_the_shells_when_env_is_beside_it() {
+        let dir = std::env::temp_dir().join(format!("cockpit-unixbin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(unix_bin(&dir.join("sh.exe")), None);
+        std::fs::write(dir.join("env.exe"), "").unwrap();
+        assert_eq!(unix_bin(&dir.join("sh.exe")), Some(dir.clone()));
+        let git = dir.join("git");
+        std::fs::create_dir_all(git.join("bin")).unwrap();
+        std::fs::create_dir_all(git.join("usr/bin")).unwrap();
+        assert_eq!(unix_bin(&git.join("bin/sh.exe")), None);
+        std::fs::write(git.join("usr/bin/env.exe"), "").unwrap();
+        assert_eq!(unix_bin(&git.join("bin/sh.exe")), Some(git.join("bin/../usr/bin")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_linked_file_follows_edits_to_its_source_in_place() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from.json"), dir.path().join("deep/to.json"));
+        std::fs::write(&from, "one").unwrap();
+        place(&from, &to, true).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&from).unwrap().write_all(b"+two").unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "one+two");
+        // A source replaced by a new file leaves the link on the old content; placing again links the new one.
+        std::fs::remove_file(&from).unwrap();
+        std::fs::write(&from, "three").unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "one+two");
+        place(&from, &to, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "three");
     }
 
     #[test]
@@ -494,5 +673,13 @@ mod tests {
         install(from.path(), home.path(), false).unwrap();
         assert!(!std::fs::symlink_metadata(home.path().join("mods/cockpit/ui.js")).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(home.path().join("themes/cockpit-chat.json")).unwrap(), "mine");
+
+        #[cfg(windows)]
+        {
+            let fresh = tempfile::tempdir().unwrap();
+            let failed = install_with(from.path(), fresh.path(), false, &fresh.path().join("nosh/sh.exe"));
+            assert!(failed.unwrap_err().contains("no env.exe"));
+            assert_eq!(std::fs::read_dir(fresh.path()).unwrap().count(), 0, "a failed install leaves the home untouched");
+        }
     }
 }

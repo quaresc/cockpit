@@ -94,6 +94,29 @@ pub fn json(sources: &[Source], now: u64) -> Value {
     )
 }
 
+/// Whether a view's value differs from the one sent last by more than the time its `sources` were built at. That time
+/// moves on every build, so alone it is no news: the window counts on from the one it holds.
+pub fn moved(value: &Value, last: &Value) -> bool {
+    let (Value::Object(value), Value::Object(last)) = (value, last) else { return value != last };
+    value.len() != last.len()
+        || value.iter().any(|(key, field)| match last.get(key) {
+            Some(was) if key == "sources" => !same_sources(field, was),
+            Some(was) => field != was,
+            None => true,
+        })
+}
+
+fn same_sources(sources: &Value, last: &Value) -> bool {
+    let (Value::Array(sources), Value::Array(last)) = (sources, last) else { return sources == last };
+    sources.len() == last.len()
+        && sources.iter().zip(last).all(|(source, was)| match (source, was) {
+            (Value::Object(source), Value::Object(was)) => {
+                source.len() == was.len() && source.iter().all(|(key, field)| key == "now" && was.contains_key(key) || was.get(key) == Some(field))
+            }
+            _ => source == was,
+        })
+}
+
 /// How loud a chip is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -422,6 +445,16 @@ mod tests {
         assert!(covers(&shown, "GitHub: HTTP 502"));
         assert!(!covers(&shown, "Linear: HTTP 401: token refused"), "a source the config stopped reading keeps its line");
         assert!(!covers(&shown, "Previews failed"));
+    }
+
+    #[test]
+    fn a_later_build_of_the_same_sources_has_not_moved() {
+        let view = |now, count| json!({"count": count, "sources": json(&acme(), now)});
+        assert!(!moved(&view(NOW + 400, 1), &view(NOW, 1)), "only the build's time differs");
+        assert!(moved(&view(NOW + 400, 2), &view(NOW, 1)), "another field moved");
+        assert!(moved(&view(NOW + 400 * MIN, 1), &view(NOW, 1)), "a source went stale");
+        assert!(moved(&json!({"sources": json(&acme()[..1], NOW)}), &view(NOW, 1)), "a field and a source fewer");
+        assert!(moved(&json!(NOW + 400), &json!(NOW)), "a value that is no object is compared whole");
     }
 
     #[test]

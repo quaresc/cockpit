@@ -2,6 +2,7 @@
 //! and the fix. `--json` gives the same checks as data (each with an id, its category and its fix), the steps of
 //! getting started they make, and what each agent can do, and keeps it in the cache for the apps.
 
+use cockpit_core::platform;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -74,11 +75,18 @@ impl Reported {
     }
 }
 
-fn report(status: &'static str, id: &str, line: &str) -> Reported {
-    let (message, label) = match line.split_once(" → ") {
-        Some((message, label)) => (message, Some(label)),
+/// A line's message and the fix after its arrow, when it has one: the first arrow outside a quoted name, since a name
+/// (a session's tab) can hold an arrow of its own.
+fn split_fix(line: &str) -> (&str, Option<&str>) {
+    let outside = line.match_indices(" → ").find(|(at, _)| line[..*at].matches('"').count().is_multiple_of(2));
+    match outside {
+        Some((at, arrow)) => (&line[..at], Some(&line[at + arrow.len()..])),
         None => (line, None),
-    };
+    }
+}
+
+fn report(status: &'static str, id: &str, line: &str) -> Reported {
+    let (message, label) = split_fix(line);
     checks().push(Check { id: id.to_string(), status, message: message.to_string(), fix: label.map(|l| json!({"label": l})) });
     let shown = match status {
         "pass" => ALL.load(Atomic::Relaxed),
@@ -120,6 +128,11 @@ fn verdict() {
         let found = format!("{}, {}", count(fail, "failure"), count(warn, "warning"));
         println!("\n{found}{}", if ALL.load(Atomic::Relaxed) { String::new() } else { format!("; {} passed, cockpit doctor --all lists them", ok) });
     }
+}
+
+/// Whether a herdr-core config.toml turns on `restore_screen`.
+fn restores_screen(toml: &str) -> bool {
+    toml.parse::<toml_edit::DocumentMut>().ok().and_then(|d| d.get("restore_screen").and_then(toml_edit::Item::as_bool)).unwrap_or(false)
 }
 
 /// What the checks read and run with.
@@ -180,6 +193,7 @@ pub fn main(args: &[String]) {
     doctor.spaces();
     doctor.notifications();
     doctor.terminal_browser();
+    doctor.chromium_browser();
     doctor.connectors();
     if as_json {
         let report = doctor.report(&checks());
@@ -331,11 +345,21 @@ fn print_agents() {
 impl Doctor {
     fn new() -> Self {
         let home = files::home();
+        #[cfg(unix)]
         let path = format!("/opt/homebrew/bin:/usr/local/bin:{0}/.local/bin:{0}/.claude/local:{1}", home.display(), std::env::var("PATH").unwrap_or_default());
+        #[cfg(windows)]
+        let path = {
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            let dirs = [home.join(".local/bin"), home.join(".claude/local")].into_iter().chain(std::env::split_paths(&inherited));
+            std::env::join_paths(dirs).unwrap_or(inherited).to_string_lossy().into_owned()
+        };
         let herdr_dir = files::herdr_dir();
         let root = herdr_dir.canonicalize().unwrap_or(herdr_dir);
+        // canonicalize gives Windows paths a `\\?\` prefix that no registry or command line uses.
+        #[cfg(windows)]
+        let root = root.to_string_lossy().strip_prefix("\\\\?\\").map_or(root.clone(), PathBuf::from);
         let link = files::config_dir().join("herdr");
-        let plugins = load(&home.join(".config/herdr/plugins.json")).unwrap_or(Value::Null);
+        let plugins = if cfg!(windows) { Value::Null } else { load(&home.join(".config/herdr/plugins.json")).unwrap_or(Value::Null) };
         let registered = values(&plugins).filter(|p| p["plugin_id"] == "cockpit").map(|p| raw(&p["plugin_root"])).collect::<Vec<_>>().join("\n");
         // herdr installs each update in a new folder: only the folder its registry names moves the link.
         if registered == root.to_string_lossy() && readlink(&link) != registered {
@@ -345,7 +369,7 @@ impl Doctor {
             if std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
                 let _ = std::fs::remove_file(&link);
             }
-            let _ = std::os::unix::fs::symlink(&root, &link);
+            let _ = platform::link_dir(&root, &link);
         }
         let config_path = files::config_dir().join("config.json");
         let resolved = files::cache().join("config.json");
@@ -367,7 +391,7 @@ impl Doctor {
             has_herdr: false,
             app: None,
         };
-        doctor.has_herdr = !doctor.output(&[&doctor.herdr, "--version"]).is_empty();
+        doctor.has_herdr = cfg!(not(windows)) && !doctor.output(&[&doctor.herdr, "--version"]).is_empty();
         doctor.app = doctor.which("herdr-app");
         doctor
     }
@@ -376,9 +400,10 @@ impl Doctor {
         self.settings.as_ref().unwrap_or(&Value::Null)
     }
 
-    /// `sh <the link>/<name>`, the link quoted as a shell reads it.
+    /// A script command with its directory quoted as a shell reads it.
     fn script(&self, name: &str) -> String {
-        format!("sh {}/{name}", quote(&self.link.to_string_lossy()))
+        let dir = if cfg!(windows) { &self.root } else { &self.link };
+        format!("sh {}/{name}", quote(&dir.to_string_lossy()))
     }
 
     /// `--json`: the checks, the steps of getting started they make and the agents.
@@ -411,12 +436,25 @@ impl Doctor {
         serde_json::from_str(&self.output(&argv)).unwrap_or(Value::Null)
     }
 
+    #[cfg(unix)]
     fn running(&self, pattern: &str) -> bool {
         self.succeeds(&["pgrep", "-f", pattern])
     }
 
+    /// Windows has no command lines to match (no pgrep, and none without WMI). The hub is the process hub.json names; the
+    /// space apps and their supervisors are the herdr TUI's, so nothing runs them there.
+    #[cfg(windows)]
+    fn running(&self, pattern: &str) -> bool {
+        pattern.ends_with("cockpit hub$") && !crate::gui::hubs().is_empty()
+    }
+
     /// The first executable of that name on the doctor's PATH.
     fn which(&self, name: &str) -> Option<PathBuf> {
+        #[cfg(windows)]
+        {
+            platform::which(name)
+        }
+        #[cfg(unix)]
         self.path.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(name)).find(|p| proc::executable(p))
     }
 
@@ -457,17 +495,20 @@ impl Doctor {
         let root = quote(&self.root.to_string_lossy());
         let mut dir = self.root.join("bin");
         let dev = self.root.join("tui/target/release");
-        if !proc::executable(&dir.join("cockpit")) && proc::executable(&dev.join("cockpit")) {
+        if !proc::executable(&dir.join(platform::exe_name("cockpit"))) && proc::executable(&dev.join(platform::exe_name("cockpit"))) {
             dir = dev;
         }
         let toml = std::fs::read_to_string(self.root.join("herdr-plugin.toml")).unwrap_or_default();
         let want = toml.lines().filter_map(|l| l.strip_prefix("version = \"")?.strip_suffix('"')).collect::<Vec<_>>().join("\n");
         let have = std::fs::read_to_string(dir.join(".version")).unwrap_or_default().trim_end_matches('\n').to_string();
-        let binary = dir.join("cockpit");
+        let binary = dir.join(platform::exe_name("cockpit"));
         let runs = self.output(&[&binary.to_string_lossy(), "--version"]);
         if !proc::executable(&binary) {
+            #[cfg(unix)]
             fail("tools.binary", &format!("cockpit binary missing, the spaces stay empty → sh {root}/fetch-apps.sh, or cargo build --release in {root}/tui"))
                 .run(format!("sh {root}/fetch-apps.sh"));
+            #[cfg(windows)]
+            fail("tools.binary", &format!("cockpit binary missing → cargo build --release in {root}/tui (no release is published for Windows yet)"));
         } else if dir == self.root.join("bin") && have != want {
             let have = if have.is_empty() { "an unknown version" } else { &have };
             warn(
@@ -499,7 +540,9 @@ impl Doctor {
             warn("tools.hub", "the hub was stopped: run cockpit hub start → cockpit hub start").run("cockpit hub start");
             return;
         }
-        if !self.running(&format!("cockpit ({}) cockpit-space", cockpit_core::SPACE_APPS.join("|"))) {
+        #[cfg(windows)]
+        let binary = std::env::current_exe().unwrap_or_else(|_| binary.to_path_buf());
+        if !self.running(&format!("cockpit ({}) cockpit-space", cockpit_core::SPACE_APPS.join("|"))) && !(cfg!(windows) && self.running("(^|/)cockpit hub$")) {
             return;
         }
         if !self.running("(^|/)cockpit hub$") {
@@ -507,7 +550,10 @@ impl Doctor {
         } else if self.succeeds(&[&binary.to_string_lossy(), "hub", "ping"]) {
             ok("tools.hub", "hub answers");
         } else {
+            #[cfg(unix)]
             fail("tools.hub", "hub not answering → pkill -f '(^|/)cockpit hub$'; the apps start a new one").run("pkill -f '(^|/)cockpit hub$'");
+            #[cfg(windows)]
+            fail("tools.hub", "hub not answering → cockpit hub stop; the apps start a new one").run("cockpit hub stop");
         }
     }
 
@@ -522,11 +568,14 @@ impl Doctor {
     /// The `cockpit` a shell runs, which has to go through the link: an update installs in a new folder and prunes the
     /// one a link named.
     fn binary_link(&self) {
+        if cfg!(windows) {
+            return;
+        }
         let bin = files::home().join(".local/bin/cockpit");
         if std::fs::symlink_metadata(&bin).is_err() {
             return;
         }
-        let through = self.link.join("bin/cockpit");
+        let through = self.link.join("bin").join(platform::exe_name("cockpit"));
         let fix = format!("→ {LINK_BIN}");
         match (bin.canonicalize(), through.canonicalize()) {
             (Ok(linked), Ok(current)) if linked == current => ok("install.bin_link", "link ~/.local/bin/cockpit is current"),
@@ -538,6 +587,15 @@ impl Doctor {
     }
 
     fn folders(&self) {
+        if cfg!(windows) {
+            ok("install.plugin", "Legacy herdr TUI plugin: not applicable to the Windows app");
+            if self.root.join("cockpit.sh").is_file() {
+                ok("install.link", "Windows app scripts are installed");
+            } else {
+                fail("install.link", "Windows app scripts are missing; repair the Windows port installation");
+            }
+            return;
+        }
         let registered = &self.registered;
         let at = quote(registered);
         if !self.has_herdr {
@@ -669,6 +727,31 @@ impl Doctor {
             .run(fix.clone()),
             None => warn("app.mod", "Herdr app: herdr-app check did not answer"),
         };
+        self.restore_screen();
+    }
+
+    /// herdr-core 0.1.21 and later can show a terminal's last screen above its new shell after a reboot, when its
+    /// config.toml asks: beside cockpit's Resume, it shows where each agent was.
+    fn restore_screen(&self) {
+        let said = self.output(&[&cockpit_core::frontend::program("hc", "HC_BIN"), "--version"]);
+        let Some(version) = said.split_whitespace().nth(1) else { return };
+        if !cockpit_core::options::is_newer(version, "0.1.20") {
+            return;
+        }
+        #[cfg(windows)]
+        let dir = std::env::var_os("APPDATA").filter(|p| !p.is_empty()).map(PathBuf::from);
+        #[cfg(unix)]
+        let dir = Some(std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| files::home().join(".config")));
+        let Some(dir) = dir else { return };
+        let path = dir.join("herdr-core/config.toml");
+        if restores_screen(&std::fs::read_to_string(&path).unwrap_or_default()) {
+            ok("app.restoreScreen", "herdr-core shows each terminal's last screen after a reboot");
+        } else {
+            ok(
+                "app.restoreScreen",
+                &format!("herdr-core can show each terminal's last screen after a reboot → set restore_screen = true in {}", path.display()),
+            );
+        }
     }
 
     /// Each Claude session in a Herdr app terminal should beat with the installed version, as `app:<terminal>`.
@@ -706,7 +789,10 @@ impl Doctor {
 
     /// The Claude plugin's installed version, empty when it is not installed (a failure when Claude is the default agent).
     fn claude_plugin(&self, is_default: bool) -> String {
-        let listed = self.output(&["claude", "plugin", "list"]);
+        // Asked of the Claude Code cockpit starts (`agents.commands.claude.bin`, `COCKPIT_CLAUDE`): a wrapper there may
+        // pick its own CLAUDE_CONFIG_DIR, which the Herdr app's environment does not carry.
+        let bin = cockpit_core::agent::get("claude").map_or_else(|| "claude".to_string(), |a| a.path());
+        let listed = self.output(&[bin.as_str(), "plugin", "list"]);
         let mut found = false;
         let mut installed = String::new();
         for line in listed.lines() {
@@ -729,9 +815,20 @@ impl Doctor {
         let update = load(&self.cache.join("update.json")).unwrap_or(Value::Null);
         let latest = if truthy(&update["latest"]) { raw(&update["latest"]) } else { String::new() };
         if !latest.is_empty() && !installed.is_empty() && latest != installed && newest(&latest, &installed) == latest {
-            warn("claude.update", &format!("cockpit {latest} is published → {}", self.script("update.sh"))).run(self.script("update.sh"));
+            self.update_available(&latest);
         }
         installed
+    }
+
+    fn update_available(&self, latest: &str) {
+        if cfg!(windows) {
+            warn(
+                "claude.update",
+                &format!("Upstream cockpit {latest} is available; this Windows build requires a separate port. Automatic update unavailable."),
+            );
+        } else {
+            warn("claude.update", &format!("cockpit {latest} is published → {}", self.script("update.sh"))).run(self.script("update.sh"));
+        }
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -876,8 +973,9 @@ impl Doctor {
             return;
         }
         let listed = self.herdr_json(&["workspace", "list"]);
-        // The Herdr app alone runs no herdr server: the pinned spaces are the herdr TUI's, checked while it runs.
-        if listed["error"]["code"] == "server_not_running" {
+        // The Herdr app alone runs no herdr server, so herdr lists no workspaces: the pinned spaces are the herdr TUI's,
+        // checked while it runs.
+        if !listed["result"]["workspaces"].is_array() {
             ok("spaces", "herdr is not running: its pinned spaces are checked while it runs");
             return;
         }
@@ -925,6 +1023,10 @@ impl Doctor {
 
     fn notifications(&self) {
         if self.settings.is_none() || !is_true(or(&self.set()["notifications"], &Value::Bool(true))) {
+            return;
+        }
+        if cfg!(windows) {
+            ok("notifications.allowed", "Notifications use Herdr app toasts; native Windows notifications are unavailable");
             return;
         }
         let build = format!("{}/notifier/build.sh", self.root.display());
@@ -1062,6 +1164,72 @@ impl Doctor {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+    // The Chromium side browser, when config.json asks for it: cockpit's own window, in the Herdr app on macOS
+
+    fn chromium_browser(&self) {
+        use cockpit_core::{browser, options};
+
+        use crate::browser::install;
+        let config = self.config.as_ref().unwrap_or(&Value::Null);
+        if config["sideBrowser"] != options::CHROMIUM {
+            return;
+        }
+        if !options::CHROMIUM_HERE {
+            warn("browser.engine", &format!("{} → cockpit options set sideBrowser terminal-browser", browser::MAC_ONLY))
+                .run("cockpit options set sideBrowser terminal-browser");
+            return;
+        }
+        ok("browser.engine", "the side browser is cockpit's Chromium window, docked in the Herdr app (herdr's panes keep terminal-browser)");
+        let pins = match install::pins() {
+            Ok(pins) => pins,
+            Err(why) => {
+                fail("browser.chromium.installed", &format!("the Chromium side browser's files are not where cockpit looks: {why}"));
+                return;
+            }
+        };
+        let (electron, agent) = install::installed(&pins);
+        if electron {
+            ok("browser.chromium.installed", &format!("Electron {} for the Chromium side browser", pins.electron.version));
+        } else {
+            fail(
+                "browser.chromium.installed",
+                &format!("Electron {} is not installed: pages open in the default browser → cockpit browser install", pins.electron.version),
+            )
+            .run("cockpit browser install");
+        }
+        if agent {
+            ok("browser.chromium.agent", &format!("agent-browser {} drives its pages", pins.agent.version));
+        } else {
+            fail(
+                "browser.chromium.agent",
+                &format!("agent-browser {} is not installed: agents cannot drive its pages → cockpit browser install", pins.agent.version),
+            )
+            .run("cockpit browser install");
+        }
+        let Ok(status) = browser::request(&serde_json::json!({"op": "status"}), std::time::Duration::from_secs(3)) else {
+            ok("browser.chromium.running", "not running: the next page an agent opens starts it");
+            return;
+        };
+        let tabs: u64 = status["browsers"].as_array().into_iter().flatten().map(|w| w["tabs"].as_u64().unwrap_or(0)).sum();
+        let how = if status["docked"] == true { "docked" } else { "in a window of its own" };
+        ok("browser.chromium.running", &format!("running {how}: {tabs} tabs, Chromium {}", status["versions"]["chrome"].as_str().unwrap_or("?")));
+        // Agents' tools reach the pages through Chromium's debugging port: it must listen on this machine only.
+        let port = status["port"].as_u64().unwrap_or(0);
+        let listening = self.output(&["lsof", "-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN"]);
+        let open =
+            listening.lines().skip(1).filter_map(|l| l.split_whitespace().rev().nth(1)).any(|at| !(at.starts_with("127.0.0.1:") || at.starts_with("[::1]:")));
+        if port == 0 || open {
+            warn(
+                "browser.chromium.port",
+                "the Chromium side browser's debugging port is not bound to this machine alone → cockpit browser quit, then open a page again",
+            )
+            .run("cockpit browser quit");
+        } else {
+            ok("browser.chromium.port", &format!("its debugging port {port} listens on this machine only"));
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // Connectors: their tools as /cockpit:setup mapped them, and the permission rules their background calls need
 
     fn connectors(&self) {
@@ -1163,7 +1331,8 @@ impl Doctor {
         let hub_mail = self.config.as_ref().is_some_and(|c| c["servers"][mail_server.as_str()].is_object());
         if is_true(or(&mail["enabled"], &Value::Bool(false))) && !mail_server.is_empty() && !hub_mail {
             let prefix = format!("mcp__{}", rule_name(&mail_server));
-            let mut tools: Vec<&str> = ["listInbox", "get", "archive", "markRead"].iter().filter_map(|v| mail["tools"][*v]["tool"].as_str()).collect();
+            let mut tools: Vec<&str> =
+                ["listInbox", "listUnread", "peek", "get", "archive", "markRead"].iter().filter_map(|v| mail["tools"][*v]["tool"].as_str()).collect();
             // One check per tool, however many verbs it serves.
             let mut seen = std::collections::HashSet::new();
             tools.retain(|t| seen.insert(*t));
@@ -1526,8 +1695,20 @@ mod tests {
         assert_eq!(max_by_at(&[]), None);
     }
 
+    #[test]
+    fn the_fix_follows_the_first_arrow_outside_a_quoted_name() {
+        assert_eq!(split_fix("gh not signed in → gh auth login"), ("gh not signed in", Some("gh auth login")));
+        assert_eq!(split_fix("config.json"), ("config.json", None));
+        // A session's tab can be named with an arrow: the name is quoted, and its arrow is the name's.
+        assert_eq!(split_fix("session \"api / feature → develop\" on cockpit 1.10.4"), ("session \"api / feature → develop\" on cockpit 1.10.4", None));
+        assert_eq!(
+            split_fix("session \"a → b\" (t1) runs no cockpit → /reload-plugins in it, or restart it"),
+            ("session \"a → b\" (t1) runs no cockpit", Some("/reload-plugins in it, or restart it"))
+        );
+    }
+
     fn check(id: &str, status: &'static str, line: &str) -> Check {
-        let (message, label) = line.split_once(" → ").map_or((line, None), |(m, l)| (m, Some(l)));
+        let (message, label) = split_fix(line);
         Check { id: id.into(), status, message: message.into(), fix: label.map(|l| json!({"label": l})) }
     }
 
@@ -1592,6 +1773,71 @@ mod tests {
 
     /// The checks list is global: tests that fill it run one at a time.
     static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[cfg(windows)]
+    fn windows_doctor(dir: &Path) -> Doctor {
+        Doctor {
+            root: dir.into(),
+            link: dir.join("missing-link"),
+            registered: String::new(),
+            cache: dir.into(),
+            settings: Some(json!({})),
+            settings_path: dir.join("config.json"),
+            config: None,
+            herdr: "herdr".into(),
+            path: String::new(),
+            now: 0,
+            has_herdr: true,
+            app: None,
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_app_skips_legacy_plugin_and_keeps_script_validation() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let doctor = windows_doctor(dir.path());
+        checks_reset();
+        doctor.folders();
+        doctor.binary_link();
+        let checks = taken();
+        assert_eq!(checks.len(), 2);
+        assert!(checks[0].message.contains("not applicable to the Windows app"));
+        assert_eq!(checks[1].status, "fail");
+        assert!(checks.iter().all(|c| c.fix.is_none() && !c.message.contains("ln -")));
+        assert_ne!(doctor.root, doctor.link);
+        std::fs::write(dir.path().join("cockpit.sh"), "").unwrap();
+        doctor.folders();
+        assert!(taken().iter().all(|c| c.status == "pass"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_upstream_update_has_no_automatic_fix() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        checks_reset();
+        windows_doctor(dir.path()).update_available("9.9.9");
+        let c = taken().pop().unwrap();
+        assert_eq!(c.status, "warn");
+        assert!(c.message.contains("Upstream cockpit 9.9.9") && c.message.contains("Automatic update unavailable."));
+        assert!(c.fix.is_none() && !c.message.contains("update.sh") && !c.message.contains('→'));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_notifications_need_no_linux_dependency() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        checks_reset();
+        windows_doctor(dir.path()).notifications();
+        let checks = taken();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, "pass");
+        assert!(checks[0].message.contains("Herdr app toasts"));
+        assert!(checks[0].fix.is_none());
+    }
 
     #[test]
     fn a_document_stamped_before_any_data_says_its_failure_not_an_age() {
@@ -1683,5 +1929,15 @@ mod tests {
         let tools = json!({"listMine": {"tool": "x"}, "get": {"tool": ""}, "listStates": {}});
         assert_eq!(unmapped(&tools, &["listMine", "get", "listStates", "setState"]), "get, listStates, setState");
         assert_eq!(unmapped(&Value::Null, &["a"]), "");
+    }
+
+    #[test]
+    fn restore_screen_is_read_from_the_core_config() {
+        assert!(restores_screen("restore_screen = true\n"));
+        assert!(restores_screen("draft_wait = 30\nrestore_screen = true\n[machines]\n"));
+        assert!(!restores_screen("restore_screen = false\n"));
+        assert!(!restores_screen("[other]\nrestore_screen = true\n"), "a key under a table is not the core's");
+        assert!(!restores_screen(""));
+        assert!(!restores_screen("not = [toml"));
     }
 }

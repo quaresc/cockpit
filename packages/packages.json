@@ -1,0 +1,54 @@
+{
+  "links": {
+    "mod": "cockpit-links",
+    "apps": ["status"],
+    "title": "Cockpit links",
+    "place": "bottom",
+    "size": 32,
+    "palette": []
+  },
+  "browser": {
+    "mod": "cockpit-browser",
+    "apps": ["web"],
+    "title": "Cockpit browser",
+    "place": "right",
+    "size": 640,
+    "focusable": true,
+    "link": true,
+    "palette": []
+  },
+  "show": {
+    "mod": "cockpit-show",
+    "apps": ["show"],
+    "title": "Cockpit show",
+    "place": "right",
+    "size": 520,
+    "focusable": true,
+    "palette": []
+  },
+  "review": {
+    "mod": "cockpit-review",
+    "apps": ["review"],
+    "title": "Cockpit review",
+    "place": "right",
+    "size": 520,
+    "focusable": true,
+    "palette": []
+  },
+  "hub": {
+    "mod": "cockpit-hub",
+    "apps": ["inbox", "monitor", "runbook", "routines", "todo", "mail", "meetings"],
+    "title": "Cockpit hub",
+    "place": "none",
+    "focusable": true,
+    "palette": [
+      { "title": "Inbox", "command": "tab.new", "args": { "mod": "cockpit-hub", "props": { "app": "inbox" } }, "group": "Cockpit", "words": "reviews prs ci tickets" },
+      { "title": "Monitor", "command": "tab.new", "args": { "mod": "cockpit-hub", "props": { "app": "monitor" } }, "group": "Cockpit", "words": "releases deploys rollout" },
+      { "title": "Runbook", "command": "tab.new", "args": { "mod": "cockpit-hub", "props": { "app": "runbook" } }, "group": "Cockpit", "words": "steps ship" },
+      { "title": "Routines", "command": "tab.new", "args": { "mod": "cockpit-hub", "props": { "app": "routines" } }, "group": "Cockpit", "words": "scheduled jobs" },
+      { "title": "To-do", "command": "tab.new", "args": { "mod": "cockpit-hub", "props": { "app": "todo" } }, "group": "Cockpit", "words": "tasks" },
+      { "title": "Mail", "command": "tab.new", "args": { "mod": "cockpit-hub", "props": { "app": "mail" } }, "group": "Cockpit", "words": "unread threads" },
+      { "title": "Meetings", "command": "tab.new", "args": { "mod": "cockpit-hub", "props": { "app": "meetings" } }, "group": "Cockpit", "words": "calendar brief join" }
+    ]
+  }
+}

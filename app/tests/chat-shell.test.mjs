@@ -4,7 +4,7 @@ import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 import { test } from "node:test";
 
 /** Cockpit Chat's top bar, its menus and its side panel's file, on a stand-in Herdr: 12 tabs in one space by default. */
-async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cockpit-chat", panelBody = "review", panelOpen = false, window = null, agents = null, live = [], focus = { tab: "t1", terminal: "t7" } } = {}) {
+async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cockpit-chat", panelBody = "review", panelOpen = false, window = null, agents = null, live = [], focus = { tab: "t1", terminal: "t7" }, platform = "macos" } = {}) {
   const calls = [], notices = [], overlays = [], acts = [];
   // Drawn elements as the calls made on them, so a test reads what a component drew.
   const element = () => {
@@ -30,7 +30,7 @@ async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cock
       setShared: (key, value) => state.set(key, value),
       notify: (n) => notices.push(n),
       openOverlay: (spec) => overlays.push(spec),
-      window: () => ({ platform: "macos", titlebar: "none", fullscreen: false }),
+      window: () => ({ platform, titlebar: "none", fullscreen: false }),
       layout: () => ({ ...tree, traffic_lights: [12, 16] }),
       panes: () => [{ pane: "p1", tab: "t1", terminal: "t7", focused: true }],
       focused: () => focus,
@@ -40,9 +40,10 @@ async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cock
       home: () => "/home",
       theme: () => ({ foreground: "#ededed", background: "#1e1e1e", hover: "#2a2a2a", muted: "#a0a0a0", dim: "#707070", border: "#333333" }),
     },
-    "gpui-base": { InputState: { new: () => ({ value: () => "", set_value() {}, focus() {} }) }, h_flex: element, v_flex: element },
+    "gpui-base": { InputState: { new: () => ({ value: () => "", set_value() {}, focus() {}, on() {} }) }, h_flex: element, v_flex: element },
     "gpui-kit": { div: element },
     "./hub.js": {
+      cockpit: async (args) => (calls.push(["cockpit", ...args]), { code: 0, stdout: '{"pane":"acme-code"}' }),
       act: async (...a) => (acts.push(a), agents ? { note: "review sent to Fix the login redirect (1 comment)" } : (() => { throw new Error("no hub action expected"); })()),
       view: async () => (agents ? { agents } : null),
       openUrl: () => {},
@@ -80,16 +81,16 @@ async function fixture({ tabs = 12, active = 1, settled = [], layoutName = "cock
     modules.set(name, module);
     return module;
   }
-  const module = new SourceTextModule('export * as top from "./chat-top.js"; export * as ui from "./ui.js"; export * as code from "./code.js"; export * as commands from "./commands.js"; export * as screens from "./screens.js";', { context });
+  const module = new SourceTextModule('export * as top from "./chat-top.js"; export * as ui from "./ui.js"; export * as code from "./code.js"; export * as commands from "./commands.js";', { context });
   await module.link(load);
   await module.evaluate();
-  const { top, ui, code, commands, screens } = module.namespace;
+  const { top, ui, code, commands } = module.namespace;
   // The bar as a copy of it stands after its first layout: the window 1280 px wide, the sidebar open.
   const bar = Object.create(top.default.prototype);
   bar.sizes = new Map([["bar", 1280 - 8 - 268 - 8 - 8], ["right", 104]]);
   bar.sessions = [];
   bar.hub = "live";
-  return { top, ui, code, commands, screens, bar, space, state, calls, notices, overlays, acts, menus: () => overlays.filter((o) => o.props?.app === "menu") };
+  return { top, ui, code, commands, bar, space, state, calls, notices, overlays, acts, menus: () => overlays.filter((o) => o.props?.app === "menu") };
 }
 
 /** Values from the module's own realm compared by their contents. */
@@ -140,34 +141,30 @@ test("pills fit in order, the one on kept, room left for +N; all of them when th
   assert.equal(top.guessWidth("x".repeat(400)), top.guessWidth("y".repeat(300)), "a long name is cut");
 });
 
-test("closing the tab the chat reads archives it, the next one comes in front, and Undo brings it back", async () => {
+test("closing the tab the chat reads closes it for good, and the next one comes in front", async () => {
   const f = await fixture({ active: 2 });
   const { shown } = f.bar.layoutNow();
   const t = shown.find((p) => p.on).tab;
-  f.bar.archive(t, f.space.tabs.filter((x) => !x.settled));
-  eq(f.calls.slice(-2), [["tab.select", { id: "t3" }], ["tab.settle", { id: "t2" }]]);
-  const toast = f.notices.at(-1);
-  assert.match(toast.title, /Archived feature-branch-2/);
-  assert.match(toast.body, /undo/i);
-  assert.equal(toast.action.name, "cockpit.tabs:restore:t2", "the toast's click runs the bar's restore");
-  // Herdr settles it: the bar leaves it out and the +N menu offers it back.
-  f.space.tabs[1].settled = true;
-  f.space.tabs[1].active = false;
-  f.space.tabs[2].active = true;
-  const after = f.bar.layoutNow();
-  assert.ok(!keys(after.shown).includes("t2") && !keys(after.hidden).includes("t2"));
-  eq(after.archived.map((x) => x.id), ["t2"]);
-  f.bar.openTabs();
-  const items = f.menus().at(-1).props.items;
-  eq(items.slice(-2).map(bare), ["separator", { label: "feature-branch-2", icon: "archive", command: "tabs:restore:t2" }]);
-  f.bar.command(toast.action.name.slice("cockpit.".length), { notify() {} });
-  eq(f.calls.filter((c) => c[0].startsWith("tab.")).slice(-2), [["tab.unsettle", { id: "t2" }], ["tab.select", { id: "t2" }]]);
+  f.bar.closeTab(t, f.space.tabs);
+  eq(f.calls.slice(-2), [["tab.select", { id: "t3" }], ["tab.close", { id: "t2" }]]);
+  assert.ok(!f.calls.some((c) => c[0] === "tab.settle"), "nothing is put away to come back");
 });
 
-test("the archive toast's Undo brings the tab back in the Cockpit layout too", async () => {
-  const f = await fixture({ layoutName: "cockpit" });
-  assert.equal(f.commands.runCommand("tabs:restore:t2", { notify() {}, spawn() {} }, "cockpit", {}), true, "Cockpit's runner has it");
-  eq(f.calls.filter((c) => c[0].startsWith("tab.")), [["tab.unsettle", { id: "t2" }], ["tab.select", { id: "t2" }]]);
+test("a tab whose agent is at work closes on the second click only", async () => {
+  const f = await fixture({ active: 4 });
+  const busy = f.space.tabs[3];
+  f.bar.closeTab(busy, f.space.tabs);
+  assert.ok(!f.calls.some((c) => c[0] === "tab.close"), "the first click only asks");
+  f.bar.closeTab(busy, f.space.tabs);
+  eq(f.calls.at(-1), ["tab.close", { id: "t4" }]);
+});
+
+test("a tab put away elsewhere still has its pill: the bar holds no archive", async () => {
+  const f = await fixture({ tabs: 3, settled: ["t2"] });
+  const { shown, hidden } = f.bar.layoutNow();
+  eq(keys([...shown, ...hidden]), ["t1", "t2", "t3"]);
+  f.bar.openTabs();
+  assert.ok(!f.menus().at(-1).props.items.some((i) => i === "separator" || i.icon === "archive"));
 });
 
 test("pills fit with one gap between each, none spent before +N when no pill is on", async () => {
@@ -186,10 +183,10 @@ test("the +N menu picks its first item only when its key opened it, not a click"
   assert.equal(f.menus().at(-1).props.picked, 0);
 });
 
-test("the last tab open is archived in place, with nothing to bring in front", async () => {
-  const f = await fixture({ tabs: 2, active: 2, settled: ["t1"] });
-  f.bar.archive(f.space.tabs[1], f.space.tabs.filter((x) => !x.settled));
-  eq(f.calls.at(-1), ["tab.settle", { id: "t2" }]);
+test("the last tab open closes in place, with nothing to bring in front", async () => {
+  const f = await fixture({ tabs: 1, active: 1 });
+  f.bar.closeTab(f.space.tabs[0], f.space.tabs);
+  eq(f.calls.at(-1), ["tab.close", { id: "t1" }]);
   assert.ok(!f.calls.some((c) => c[0] === "tab.select"));
 });
 
@@ -213,12 +210,9 @@ test("a tab with no agent, like Herdr's numbered \"3\", shows its panes; a tab w
   // Two agents in one tab: the one in front there.
   click(pill("t5"));
   eq(f.calls.filter((c) => c[0] === "agent.focus").at(-1), ["agent.focus", { terminal: "t45" }]);
-  // The +N menu's pick and an archived tab brought back show what their tab holds too.
+  // The +N menu's pick shows what its tab holds too.
   f.bar.command("tabs:select:t3", { notify() {} });
   eq(screens().at(-1), "tab");
-  f.bar.command("tabs:restore:t2", { notify() {}, spawn() {} });
-  eq(f.calls.filter((c) => c[0].startsWith("tab.")).slice(-2), [["tab.unsettle", { id: "t2" }], ["tab.select", { id: "t2" }]]);
-  eq(screens().at(-1), "chat");
 });
 
 test("⌘⇧A opens the menu under the +N pill, its first item picked; with nothing hidden, every tab", async () => {
@@ -273,10 +267,16 @@ test("in Cockpit Chat a file opens in the side panel beside the chat, and Close 
   const view = new f.code.default();
   view.init({ app: "code", panel: true });
   view.follow();
-  eq([view.file, view.line, view.loaded], ["/repo/lib/a.ex", 12, false]);
-  view.loaded = true;
+  eq([view.active, view.doc("/repo/lib/a.ex").goto, view.doc("/repo/lib/a.ex").loaded], ["/repo/lib/a.ex", { line: 12, col: 1 }, false]);
+  view.doc("/repo/lib/a.ex").loaded = true;
   view.follow();
-  assert.equal(view.loaded, true, "the same file is taken up once");
+  assert.equal(view.doc("/repo/lib/a.ex").loaded, true, "the same file is taken up once");
+  assert.equal(view.tabs.length, 1);
+  await f.code.openCode("/repo/lib/b.ex", { temporary: true });
+  view.follow();
+  await f.code.openCode("/repo/lib/c.ex", { temporary: true });
+  view.follow();
+  eq(view.tabs.map((t) => [t.file, t.temporary]), [["/repo/lib/a.ex", false], ["/repo/lib/c.ex", true]], "a temporary open takes the temporary tab");
   f.calls.length = 0;
   view.closePane();
   eq(f.calls.filter((c) => c[0] === "layout.select"), [["layout.select", { stack: "panel-body", child: "review" }]]);
@@ -317,7 +317,8 @@ test("Ask the agent in Cockpit Chat goes to the chat's subject, a driven session
   const f = await fixture({ agents: [{ terminal: key, address: key, driven: true, title: "Fix the login redirect" }, { terminal: "app:t7", address: "t7", title: "Quota banner" }] });
   f.state.set("cockpit.chat.subject", key);
   const view = Object.create(f.code.default.prototype);
-  Object.assign(view, { file: "/home/acme/api/src/auth.ts", terminal: "t7", line: 3, code: { value: () => "a\nb\nc" }, ask: { value: () => "fix this", set_value() {} }, toasts: { msgs: [], push(_cx, m) { this.msgs.push(m); } } });
+  const file = "/home/acme/api/src/auth.ts";
+  Object.assign(view, { active: file, docs: new Map([[file, { file, code: { value: () => "a\nb\nc" } }]]), terminal: "t7", ask: { value: () => "fix this", set_value() {} }, toasts: { msgs: [], push(_cx, m) { this.msgs.push(m); } } });
   assert.deepEqual({ ...(await view.askTarget()) }, { handle: key, name: "Fix the login redirect" });
   const work = [];
   view.sendAsk({ spawn: (fn) => work.push(fn({ notify() {} })), notify() {} });
@@ -357,7 +358,7 @@ test("the terminal logo follows the tab in view, never Herdr's unrelated agent f
 });
 
 
-test("a tab still at Herdr's number shows the name of the agent in it; a label anyone gave stays", async () => {
+test("a tab still at Herdr's number or its agent's name shows the title of its work; a label anyone gave stays", async () => {
   const f = await fixture();
   const rows = [{ terminal: "app:t9", tab: { id: "t3" }, title: "Daily quota limiter" }];
   eq(f.top.tabName({ id: "t3", name: "3" }, rows), "Daily quota limiter");
@@ -365,23 +366,16 @@ test("a tab still at Herdr's number shows the name of the agent in it; a label a
   eq(f.top.tabName({ id: "t3", name: "quotas" }, rows), "quotas", "a name the person typed");
   eq(f.top.tabName({ id: "t4", name: "4" }, rows), "4", "no agent in it: its number");
   eq(f.top.tabName({ id: "t3", name: "3" }), "3", "no rows yet");
+  const agent = [{ ...rows[0], agent_name: "Claude Code", program: "claude-code" }];
+  eq(f.top.tabName({ id: "t3", name: "Claude Code" }, agent), "Daily quota limiter", "its agent's own name says nothing the bar does not");
+  eq(f.top.tabName({ id: "t3", name: "claude-code" }, agent), "Daily quota limiter");
 });
 
-test("the highlighted pill follows the chat's terminal, including a floating terminal in another tab", async () => {
-  const f = await fixture({ tabs: 3, active: 1, live: [{ address: "a", tab: "t1" }, { address: "b", tab: "t2" }] });
-  f.state.set("cockpit.chat.subject", "app:b");
-  const selected = f.bar.layoutNow().shown.filter((pill) => pill.on);
-  eq(selected.map((pill) => pill.tab.id), ["t2"]);
-});
-
-test("exited agents do not give shell tabs an agent icon or chat, and generic labels follow the current provider", async () => {
-  const f = await fixture({ tabs: 3, live: [{ address: "stale", tab: "t1" }, { address: "current", tab: "t2" }] });
-  const rows = [{ terminal: "app:current", address: "current", tab: { id: "t2" }, agent_name: "Codex" }];
-  f.screens.setChatAgents(rows);
-  f.bar.rows = rows;
-  assert.equal(f.bar.tabAgent({ id: "t1" }), null);
-  assert.equal(f.screens.frontAgent({ tab: "t1", terminal: "stale" }), null);
-  eq(f.top.tabName({ id: "t1", name: "Claude Code" }, rows), "Terminals");
-  eq(f.top.tabName({ id: "t2", name: "Claude Code" }, rows), "Codex");
-  eq(f.top.tabName({ id: "t2", name: "Quota review" }, rows), "Quota review");
+test("Windows editor splits use cockpit's window environment bridge", async () => {
+  const f = await fixture({ layoutName: "cockpit", platform: "windows" });
+  await f.code.openCode(String.raw`C:\acme\api\README.md`);
+  const call = f.calls.find((c) => c[0] === "cockpit");
+  assert.deepEqual(call.slice(0, 4), ["cockpit", "app", "do", "pane.split"]);
+  assert.equal(JSON.parse(call[4]).props.file, "C:/acme/api/README.md");
+  assert.equal(f.state.get("cockpit.code.panes").t1, "acme-code");
 });

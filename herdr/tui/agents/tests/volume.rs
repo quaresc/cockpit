@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! The agents view at the plan's volume, 50 agents of the demo world in the Herdr app: the view is built again on every
 //! change, so no build runs a process for each row.
 

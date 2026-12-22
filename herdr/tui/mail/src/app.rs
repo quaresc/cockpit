@@ -279,16 +279,15 @@ impl App {
     pub fn acts(&self) -> Vec<(Act, Cmd)> {
         let Some(m) = self.selected_message() else { return Vec::new() };
         let id = m.id.clone();
-        let maps = |verb: &str| self.config["mail"]["tools"][verb]["tool"].as_str().is_some_and(|t| !t.is_empty());
         let mut acts = Vec::new();
         if !matches!(self.thread, Thread::Ready(_)) {
             acts.push((Act::new("read", '⏎', "see").main(), Cmd::See(id.clone())));
         }
         acts.push((Act::new("reply", 'c', "reply"), Cmd::Reply(id.clone())));
-        if maps("archive") {
+        if self.maps("archive") {
             acts.push((Act::new("archive", 'b', "archive"), Cmd::Archive(id.clone())));
         }
-        if m.unread && maps("markRead") {
+        if m.unread && self.maps("markRead") {
             acts.push((Act::new("mark read", 'm', "read"), Cmd::Read(id.clone())));
         }
         acts.push((Act::new("web page", 'h', "html"), Cmd::Html(id.clone())));
@@ -296,6 +295,11 @@ impl App {
             acts.push((Act::new("open", 'o', "open"), Cmd::Open(id)));
         }
         acts
+    }
+
+    /// Whether the mail mapping has a tool for this verb (`archive`, `markRead`).
+    fn maps(&self, verb: &str) -> bool {
+        self.config["mail"]["tools"][verb]["tool"].as_str().is_some_and(|t| !t.is_empty())
     }
 
     pub fn run(&mut self, cmd: Cmd) {
@@ -309,8 +313,8 @@ impl App {
                 if !matches!(self.thread, Thread::Ready(_)) {
                     self.call("see", "mail_thread", &m);
                 }
-                // It is marked read once the reader moves on.
-                if m.unread {
+                // It is marked read once the reader moves on, where the mail tool can.
+                if m.unread && self.maps("markRead") {
                     self.opened = Some(m);
                 }
             }
@@ -386,6 +390,12 @@ mod tests {
         assert_eq!(labels(&app), ["read", "reply", "archive", "web page"]);
         app.set_mail(&json!({"messages": [{"id": "b", "from": "maya@example.com", "unread": false}]}));
         assert_eq!(app.selected.as_deref(), Some("b"), "an archived message's place goes to the first");
+    }
+
+    #[test]
+    fn the_mapping_says_whether_an_opened_message_can_be_marked_read() {
+        assert!(App::with(json!({"mail": {"tools": {"markRead": {"tool": "read_thread"}}}}), false).maps("markRead"));
+        assert!(!App::with(json!({"mail": {"tools": {"archive": {"tool": "move_message"}}}}), false).maps("markRead"), "Outlook's connector has none");
     }
 
     #[test]

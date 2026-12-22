@@ -19,7 +19,16 @@ Claude Code ─── plugin hooks ─────────── cockpit CLI
 ```
 
 - **One mod, many views.** Herdr refuses imports outside a mod's folder, so every place uses the `cockpit` mod with
-  `props.app`: `sidebar`, `todo`, `inbox`, ..., `palette`, `menu`, `kit`. `main.js` maps names to view classes.
+  `props.app`: `sidebar`, `todo`, `inbox`, ..., `palette`, `menu`, `kit`. `views.js` maps names to view classes,
+  `main.js` wraps the one a block names, and `mod.js` says which mod folder the copy runs in (`MOD`) and which view a
+  block with no `props.app` gets (`APP`, none in the layout's mod). Every place the code names the mod goes through
+  `MOD`: an overlay's `mod`, an icon's `mods/<mod>/icons/…` path.
+- **Packages.** `packages/<name>/mods/cockpit-<name>/` is a view (or several: `hub`) as a mod of its own, for the
+  Herdr gallery's mods list: `scripts/packages.mjs` copies the view's module and every module it imports from
+  `app/mods/cockpit/` as they are, writes `mod.js` (the package's `MOD` and `APP`), `views.js` (its views) and
+  `mod.json` from `packages/packages.json`, and refuses a module that imports outside the package or names the
+  layout's mod. A package's copy draws `installPanel` (ui.js) while the home has no `cockpit.json`. Each package
+  carries a `RECIPE.md` and a `preview.png`; the gallery lists a folder that has both.
 - **Rust keeps the logic, JS draws.** A view's model is built by its app crate and served by the hub (`view`, and
   pushed on `subscribe`); edits are hub actions (`act`). TUI and GUI never drift.
 - **Frontend.** `cockpit_core::frontend` picks the herdr TUI (`herdr` CLI) or the Herdr app (`herdr-app do`, `hc`)
@@ -38,7 +47,7 @@ Claude Code ─── plugin hooks ─────────── cockpit CLI
    The hub rebuilds the view when one of `docs` changes, a file in `dirs` changes, or after its own action, and pushes
    it only when it differs. `cockpit_todo::gui` is the reference, with its test.
 2. **JS**: `app/mods/cockpit/<app>.js`, a class with `init(props, cx)`, `render(cx)`, optional `key(e, cx)` (returns true
-   when it used the key), `command(c, cx)` and `close()`; add it to `VIEWS` in `main.js`. The layout already has a
+   when it used the key), `command(c, cx)` and `close()`; add it to `VIEWS` in `views.js`. The layout already has a
    block `{ "mod": "cockpit", "props": { "app": "<app>" } }` in the `center` stack. `todo.js` is the reference.
 3. Every TUI key and action exists, as a visible button with its key as a `Kbd` hint, plus the pointer patterns below.
 
@@ -140,7 +149,8 @@ In the desktop's Herdr home, write `cockpit.json` using the runner's paths and i
 The mod reads the port and token through Herdr's remote file API, authenticates before requesting data, and follows
 updates over TCP. Subscriptions reconnect when the hub restarts or sends nothing for 65 seconds; the hub sends an empty
 line every 10 s, and a read Herdr gives up on with nothing to read ("Resource temporarily unavailable") reads again on
-the same connection. Links and item
+the same connection. Each subscription answers the hub at least every 30 seconds: the hub resets one that falls quiet
+for 90 seconds or stops reading, such as the sockets a reloaded copy of the mod leaves open in Herdr. Links and item
 navigation open on the desktop. Notifications appear as in-app toasts. Go, Peek and Open beside reach a runner agent
 through its machine-scoped address (`runner/t7`), the terminal Herdr shows for that machine; they write nothing to the
 runner's hub. The machine must connect to the hc session the runner's hub reads (its default session unless the hub
@@ -269,10 +279,6 @@ Desktop checks: `node --experimental-vm-modules --test app/tests/*.test.mjs`.
 
 ## The shell: layout, Home, status bar, bell, side panel, queue
 
-Terminal-backed command approvals can be answered in the chat when their full request is readable. Codex's known
-unframed format needs its opening line, command, choices and closing hint; an incomplete request stays terminal-only.
-**Open terminal** opens the same floating terminal window as the chat's agent icon, keeping the conversation visible.
-
 `app/layouts/cockpit.json`: sidebar · a top bar (`tabs` + `bell`) · the `center` stack, `home` first and shown at start
 (the board, with a hidden `home-agent` column: `agent-head` over `{agent: "focused"}`), `work` (a `view` stack: `main` =
 the tab, `agent` = the focused agent alone), the apps · the `status` bar; in `work`, the right `panel` (stack
@@ -294,21 +300,39 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
 - **Status bar** (`status.js`): Home's counts (`fleet.counts`, each a click) on the left; on the right the agent in
   view's (`agentInView`: the agent block's while one is on screen, else the focused pane's, else one in the tab in
   front; never the first agent Herdr names for its blocks when that tab runs none) branch, ↑↓ and files, its links
-  (the agents view's `links`: PR, ticket, CI, deploy dashboard and run, then the
-  pages its transcript cites, each named after its service, always in that order), queued prompts, agents to resume,
+  (the agents view's `links`: PRs, ticket, CI, deploy dashboard and run, then the
+  pages its transcript cites, each group named after its service, always in that order; a group of several reads
+  `Name · N` and opens a menu of them), queued prompts, agents to resume,
   the hub only while it does not answer, and its `documents` at the right end. It is this layout's runner (`commands.js`):
   `cmd-alt-0` → `cockpit.home` (Home ↔ work), `cmd-alt-a` `agent-view`, `cmd-alt-b` `panel`, `ctrl-cmd-1..5`
   `panel:<show|review|runbook|files|changes>`, `cmd-j` `next-waiting`, `cmd-shift-j`/`cmd-shift-u` `next:blocked`/
   `next:done`, `cmd-g` `pr`, `cmd-l` `ticket`, `cmd-alt-r` `resume`, `cmd-r` → `cockpit.recap` (view `agents`' popup),
   `cmd-/` the keys sheet. `cmd-alt-q` → `cockpit.queue` (the queue dialog) is the queue drawer's own.
-- **Code** (`code.js`, `{app: "code", file, line?, terminal?, tab?}`): a file in a pane beside the agent, to read and edit:
-  syntax highlighting, ⌘S saves (refused when the file changed on disk since it was opened), the agent's edits show
-  as it makes them, and Markdown gets a live preview beside it (⌘⇧V). "Ask the agent" turns a note on the file, or on
-  some lines (`12-18: …`), into a one-comment review. `openCode(file, {terminal, line})` keeps one per tab; `e` in
-  Review opens the file under the cursor, and `cockpit.code:open:<path>` any file. In Cockpit Chat the file opens in
-  the side panel beside the chat instead (`{app: "code", panel: true}` in `panel-body`, reading shared
-  `cockpit.code.panel` = {file, line, terminal, at, back}); its Close gives the panel back to what it showed, or closes
-  it, and the activity bar gets a button for the file. Ported from yama-lei/herdr-editor-layout's editor (Apache-2.0);
+- **Code** (`code.js`, `{app: "code", file, line?, terminal?, tab?}`): files in a pane beside the agent, to read and edit,
+  each in a tab (`cockpit.code.tabs`, at most 12): a single click elsewhere opens a temporary tab (its name in italics)
+  that the next one replaces, and editing it or a double click keeps it; ⌘W closes, ⌘⇧[ and ⌘⇧] move, a tab's menu
+  closes others or the saved ones, copies the path, reveals it in Files or opens it in the person's editor. ⌘F finds
+  (case, whole words, patterns), ⌘⌥F replaces (Replace all asks past 20), `:42` in the field goes to a line. A strip on
+  the right marks what changed since HEAD (`editing.js`'s `lineChanges`, Myers over lines, 300 ms after the last key)
+  and the `±N` chip jumps to the next change; a status row says size, lines, line ends and language. Typing wraps a
+  selection in a pair, continues a Markdown list, ⌘/ comments lines, ⌥↑ ⌥↓ move them, ⌘⇧D duplicates;
+  `.editorconfig` sets the indent. ⌘S saves (refused when the file changed on disk since it was opened: a bar offers
+  Load or Keep mine), the agent's edits show as it makes them, and Markdown gets a live preview beside it (⌘⇧V). "Ask
+  the agent" (⌘⇧A) turns a note on the file, or on the lines selected (`12-18: …`), into a one-comment review.
+  `openCode(file, {terminal, line, col, temporary})` keeps one editor per tab, an open one taking the file as a new tab
+  (`cockpit.code.next`); `e` in Review opens the file under the cursor, and `cockpit.code:open:<path>` any file. In
+  Cockpit Chat the file opens in the side panel beside the chat instead (`{app: "code", panel: true}` in `panel-body`,
+  reading shared `cockpit.code.panel` = {file, line, col, temporary, terminal, at, back}); its Close gives the panel
+  back to what it showed, or closes it.
+- **Go to file** (`goto.js`, `match.js`, ⌘P, `cockpit.goto`): a popup over the window listing the project's files
+  (`git ls-files --cached --others --exclude-standard`, else `find`, at most 20,000, kept a minute per project), ranked
+  as words in any order (a whole name, then its stem, its start, a word start, inside the name, the folders, letters in
+  order; a word with a `/` looks at the whole path), recent files first (`cockpit.goto.recent`), each with its git mark.
+  `name:12` goes to a line; ⏎ opens in cockpit's editor, ⌘⏎ puts `@path` in the chat's box (`chat:insert:`), ⇧⏎ in the
+  person's own editor. The chat's messages link their bare paths and URLs, and a code
+  span holding only one (`textlinks.js`): a path opens here (`path:12` on its line), a folder or an image in the system's
+  own app, a URL in the browser; the local images an answer names show under it, each opened full size with a click.
+  Ported from yama-lei/herdr-editor-layout's editor (Apache-2.0);
   no LSP.
 - **Reader** (`reader.js`): a window that reads a file or a text as rendered Markdown, selectable and copied in one click;
   `openReader({path | text, title, meta})`, and `Markdown(id, text)` for the same rendering inside a panel (a routine
@@ -345,13 +369,31 @@ bar); floating on the root, the `queue` drawer (right edge, 44px peek, shown onl
   <handle>]` and `cockpit focus resume`. Resuming types `cd '<cwd>' && claude --resume <id>` into its terminal when it
   sits at a shell, opens a space in its folder when it is gone, and refuses when another program runs there.
 
+
+**Links, badge and drags.** Both layouts list the mod in `link_handlers` (Herdr 0.1.17): `link.js` takes a Cmd-click on
+a web link in a terminal, passes it back to Herdr unless `links.open` is `side`, and then runs `cockpit browse` for the
+clicked terminal. The sidebar puts the count of agents that need you on the Dock icon (`setBadge`, `dockBadge`), Files
+and Changes rows drag their paths into a terminal (`drag_paths`), and the mod starts, asks and follows nothing while
+`herdr-app check` loads it (`hub.checking()`). In Cockpit Chat the boundary between the conversation and the side panel
+drags. The pane header shows a name given with Rename (`pane.rename`), and ctrl-alt-arrows move a pane's edge
+(`pane.resize`).
+
+**Herdr 0.1.18.** Code fences in the chat and in show notes are drawn by Herdr's read-only editor (`codeblock.js`):
+coloured by language and selectable, made just after the frame that first draws them and released once no frame does.
+A block is as tall as its lines, 40 at most. Herdr's editor scrolls half its own height past its last line, so the
+editor of a block that fits is made twice as tall as its lines and cut at their height (`heights`): with nowhere to
+scroll, it leaves the wheel to the page.
+Files, Changes, the machines list and live show blocks wait while `window().visible` is false; table and slider drags
+follow the pointer out of their element (`followDrag`, `on_window_mouse_move`); the chat attaches files through
+`pickFiles`; `mod.json` adds the two layouts and Cockpit settings to Herdr's palette; the Cockpit Chat panel's edge
+shows on hover.
 ## The reading layout (`cockpit-chat`)
 
 `app/layouts/cockpit-chat.json`, its brief in `app/RECIPE-cockpit-chat.md`. It draws the conversation instead of
 showing the terminal: a `screen` stack over a 56px `chat-top` bar, beside the cockpit layout's own sidebar (the same
 `workspace-chrome` brand row, `sidebar` view and footer), which ⌘B opens and closes. Its agent screen is a row of the
 `view` stack (`chat` and `tab`) beside the same `panel` the cockpit layout has, so `show`'s charts, the review screen,
-files and changes are ⌘⌥B away in both. Its panel also has `browser`, a block of the tab in front: a terminal-browser
+files and changes are ⌘⌥B away in both, and so is `web`, the Chromium side browser's slot. Its panel also has `browser`, a block of the tab in front: a terminal-browser
 split beside the agent opens the panel there, at least 600px wide, with its tab zoomed on the browser (`browser.js`,
 on the top bar's clock), and the chat's box keeps the keyboard. The panel put on another child or closed, the Tab
 screen, or another layout gives the tab back unzoomed; the Tab screen hands the browser back to the panel on the way
@@ -385,7 +427,12 @@ doing, and for the providers' own logos.
   it is paused or its agent takes that setting only at a start. A terminal gets its agent's own command typed through
   `agents pick` while it rests; working, the chip says to wait, and one its agent changes only by hand (Codex's `/fast`)
   is shown, not offered, with "Change it in Codex's terminal" in its tooltip. A terminal's values come from its
-  transcript (`chat` view `session.effort`, `session.fast`), what was typed showing until the transcript says so.
+  transcript (`chat` view `session.effort`, `session.fast`), what was typed showing until the transcript says so. A
+  terminal agent's model menu ends with "Open /model in its terminal…" (`chat:mirror:<command>`, typed through the
+  terminal's mirror), for what its catalog lacks.
+  **Mode.** The mode chip, its menu, ⇧⇥'s cycle and the confirms read the row's `picks.modes` (`picks.js`
+  `modeChoices`, `nextMode`, `unaskedModes`, `asksLess`): a terminal's menu offers the modes its ⇧⇥ goes through, a
+  driven session's every offered one; a mode the list does not name is set only through the confirm.
   **Reading.** Each row lists the messages it holds (`msgId`: an id, else role, time and words), and what must hold
   while rows change (folds, the message kept at the top, the drawn window, the last message the reader saw) is kept by
   message, not by row, since a turn's row grows when its earlier messages come in. The view stays on the newest row
@@ -416,13 +463,14 @@ doing, and for the providers' own logos.
   `cockpit.chat:start:new:<text>` gives the chat a start box of its own, whatever agent is in front, holding the text:
   with the palette's key ⏎ starts it, without one only a click on ↑ does.
 - `chat-top` draws the capsule tab bar, with a pill per session cockpit drives (the agents view's driven rows, a paused
-  one marked so), the active tab's pill lit only while the chat is not pinned elsewhere. A tab's pill, its "+N" menu
-  item and its restore bring in front what the tab holds (`showTab`): its agent's chat, the agent named to Herdr with
+  one marked so), the active tab's pill lit only while the chat is not pinned elsewhere. A tab's pill and its "+N" menu
+  item bring in front what the tab holds (`showTab`): its agent's chat, the agent named to Herdr with
   `agent.focus`, or its panes on the Tab screen when no agent runs there (a shell, a tab Herdr numbers "3"). Pills fit the bar from the
-  widths they were measured at (`fitPills`), the active one always; the rest, and the archived tabs, wait behind a
+  widths they were measured at (`fitPills`), the active one always; the rest wait behind a
   "+N" pill whose menu ⌘⇧A (`cockpit.tabs`) opens from the keyboard, under the pill, with its first item picked (a click
-  opens it there with nothing picked). The active pill's × archives its tab (`tab.settle`, the next tab brought in front
-  first) with a toast whose click runs `cockpit.tabs:restore:<id>`, which both layouts' runners take. A monochrome dot in the right capsule says whether the hub runs; down on this machine
+  opens it there with nothing picked). A pill names the tab by its agent's title while the
+  label is Herdr's number or the agent's own name (`tabName`). The active pill's × closes the tab (`tab.close`, the
+  next tab brought in front first), asking for a second click while its agent works or waits. A monochrome dot in the right capsule says whether the hub runs; down on this machine
   it reads "Hub stopped" or "Hub not running" and starts it on a click. Its last button shows the chat agent's terminal
   (`cockpit.terminal`), drawn with that agent's logo and named in its tooltip ("Show Claude Code's terminal"; a session
   cockpit drives asks before it moves to one), the terminal glyph only while no agent is in front. Each pill wears its
@@ -457,26 +505,119 @@ doing, and for the providers' own logos.
  "question": {…the same shape the agents view emits…},
  "more": false,
  "next": {"turn": "b5999e0a90930fb0", "state": "ready",
-          "items": [{"label": "Fix the lint failure", "prompt": "Fix the lint failure on the unused import, then run lint again."}]}}
+          "items": [{"label": "Fix the lint failure", "prompt": "Fix the lint failure on the unused import, then run lint again."}]},
+ "tasks": [{"id": "a1f2e3d4", "kind": "subagent", "name": "Find the slow test", "state": "running", "started": "…", "ended": null,
+            "summary": null, "tool_use_id": "toolu_01…", "open": {"terminal": "app:t3", "subagent": "a1f2e3d4"}}]}
 ```
 
-`args`: `{terminal, frontend, limit?}`, where `terminal` is the chat's subject (a handle, an address or a driven
-session's key); without one, or for one the agents view does not list, `agent` is null and nothing else is shown.
-`limit` is how many of the latest messages to send (400 by default, 20 000 at most); reading further back raises it.
-Built again when the agents view moves and when a transcript it follows grows (a long turn writes for minutes while
-its agent's status stays the same), in `herdr/tui/agents/src/chat.rs` from a `transcripts::Follow` per transcript (the
-eight last read are kept):
+`args`: `{terminal, frontend, limit?, before?}`, where `terminal` is the chat's subject (a handle, an address or a
+driven session's key); without one, or for one the agents view does not list, `agent` is null and nothing else is
+shown. `limit` is how many messages to send (400 by default, 20 000 at most), the latest or those before message
+`before`; `cursor: {from, to, total, more}` says where the page sits, so reading further back asks `view` for the page
+before it (`chat.js earlier`), as a driven session's `session` view does. `session` also carries `repos`
+(`[{path, name, branch, branches}]`, the repositories the agent works in, the latest first), `mode`, `focus`, `switch`
+(whether its mode and focus can be set from the chat), and what its terminal shows now: `task` and `detail` (the step
+above its spinner while it works), `dialog` (what a command opened there, see below), `menu` (its own completion of the
+`/` command the chat typed into it: `{items: [{label, hint}], selected}`) and `input` (what its box holds). The chat
+subscribes to the view twice with `pick`: `agent, session, question, more, next, tasks` move while a turn runs and come
+without the messages, which come with `cursor` only when the transcript did, so a step read every 2 s never re-sends
+400 messages (the hub builds the view once for both). The row is built alone (`gui::row_of`), the transcript's path
+comes with it (`agent.transcript`), and the terminal's screen is read by the view's own thread between builds — a
+subject's first within 250 ms, a working one's every 2 s, one showing a dialog or being typed into every 500 ms — so a
+build never waits on a terminal.
+
+**Tasks.** `tasks` lists what the agent started beside its turns, as its transcript (a terminal) or its stream (a driven
+session) tells it: `kind` is `subagent`, `background` (a shell command run in the background) or `workflow`, `state`
+`running`, `done` or `failed`, `started` and `ended` RFC 3339, `summary` what it reported when it ended, `tool_use_id`
+the call that started it (each message's `tool` carries its `id`, so the chat lays a task on its call). Which tools
+start one is the agent table's `tasks` row (`core/src/agent.rs`: Claude Code's `Agent`/`Task`, `Bash` with
+`run_in_background`, `Workflow`; Codex's `spawn_agent`, unmeasured). A Claude transcript names a subagent's id in the
+call's result (`toolUseResult.agentId`, the task running while `isAsync`), a background job's in
+`backgroundTaskId`, and ends each with the `<task-notification>` the agent gets as a user message, which is no message
+of the person's. A subagent's own transcript sits beside its parent's (`<session>/subagents/agent-<id>.jsonl`, a Codex
+rollout whose meta says `source.subagent`, in the parent's folder): found, matched by id (else in order) and listed
+as `open`; the session index and the palette never list those files. With `subagent: <id>`, the view is that
+subagent's conversation instead: the parent's `agent` row, `session` with the parent's facts and `subagent: {id, name,
+state, started, ended, summary, parent, title}`, its `messages` paged like a parent's, and `question`, `next` and
+`tasks` empty. Each task carries `stop`, whether `task-stop` can end it. Act `task-stop {terminal, task}` stops a task
+of a session cockpit drives (its `stop_task` control request), and a terminal's background job whose result named the
+file it writes to (`backgroundOutputPath`, else "Output is being written to: …"): `agents/src/job.rs` finds the
+processes whose output or errors go to that file (/proc on Linux, `lsof` elsewhere) and ends each, with its group when
+it leads one, SIGTERM then SIGKILL after the grace. Its agent is then told the job failed, which ends the task. With no
+process left it answers "it had already ended"; any other task of a terminal answers "stop it in its terminal", as does
+every one on Windows.
+
+Built again when the agents view moves and when a transcript it follows grows (a long
+turn writes for minutes while its agent's status stays the same), in `herdr/tui/agents/src/chat.rs` from a
+`transcripts::Follow` per transcript (the 24 last read are kept, up to about 96 MB of them):
 a Claude transcript folds only the lines written since the last build, any other format is read again whole only when
 its file changed, always with tool calls (`Detail::Tools`), which the session index and recaps never pay for. On 5,000
 messages a build takes 0.8 ms with nothing new and 1 ms after a turn, against 38 ms reading it whole (debug build,
 `chat::tests::measure_a_5000_message_chat`). The last 400 messages, `more` true when there were more. It has no
-actions: a chat answers through `agents` and sends through `queue`.
+actions: a chat answers through `agents` and sends through `queue`. Switching to another agent draws what it showed
+last time at once, until the hub's first push for it. `COCKPIT_HUB_TIMING=1` logs each build's time in `hub.log`, and
+`cockpit hub view chat '{"terminal": "app:t3", "frontend": "app"}'` prints one with its round trip.
+
+**What its terminal shows** (`session.dialog`, `herdr/tui/agents/src/dialog.rs`). A command run in a terminal agent
+opens things only its screen shows — Claude Code's `/model` picker, `/effort` slider, `/resume` list, `/config`
+table, a yes or no — so the chat reads them off the screen under the agent's shapes (`completion`, `dialog_hint`,
+`dialog_title` in `core/src/agent.rs`'s screen table, with the shapes most agents share for one without a row) and
+draws them as a card above the box: `{kind: "select" | "confirm" | "text", title, body, options: [{n, label, hint,
+selected}], numbered, footer, keys: [{key, does}], asked}`. A list or a yes-or-no answers like a question
+(`agents answer` with `choice` and `asked`, the fingerprint checked against the screen again); anything else is its
+lines with ↑ ↓ ← → ⏎ ⎋ and the keys its own hint names (`s use this session only`) as buttons, so nothing is ever
+stuck. A permission ask is never a dialog: the question card owns it. While a dialog shows, the arrows, Tab, ⏎ and ⎋
+in the chat go to the terminal (`agents keys`).
+
+**A `/` command for a terminal agent** is mirrored: a beat after each key the chat types the box's text into the
+agent's own box (`agents type`), the agent's completion menu comes back as the hints (`session.menu`, the row its
+cursor is on marked; Tab, ↑ and ↓ move it there, a click moves and completes), ⏎ runs the command there and empties
+the box (its dialog then comes back as above), ⎋ empties both boxes. A driven session has no terminal: its commands
+go as words through the queue, except what its table routes (`DRIVEN_SLASH` in `core/src/agent.rs`): `/model X`,
+`/effort X` and `/fast on|off` become the session's own setting, and `/resume`, `/config`, `/login`… are refused with
+the way out (hand the session over to a terminal). Its commands' descriptions come from the files its agent reads
+(`COMMAND_FILES`: `~/.claude/commands`, skills, plugins; Codex prompts; Gemini TOML…) where the stream lists names
+only. The model chip of a terminal agent ends with "Open /model in its terminal…" (`cockpit.chat:mirror:/model`).
 
 **How a turn draws** (`app/mods/cockpit/chat.js`, `rowsOf`). A turn is what you said, then one row for everything
 the agent did and thought, then the one thing it answers with — its last words. The work row says how long it took
 ("Worked for 2m 14s") and opens on a click to every call it made and everything it said on the way; a rule under it
-separates the work from the answer. A turn still running keeps all its words in the fold, counts up to now, and is
-open until it answers.
+separates the work from the answer. A call that started a task wears the task's kind and name and how the task
+stands (a spinner, a check, a cross), with Open for a subagent whose conversation was found; a folded running row adds
+"· 2 subagents running". While any task runs, a strip above the box counts them and the terminals the agent started
+under its own (`hc run`, from `fleet.js`'s `childTerminals`) on one line, "3 running", folded until clicked. Unfolded it
+lists each: kind, name, how long, Open (a subagent's conversation, a peek at a terminal) and Stop through
+`chat task-stop` where the task's `stop` says it can. A task stopped from the strip leaves it at once. Open reads the subagent in place of its parent: the header
+turns into "← Back to <parent>" and "Subagent · <name> · running", the box into a note that it takes no messages,
+and `chat:back` or the button returns to the parent. A turn still running keeps all its words in the fold and counts up to now; under
+it shows only the step the agent is on, as its terminal words it ("Reading the config" over `$ cat config.json`,
+read off the screen by the chat view's `task` and `detail`), else the transcript's last call, with "N more" opening
+the rest. The box's bar shows the mode a terminal agent runs in and its focus mode, from its footer and transcript;
+where its agent has them (`cycle`, `focus` in its row of the table), the mode is a menu the hub sets by pressing the
+agent's own ⇧⇥ until its footer shows the mode picked (one that asks less going through the confirm), and Focus a click
+that types `/focus` once it rests.
+
+**Files, Git and Search** (`files.js`, `git.js`, `search.js`, `projects.js`). In Cockpit Chat the side panel's Files and
+Changes are cockpit's, unless `chat.projectPanels` is off; the Changes slot (⌃⌘5) holds the Git panel. The chat view's `session.repos` names the git repositories its agent
+works in, the latest first, as `[{path, name, branch?, branches?}]`: its folder's own and those its calls changed or
+went into (a file written, a `cd`, a path under its folder in a command), never one only read. The chat shares them
+with its folder (`cockpit.panel.where`); Files lists the folder as a tree opened down to each of them, marked, with a
+repository outside the folder listed above it, every changed file marked by its git status and what git ignores dimmed
+(`git check-ignore`); a filter finds any file of the project (Go to file's listing and ranking), a menu makes, renames,
+duplicates (each refusing to overwrite) and trashes files (Finder's Trash, or the Recycle Bin on Windows), and the file open in the editor is marked
+(revealed on `cockpit.files.reveal`). A watch on the folder reads the tree again after a change. Git shows one
+repository at a time (pills switch between them): Work lists the conflicts, the staged and the unstaged files with
+their line counts, stages and unstages a file (hover `+`/`−`) or a hunk (a click on its header in the diff below, `git
+apply --cached [-R]` of `gitlog.js`'s `hunkPatch`), sets a file aside in a stash of its own, and commits what is staged
+(everything when nothing is); History draws the branches as lanes (`gitlog.js`'s `lanes`, at most 6) with their refs,
+author and age, a commit's message, files and diff under it; Refs lists branches, remotes, tags and stashes (apply,
+pop, drop). Fetch, pull `--ff-only` and push sit in the header; nothing merges, rebases, resets or forces, and every
+write checks first that HEAD has not moved and no `index.lock` is held. Its diffs are the review view's with the scopes
+`staged`, `unstaged` and `commit` (`commit: <sha>`), limited to `paths`. Search (⌃⌘6, ⌘⇧F switches it with Files)
+runs ripgrep (`git grep` where it is missing) as you type inside a repository, with case, whole words, patterns, globs
+to include and exclude and ignored files; results group by file, a click opens the match in a temporary tab, F4 steps
+through them. Replace all shows every change as a diff first and writes only once confirmed, leaving a match whose file
+moved since; the last replacement can be undone. Review follows the latest repository too, with the same pills.
 
 **The box** carries what the agent may do and which model answers it, both read from the session and set on it:
 `+` for a file, the permission mode, where it is, the model, and send. `/` completes the agent's own commands and
@@ -494,10 +635,11 @@ disables plugins, hooks, MCP servers and other customizations, user and project 
 removes read, write, shell and network tools, strict MCP configuration starts no servers, and session persistence is
 off. The person's own sign-in (claude.ai or an API key) serves the run. Modified
 command templates are unsupported too. A run forks its session where its row can (`run_fork`), else reads a fresh bounded digest of the
-conversation's last 12 KB, including a suffix of an oversized answer. It takes the session's own model unless
-`chat.nextStepsModel` names one (a name, or one per agent id such as `{"claude": "haiku"}`). Each run is billed to the
+conversation's last 12 KB, including a suffix of an oversized answer. It runs at the agent's lowest effort level, on
+`chat.nextStepsModel` when it names one (a name, or one per agent id such as `{"claude": "haiku"}`), else the agent's
+lightest model (`light`: Haiku for Claude Code), else the session's own. Each run is billed to the
 agent that writes them, the option's line says so (Claude Code writes them for an agent that cannot answer with no
-tools, billed to the person's Claude account), and the strip names it; a fork reads the whole conversation again. Only
+tools, billed to the person's Claude account); a fork reads the whole conversation again. Only
 the person's own look starts a run: the hub builds a view as the person's when a subscriber placed as theirs follows it
 (`peer::with`), and an agent's tools reading `chat` get only what is kept. One run at most per turn (a turn is keyed by its answer,
 kept in `~/.cache/cockpit/agents/next/<session>.json` across restarts), and a run for a turn the person has moved on
@@ -507,9 +649,9 @@ characters and a label of 48, text holding Unicode tag characters refused, escap
 private-use and bidi characters removed, a prompt that runs something on send dropped (`!` a shell line, `#` a memory
 note, in Claude Code, Codex and Gemini CLI), and a slash command dropped unless the session has it (a driven session's
 commands are known and the view says `commands: true`; a terminal's are not, so its `/` prompts go). The chat cleans it
-again and applies the same rules, and draws it above the box: a dim "Next", a button per suggestion (the prompt and its
-key in its tooltip), a dim "by <agent>" (its billing in the tooltip), and ✕; while the agent is asked, "Next steps by
-<agent>…". It
+again and applies the same rules, and draws it above the box as a list, one line per suggestion as the agent's own
+terminal shows them: the key that picks it in a small tag, then its words (the whole prompt in the tooltip), and "0
+Dismiss" last; while the agent is asked, "Next steps…". It
 is hidden while the agent works, during a question card, under the Full access confirm or a question under the header,
 and when the box holds text. 1, 2 and 3 (bindings of the chat's key context, active only while suggestions show and
 the chat is the person's, not pointed by a window command, so its digits type then) or a click put that prompt in the
@@ -550,7 +692,9 @@ pills come from the agents view's driven rows):
     "fast": true, "fast_on": false,         // fast mode as set (null: never), and as it reports serving (null: not yet)
     "fast_why": "model_not_allowed",        // why it does not serve, in the agent's words, while it says so
     "models": [{"id": "opus", "label": "Opus", "resolved": "claude-opus-5-5", "efforts": ["low", …], "fast": true}], // its `list_models`
-    "restart": false                        // a setting it takes only at a start waits: its next message at rest resumes it
+    "restart": false,                       // a setting it takes only at a start waits: its next message at rest resumes it
+    "tasks": [{"id": "a1f2e3d4", "kind": "subagent", "name": "List files in repo", "state": "running", "started": "…", "ended": null,
+               "summary": null, "tool_use_id": "toolu_01…", "progress": "Running ls", "last_tool": "Bash"}] // the chat view's shape, without `open`
   }],
   "session": {                              // the one `key` names, else the first: the same fields, and a page
     "messages": [{"role": "user", "at": "…", "text": "…", "tool": null}, …],
@@ -584,6 +728,14 @@ back paused in the next hub. What the agent writes on stderr goes to the session
 it from that transcript, and its row carries the recap. A restored session keeps its first start's `started`, so it
 keeps its place in `sessions`.
 
+**Tasks.** The stream tells each task a turn starts beside itself: a spawn or background call starts one (the agent
+table's `tasks`), `system/task_started {task_id, tool_use_id, description, subagent_type?, task_type}` names it,
+`task_progress` says what it is on (`progress`, `last_tool`), `task_updated {patch: {status}}` and `task_notification
+{status, summary}` end it, and `background_tasks_changed {tasks}` is a snapshot of those still running, which ends any
+named task it leaves out. A subagent's own lines come down the same pipe with `parent_tool_use_id` set: they never enter
+the parent's `messages`. `stop_task` goes as a control request (`chat task-stop`, `session::stop_task`). A restored
+session reads its tasks back from its transcript with its history.
+
 Beyond the words, the stream carries what the reader had to guess at: `system/init` names the session, its tools and
 its slash commands, `system/commands_changed` republishes those commands with their descriptions when they change —
 together they are what the box completes `/` from, so the list is the agent's own and never goes stale —
@@ -605,8 +757,9 @@ choice is drawn as picked. An allow carries the arguments back unchanged, taken 
 caller. An ask whose tool call came back, or that the agent took back (`control_cancel_request`, after an interrupt),
 leaves `pending`: no card may stay up offering an answer nothing is waiting for. The card shows what the ask would do,
 in full (`preview`: the command, the diff, the file, the plan, an MCP tool's input). The modes that run tools without
-asking, `bypassPermissions` and `auto`, are set by `start` or `mode` only with `confirm: true`; the chat asks first,
-naming the session, and ⇧⇥'s cycle never reaches them. Each session writes what it asked, what it was answered and
+asking (`modes::unasked`: `bypassPermissions` and `auto` for Claude Code), or that its agent's table does not know,
+are set by `start` or `mode` only with `confirm: true`; the chat asks first, naming the session, and ⇧⇥'s cycle
+(`modes::next`) never reaches them. Each session writes what it asked, what it was answered and
 from where to `~/.cache/cockpit/driven/<key>.log` (kept 14 days). `cockpit session answer <ask> allow|deny` answers one
 from a shell, at a terminal only: without a verdict, or with no terminal on its input, it refuses. The session runs
 without the hub's terminal variables (`HC_*`, `HERDR_*`, `CLAUDECODE`, …), the hub stays up while one runs (idle exit
@@ -781,9 +934,16 @@ transcript as before. `cockpit session run <agent> <cwd> <prompt>` drives one fr
   whose screen shows a menu, read or not), looking and typing under the lock answers to that terminal take. Outside
   the hub it asks the hub (`agents deliver {terminal, text}`), so every caller meets the same refusals.
 - **The agent table** (`core/src/agent.rs`) says, where it was measured, how a permission mode is passed at start
-  (`mode`: Claude Code's `--permission-mode {mode}`), which keys stop a turn in the agent's own terminal (`interrupt`:
-  `esc` for Claude Code and Codex) and how its permission prompts read (`permission`). An agent with none of them does
-  without what needs them; `agents.commands.<id>.mode|interrupt|permission` in the config overrides them.
+  (`mode`: Claude Code's `--permission-mode {mode}`, the mode named as its help lists it, `manual` for `default` where
+  the help lists no `default`), which keys stop a turn in the agent's own terminal (`interrupt`: `esc` for Claude Code
+  and Codex) and how its permission prompts read (`permission`). An agent with none of them does without what needs
+  them; `agents.commands.<id>.mode|interrupt|permission` in the config overrides them. Beside it: `CATALOG` (the
+  control request that answers with its models over its stream, and the switches that open the stream for that one
+  request: Claude Code's `list_models`), `VERSIONED` (how it prints its version, which keys what was read of it),
+  `switches::HELP` (which of its `--help` options list its permission modes and effort levels) and `modes::MODES` (its
+  permission modes, one row each: id, aliases, label, icon, loud, offered, unasked, cycle; an agent with a `mode`
+  column and no rows of its own runs in Claude Code's words). Every surface that names a mode (the chat's chip and
+  ⇧⇥, Start work's pills, a routine's mode, `cockpit session modes`) reads `modes`, offered as the help lists them.
 
 - **Servers** (`connectors/`, `hub/src/feed/mcp.rs`): the hub is an MCP client. A source whose `server` names an entry
   of `servers` in `config.json` (a URL cockpit logged in to with `cockpit connector login`, a URL with headers or a
@@ -821,8 +981,9 @@ transcript as before. `cockpit session run <agent> <cwd> <prompt>` drives one fr
 
 ## View `agents` (every agent terminal, both halves)
 
-Built by `cockpit_agents::gui` in the hub, pushed again when an agent's status changes (the hub polls the frontends
-every 2 s), when the `inbox`/`ci`/`agents` documents change, when a driven session moves, or after its own action. Subscribe with
+Built by `cockpit_agents::gui` in the hub, pushed again when an agent's status changes (the hub follows `hc events`
+and looks when a terminal is made, ends or changes status, else every 10 s; every 2 s while an agent waits on a
+question, the herdr TUI runs or the events are not followed), when the `inbox`/`ci`/`agents` documents change, when a driven session moves, or after its own action. Subscribe with
 `{name: "agents", args: {frontend: "app"}}` (the Herdr app's terminals; `"tui"` for herdr's panes, no args for both).
 
 ```jsonc
@@ -858,6 +1019,9 @@ every 2 s), when the `inbox`/`ci`/`agents` documents change, when a driven sessi
                                              // and no surface offers its choices: it is answered in the agent's terminal
       "unasked": [],                         // the choices that turn on a mode running every tool unasked (Claude's bypass,
                                              // Codex's full access): each surface asks a step of its own before one goes
+      "markdown": false,                     // the preview is Markdown (a plan): the card renders it instead of showing it as typed
+      "view": null,                          // a plan kept as a view of its session (`plan-<session>-<n>`): cards show one line
+                                             // that opens it in the side panel
       "asked": "9f3c0a12b4e6d7f8",           // a terminal's question: its fingerprint (its own block of lines, its choices,
                                              // and the count of prompts seen), sent back with its answer
       "ask": null                            // a driven session's permission: its ask id (toolu_…), sent back instead
@@ -876,10 +1040,25 @@ every 2 s), when the `inbox`/`ci`/`agents` documents change, when a driven sessi
     "ticket": {"key": "ENG-412", "title": "…", "url": "…", "status": "In Progress"},          // or null
     "pr": {"number": 2198, "url": "…", "title": "…", "state": "open", "draft": false, "review": "APPROVED", "ci": "SUCCESS"},  // or null
     "ci": {"state": "fail", "label": "lint failing", "done": 9, "total": 9},                 // running | pass | fail, or null
+    "links": [{                              // what it works with, grouped by kind and named after the service, always in this
+                                             // order: its PRs, its tickets, CI, deploy dashboard, deploy run, then the pages its
+                                             // transcript cites kind by kind (`core/src/sites.rs`, up to 12 of a kind, the last
+                                             // cited first). The ticket, PR and CI come from the conversation (what it cites or
+                                             // creates), from the branch too only with `links.fromBranch`
+      "kind": "pr", "name": "GitHub", "icon": "git-pull-request",
+      "label": "GitHub",                     // what a chip reads: the name, with the first item's detail when two groups share a name
+      "items": [{"detail": "#2198 · Daily quotas", "url": "https://…", "title": "Daily quotas", "state": "open"}, …]
+    }, {"kind": "ticket", "name": "Linear", "icon": "ticket", "label": "Linear", "items": [{"detail": "ENG-412 · Daily quotas", "url": "…", "title": "…", "state": "In Progress"}]},
+       {"kind": "ci", "name": "CircleCI", "icon": "circle-dot", "label": "CircleCI", "items": [{"detail": "lint failing", "url": "…/checks", "state": "fail"}]},
+       {"kind": "slack", "name": "Slack", "icon": "message-square", "label": "Slack", "items": [{"detail": "", "url": "…"}]}],
+    "documents": [{"name": "quota-plan", "title": "Quota rollout plan"}],                   // the views it showed beside itself this week, newest first
     "changes": {"files": 3, "add": 214, "del": 38, "ahead": 2, "behind": 0},                 // or null
     "context": 41,                           // the plugin's figure (percent), or null
     "cost": 1.84,                            // the session's estimate from its transcript (USD, view `usage`), or null
     "page": "https://…",                     // the page beside it, or null
+    "account": "/Users/me/.claude-work",     // the Claude Code config folder it runs on (facts' configDir; a driven session's
+                                             // is the hub's), or null
+    "account_name": "Work",                  // that account's name when the machine has several, else null: a chip on the row
     "time": {"agent_today": 3120, "ticket_today": 4800, "ticket_week": 18000},             // seconds, from the ledger
     "snoozed": {"until": 1793640000000, "label": "until 18:00"},                          // or null ("till done": until null)
     "dismissed": null,                       // {"at": ms} once the person dismissed what it waits on: `stage` is then
@@ -891,10 +1070,18 @@ every 2 s), when the `inbox`/`ci`/`agents` documents change, when a driven sessi
     "interrupt": ["esc"],                    // the keys the agent table says stop its turn (driven rows too), or null where none is measured
     "paused": false,                         // a driven session brought back after a restart: the next prompt picks it up
     "picks": {                               // what a person picks for its agent and how (`Agent::picks_json`), or null
-      "agent": "Claude Code", "models": [{"id": "opus", "label": "Opus"}, …],  // the one catalog (`core::models::of`), which Start work and the routines read too: the
-                                                                               // agent's own listing (`Agent::model_listing`) once it answered, else its table's; a
-                                                                               // driven session shows the models it says it can switch to
-      "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true,      // [] and false: no such picker
+      "agent": "Claude Code", "models": [{"id": "opus", "label": "Opus", "resolved": "claude-opus-5-5", "efforts": […], "fast": true, "description": "…"}, …],
+                                                                               // the one catalog (`core::models::of`), which Start work and the routines read too: the
+                                                                               // agent's own listing (`Agent::model_listing`) once it answered, or its catalog request
+                                                                               // over its stream (`Listing::Probe`, Claude Code's `list_models`, read by `agent::catalog`
+                                                                               // and kept by the agent's `--version`), else its table's; a driven session shows the
+                                                                               // models it says it can switch to
+      "efforts": ["low", "medium", "high", "xhigh", "max"], "fast": true,      // [] and false: no such picker; the table's levels, else the ones its `--help` lists
+      "modes": [{"id": "manual", "aliases": ["default"], "label": "Asks first", "icon": "shield-check", "loud": false, "offered": true, "unasked": false, "cycle": true}, …],
+                                                                           // its permission modes (`core::modes`), in menu order: `id` as its help lists it (`switches`),
+                                                                           // the table's other names in `aliases`; `offered` in the menus (only when the help lists it),
+                                                                           // `loud` asks less (set from a menu or through a confirm), `unasked` runs tools unasked
+                                                                           // (set only confirmed), `cycle` what ⇧⇥ goes through; [] for an agent with none known
       "loading": false,                                                    // true while the agent's own listing is being read; forms refresh until it finishes
       "start": {"model": true, "effort": true, "fast": true},                  // taken at start (the Start work forms)
       "live": ["model", "effort", "fast"],                                      // a driven session takes them over its stream
@@ -930,7 +1117,7 @@ Actions: `hub.act("agents", action, [{…}])`, one object argument.
 
 | Action | Argument | Does |
 | --- | --- | --- |
-| `answer` | `{terminal, choice: n}` · `{terminal, choices: [n…]}` (multi, then Submit) · `{terminal, text, choice?}`, each with the question's `ask` or `asked` and `source` (`"<view>:<click\|key\|command>"`) | Reads the screen again and checks it still asks what `asked` names (after every look, so a question that changes midway stops it), then presses the keys (`hc keys` / `herdr pane send-keys`), pastes text; a driven session's ask goes to the session. A missing or different `ask`/`asked` is refused: "The question changed — look again". Nothing is allowed by default: a terminal's permission takes only the numbered `choice` the person picked (Claude's "Yes, and don't ask again" included), a driven session's takes `1` (allow) or `2` (deny), and words, ticks or a number its screen does not show are refused. A permission is told by its agent's prompt shapes (the `permission` column of `core/src/agent.rs`: Claude Code's tool, plan and folder-trust prompts, Codex's command and edit approvals) and by its structure (no free-text field). Answers to one terminal take turns. Every answer, and a mode that runs tools unasked, comes from a person: the hub refuses one from an agent's process tree (its tools), which it names by the unix socket's peer or, over TCP, by the process holding the source port, and one whose process it cannot name. What that does and does not stop is D9's (see the session view). Detection fails closed: a menu whose choices read like a permission's ("Yes…", "don't ask again", "No, and tell…") is one, whatever the agent; its block runs from the full-width rule at column 0 above it; with no such rule on the screen nothing tells where it starts, so it is `cut` and refused with `terminal_only`'s wording, as is one with nothing of what it would do read. Its card always shows the first lines of what it would do. A choice in the question's `unasked` ("Yes, and bypass permissions", Codex's "Full Access") is picked only with `confirm: true`. Every answer, taken or refused, is a line in `~/.cache/cockpit/agents/answers.log` with its `source` |
+| `answer` | `{terminal, choice: n}` · `{terminal, choices: [n…]}` (multi, then Submit) · `{terminal, text, choice?}`, each with the question's `ask` or `asked` and `source` (`"<view>:<click\|key\|command>"`) | Reads the screen again and checks it still asks what `asked` names (after every look, so a question that changes midway stops it), then presses the keys (`hc keys` / `herdr pane send-keys`), pastes text; a driven session's ask goes to the session. A missing or different `ask`/`asked` is refused: "The question changed — look again". Nothing is allowed by default: a terminal's permission takes only the numbered `choice` the person picked (Claude's "Yes, and don't ask again" included), a driven session's takes `1` (allow) or `2` (deny), and words, ticks or a number its screen does not show are refused. A permission is told by its agent's prompt shapes (the `permission` column of `core/src/agent.rs`: Claude Code's tool, plan and folder-trust prompts, Codex's command and edit approvals) and by its structure (no free-text field). Answers to one terminal take turns. Every answer, and a mode that runs tools unasked, comes from a person: the hub refuses one from an agent's process tree (its tools), which it names by the unix socket's peer or, over TCP, by the process holding the source port, and one whose process it cannot name. What that does and does not stop is D9's (see the session view). Detection fails closed: a menu whose choices read like a permission's ("Yes…", "don't ask again", "No, and tell…") is one, whatever the agent; its block runs from the full-width rule at column 0 above it; with no such rule on the screen nothing tells where it starts, so it is `cut` and refused with `terminal_only`'s wording, as is one with nothing of what it would do read. Its card always shows the first lines of what it would do. A plan approval (Claude Code scrolls the plan in a box, so its screen holds part of it) takes the whole plan from the transcript instead, where the agent's table (`PLANS` in `core/src/agent.rs`) says it is kept: the unanswered plan call's argument (Claude Code's `ExitPlanMode`, Qwen Code's `exit_plan_mode`), the plan file that call names (Gemini CLI), or the last message of a turn in plan mode (Codex); its `preview` is then the plan, `markdown` true, nothing cut, and the menu a permission whatever the agent's shapes say. The approval is told by its question or a choice naming the plan, or by Qwen Code's documented choices. Each plan of an app terminal or a driven session is also kept once as a show view of its session, `plan-<session>-<n>` titled "Plan n · <its first heading>", so it stays in the session's documents and side panel after it is carried out, and a revised plan is the next number; the question's `view` names it. Every card then shows the plan as one line that opens it in the side panel, and Cockpit Chat opens the panel on it by itself the first time it asks. A choice in the question's `unasked` ("Yes, and bypass permissions", Codex's "Full Access") is picked only with `confirm: true`. Every answer, taken or refused, is a line in `~/.cache/cockpit/agents/answers.log` with its `source` |
 | `recap` | `{terminal, force?}` | A digest of the session's transcript (its task and latest exchanges) handed to an agent run kept aside: no tools, no slash commands, nothing saved; the session's own agent where it has that isolation, else one that does (cached per transcript); fills the row's `recap`. Asked by itself on haiku a minute after a turn ends when the agent was not seen meanwhile (config `agents.recap`: `auto`, or `manual`) |
 | `snooze` | `{terminal, until}` | `until`: ms, `"1h"`, `"18:00"`, `"tomorrow"`, `"done"` (till its status changes), or null to wake |
 | `seen` | `{terminal}` | Looked at in its current status (`unread` goes) |
@@ -939,6 +1126,8 @@ Actions: `hub.act("agents", action, [{…}])`, one object argument.
 | `focus` | `{terminal}` | Brings the agent's tab into view, and marks it seen |
 | `pick` | `{terminal, setting: "model" \| "effort" \| "fast", value, source}` | A model, an effort level or fast mode (`value` a bool): a driven session takes it itself (`session::pick`); a terminal gets its agent's own command (`picks.typed`) typed through `deliver` while it rests (idle, done or failed), refused while it works or waits on a question, and for a setting its agent changes only by hand ("change it in Codex's terminal: /fast") or a value it does not take. Fast mode on only from a person; logged in `answers.log` |
 | `interrupt` | `{terminal}` | Stops a working agent's turn: a driven session's interrupt request, else its agent's `interrupt` keys from `core/src/agent.rs` (Claude Code and Codex: esc), pressed between answers once its screen, read again, shows no menu; refused for an agent not working or with no measured key (`stoppable` false), while a stop already waits (5 s, or until it leaves its turn), and to another agent's process tree. The note is "asked it to stop", since the turn ends when the agent says so: then done and interrupted (told by its transcript first; a pane still shown working 5 s after a stop rests when its transcript says so), and its prompt queue pauses |
+| `keys` | `{terminal, keys: [...], source}` | Presses keys in a terminal agent's own terminal, for a dialog a command opened there or its completion menu: the arrows, ⏎, ⎋, Tab, ⇧⇥, space, backspace, a digit or letter, `ctrl+` a letter (never ctrl+c, ctrl+d, ctrl+z). From a person only, on their own agent; refused for a driven session. For 3 s after, the chat reads that screen every half second |
+| `type` | `{terminal, text, source}` | Keeps a terminal agent's box showing `text` as the chat's box is typed into (a `/` command): the line cockpit typed last is extended, or emptied (the agent's `clear` keys, `ctrl+u` by default) and typed again, one key per character; empty `text` empties it. Refused while the box holds words cockpit did not type, while the agent waits on a question, and while a dialog is up (its completion menu is fine). From a person only |
 
 What a blocked terminal asks is read off its screen (`agents/src/prompt.rs`): a menu's choices, else the agent's last
 message (from its last "⏺"/"•" line, its last four lines) when it asks something or an empty input box waits for words.
@@ -1011,7 +1200,8 @@ ticket, PR and CI come from git in its folder and the inbox, as a terminal's do.
 ## View `usage` (every agent's limits and tokens, both halves)
 
 Built by `cockpit_core::usage` in the hub from what already exists on the machine: Claude Code's status line
-(`~/.cache/cockpit/limits.json`, `{at, limits: [{name, percent, resetsAt}]}`, which the plugin writes), the
+(`~/.cache/cockpit/limits/<folder>.json`, `{at, dir, limits: [{name, percent, resetsAt}]}`, one per Claude Code config
+folder, which the plugin writes; a session on `~/.claude` also writes `limits.json`, the same without `dir`), the
 `rate_limit_event`s of the sessions cockpit drives (`claude-stream`, as of the session's `rate_limit_at`, which may carry
 a verdict and no percent), and the last `token_count` of each limit bucket (`limit_id`) in the newest Codex rollout of
 the last 8 days' folders (`codex-rollout`: `rate_limits.primary/secondary`, plan and credits), Copilot's quotas as
@@ -1038,6 +1228,7 @@ did, and `usage` each time; the views only read what that thread keeps.
     "agent": "codex", "name": "Codex", "icon": "codex", "letter": "X", "reports": true,
     "state": "stale",                        // fresh | stale | none ("No recent reading") | unreported | unavailable
     "words": "as of 11:52 · stale",          // "Not reported by this agent", "Usage unavailable: …"
+    "account": null,                         // of several Claude Code accounts, the one this card is: {dir, name, default}
     "identity": {"signed_in": true, "account": null, "org": null, "plan": "Plus", "words": "ChatGPT Plus plan"},
                                              // this machine's account, shown beside the windows and never as theirs:
                                              // Claude's is oauthAccount's emailAddress and organizationName of
@@ -1064,6 +1255,18 @@ did, and `usage` each time; the views only read what that thread keeps.
 }
 ```
 
+**Several Claude Code accounts.** Each account is a config folder (`CLAUDE_CONFIG_DIR`): the folders under the home
+folder named like Claude Code's (`.claude`, `.claude-work`, `.claude_lab`) whose `.claude.json` names an account, those
+`claude.accounts` lists in the config (`[{dir, name}]`), and any folder a `limits/` file names
+(`cockpit_core::accounts`). With two or more, Claude is one provider per account, the default first (`claude.default`,
+else the hub's own folder): its `account` is `{dir, name, default}`, its identity reads "Claude Code in ~/.claude-work:
+…", and each of its windows (in `providers`, `windows` and the agents view's `quota`) carries `account` (the folder),
+`account_name` and `account_default`. Readings never mix across accounts: limits.json counts as `~/.claude`'s, a session
+cockpit drives as the hub's folder. The herdr sidebar's `$limits` is the default account's; Home's bars and the drawer
+show the account of the agent in front (the agents row's `account`), else the default's (`forAccount` in
+`mods/cockpit/usage.js`); its header chips are `usage-claude` and `usage-claude-<name>`. With one account nothing of
+this shows and every field above is absent.
+
 The hub alone writes the herdr TUI's `$limits` token, source `cockpit` on the inbox space's row: on its first pass
 whatever it is, then when it changes and every 5 minutes, each write lasting 11 minutes (`--ttl-ms`), so a hub that
 dies leaves no reading behind for long. When the hub stops idle or on SIGTERM (`cockpit hub stop`), SIGINT or SIGHUP,
@@ -1084,8 +1287,11 @@ split over the tickets its cost book (`~/.cache/cockpit/costs/<session>.json`, t
 proportions; spend made on no ticket is booked under `(no ticket)`, which weighs in and is never shown. Every cost cockpit
 shows is this one, marked estimated: the inbox's ticket costs and their `ticket_estimate` history, Home's spend and each
 agent's `cost` in the agents view. Books of sessions that never got an estimate go after 30 days. Drawn by `usage.js` (the Usage
-sheet, each agent under its logo with its state, account and windows, from a quota bar, Home's spend tile or the
-palette's "Usage and limits"; ⇧R reads every agent's files again), `QuotaGroups` (as `QuotaBars`) in the sidebar and the
+sheet, from a quota bar, Home's spend tile or the palette's "Usage and limits": first whether each window will last
+(`pace.js`: where its pace heads by its reset, when it would run dry, its use split by project and its even pace as a
+tick), then where the tokens went today or over the 7 days (by project with each day's line, the biggest sessions, by
+model; the count's `projects`, `sessions` and `models`), then each agent under its logo with its state, account and
+windows; ⇧R reads every agent's files again), `QuotaGroups` (as `QuotaBars`) in the sidebar and the
 recap, each provider's logo and name over its windows, a provider with no source saying "not reported", one awaiting its source saying "no reading yet", and each provider's tightest window beside its logo in the Chat drawer, tinted with its text. In a shell:
 `cockpit usage [--json]` (without a hub, the windows at once and the tokens once counted), also the TUI palette's
 "Usage and limits".
@@ -1098,7 +1304,8 @@ Herdr app. In the app it writes no herdr tokens: what the TUI's sidebar rows sho
 - **Agent facts** (both frontends): each interactive session patches the store document `agents` with
   `{"<handle>": facts}` when a fact changes, and `{"<handle>": null}` when it ends. `facts`: `session`, `transcript`,
   `cwd`, `repo`, `branch`, `ticket`, `task` (the TUI pane's topic, else null), `page` (URL beside it), `pageTitle`,
-  `context` (%), `cost` (USD, this session), `account`, `at`, plus `frontend`, `terminal` (`t3`, null in the TUI),
+  `context` (%), `cost` (USD, this session), `account`, `configDir` (its Claude Code config folder: `CLAUDE_CONFIG_DIR`,
+  else `~/.claude`; the transcript is under it), `at`, plus `frontend`, `terminal` (`t3`, null in the TUI),
   `space`, `tab`, `version`, `pr` (`{number, url, failing}`), `ci` (`{running, done, total}`), `clash` (`{label,
   space, tab}`: another session on the same branch), `views` (`[{name, open}]`, its show panes) and `last` (`{at,
   durationMs, text}`: its last answer's first line). Unknown is null.
@@ -1115,6 +1322,27 @@ Herdr app. In the app it writes no herdr tokens: what the TUI's sidebar rows sho
   the app's socket (`HERDR_SOCKET_PATH`); `cockpit browse --env` prints them as exports, and the plugin sets them for a
   Claude Code session at its start. A session the window shows nowhere gets the reason and the default browser.
   Cockpit Chat shows that browser in its side panel (below).
+- **The Chromium side browser** (`sideBrowser: chromium`, macOS; [browser.md](browser.md) is its guide): cockpit's own
+  Electron shell (`browser/`), one process the hub starts (`cli/src/browser/hub.rs`) and every command reaches on
+  `~/.cache/cockpit/browser.sock`, one JSON request per line (`browser/main/protocol.js` lists the ops). A browser
+  belongs to a session and is named by its owner, the session's app terminal (`app:t3`). `cockpit browse` goes there
+  instead of terminal-browser (`core/src/browser.rs` `engine_for`): `act browser open {url, owner, session, cwd}` starts
+  the shell and opens the page in that session's browser, and `cockpit browse action` pins agent-browser to its active
+  tab on Chromium's debugging port. The window is docked from three sides. The `web` view (`web.js`, the `web` child of
+  `panel-body` in both layouts) only draws the slot and writes its size to the shared store (`cockpit.web.size`). The
+  sidebar, which is in every layout, follows it (`followBrowser`): ten times a second it tells the hub the slot with
+  `act browser slot` when it changed (its rectangle inside the window, whether the panel shows it, whether something of
+  cockpit's covers it, the terminal in front), one request at a time, and it moves the panel with the session in front
+  (`panelSteps`). The browser package has no sidebar, so its `web` view follows the browser itself, in whatever layout
+  its block is put: `slot.js` finds the block in the layout's tree, the slot shows when nothing down to it is hidden and
+  every stack on the way is turned to it, and a page an agent opens or a Cmd-click brings it on screen. The hub adds the
+  Herdr app's process, the owner, the worktree of the folder in focus and its servers; the shell follows the Herdr
+  window on screen through `cockpit browser track` and lays its window on the slot, one step above the Herdr window,
+  when the session in front has a browser. The hub's `browser` view (`{enabled, installed, docked, running, run, shown,
+  frame, current, tabs: {owner: count}, opened: {owner, at}}`) is what the slot draws: the shell's last frame while its
+  window is hidden, and `opened` is what brings the panel to a page an agent opens. Notes a person sends from the page
+  arrive as the shell's `grab.send {owner, markdown}` event, and the hub types them to that owner through `deliver`. The
+  hub closes the browsers of sessions whose terminal is gone.
 - **Open in editor** (`editor.js`, `openInEditor(folder, machine)`) and **fork a session** (`agents fork`) are in the
   palette and on the pane header (`{app: "pane"}`, hover: editor, fork to a tab, split, zoom, close).
 
@@ -1241,19 +1469,21 @@ effects, and only on this machine (refused off loopback):
  "repo": "api" /* a checkout of the repos folder */, "base": "main", "worktree": "new" /* or "here" */, "branch": "",
  "agent": "claude", "model": "", "effort": "high", "fast": true /* left out: the agent's own */, "mode": "plan",
  "existing": true, "dirty": true, "trust": "<setup hash>", "setup": false, "confirm": true, "path": "<folder>",
- "forkSetup": true, "driven": false, "lastRepo": false}             // set by fixes and options; lastRepo: no fallback repo
+ "forkSetup": true, "driven": false, "lastRepo": false,             // set by fixes and options; lastRepo: no fallback repo
+ "account": "~/.claude-work"}                                      // the config folder of the account it runs on; "" the default
 // → the plan
 {"ok": false, "kind": "ticket" /* prompt | pr */, "title": "ENG-412 Store and enforce daily quotas", "label": "eng-412",
  "place": "worktree" /* checkout | here | space | focus */, "repo": "api", "remote": "origin", "base": "main",
  "branch": "me/eng-412-…", "branchFrom": "template" /* typed | tracker | pr | current */, "path": "/…/.herdr/worktrees/api/me-eng-412-…",
  "cross": false, "setup": {"command": "npm ci", "hash": "…"}, "agent": "claude", "agentName": "Claude Code", "model": "",
  "effort": "high", "fast": true, "mode": "plan" /* "" for an agent whose table row takes none */, "prompt": "…",
+ "account": "/Users/me/.claude-work", "accountName": "Work" /* null with one account, or for an agent that picks none */,
  "steps": [{"id": "fetch" /* worktree | space | setup | agent | ticket, in the order they run */, "text": "fetch origin/main"}],
  "blockers": [{"step": "branch", "text": "The branch me/eng-412-… exists already",
                "fixes": [{"label": "Use it", "set": {"existing": true}}, {"label": "Rename", "set": {"branch": "me/eng-412-…-2"}}]}],
  "options": [{"label": "Use as a prompt", "set": {"source": "prompt"}}],
  "notes": ["Your checkout of api has 2 uncommitted changes: the worktree starts from origin without them"],
- "choices": {"repos": ["api", "web"], "agents": [{"id", "name", "icon", "installed", "models", "modes": [{"id", "label"}], "drives", "picks"}], "agent", "repo", "mode"}}
+ "choices": {"repos": ["api", "web"], "agents": [{"id", "name", "icon", "installed", "models", "modes": [{"id", "label", "icon", "loud", "unasked", …}] /* the offered ones of `picks.modes`, for an agent whose row takes a mode */, "drives", "picks", "accounts": [{"dir", "name", "default"}] /* with several accounts, for an agent whose row has `account_env` */}], "agent", "repo", "mode"}}
 ```
 
 - **Source.** A PR by its URL; a ticket the inbox or `tickets.keys` knows by its key or URL, or one the tracker
@@ -1263,7 +1493,13 @@ effects, and only on this machine (refused off loopback):
   `source` (a closed or merged PR or ticket, a ticket someone else holds), `repo`, `github`, `base` (unknown default
   branch, a typed base the remote lacks), `branch` (exists: Use it / Rename; not a branch name; nothing to name it
   after), `worktree` (a folder in the way: Use another folder; uncommitted changes when working in the checkout),
-  `setup` (new or changed: Run it / Skip it this time), `agent` (not installed; Full access not confirmed).
+  `setup` (new or changed: Run it / Skip it this time), `agent` (not installed; Full access not confirmed; an account
+  that is none of the machine's: Use the default account; a driven start on another account than the hub's: Start it
+  in a terminal).
+- **Accounts.** An agent whose table row names an `account_env` (Claude Code's `CLAUDE_CONFIG_DIR`) starts, on a machine
+  with several accounts, on the one picked, else the default (`claude.default`): the start's script exports that
+  variable before the setup and the agent. A session cockpit drives runs on the hub's own account only, since its
+  transcript is looked for there.
 - **Forks.** A fork's PR is fetched into `<remote>/pr/<n>` and checked out as the branch `pr/<n>`, never onto a branch
   of yours; a local `pr/<n>` that is not its head blocks. Setup stays off for a fork's code unless asked
   ("Run setup from the fork's tree"), and your checkout's git hooks run on it when its worktree is added.
@@ -1502,9 +1738,11 @@ update.json's notes between the two.
 
 ## Views `mail` and `mail-thread` (the mail space, both halves)
 
-Built by `cockpit_mail::gui` from the hub's `mail` document (`{at, messages, notified, by?, error?}`, written by the hub
-through its own mail server or by a Claude Code session through the mail connector). The TUI app (`cockpit mail`, run in
-the `mail` space) draws the same model: the latest 15 unread messages, then the latest 15 read ones, each newest first.
+Built by `cockpit_mail::gui` from the hub's `mail` document (`{at, messages, notified, archived?, by?, error?}`, written
+by the hub through its own mail server or by a Claude Code session through the mail connector; `archived` holds the
+messages archived in the last ten minutes, which a listing that still has them leaves out). The TUI app (`cockpit mail`,
+run in the `mail` space) draws the same model: the latest 15 unread messages, then the latest 15 read ones, each newest
+first.
 
 ```jsonc
 {
@@ -1635,17 +1873,27 @@ stretch of skips: it keeps the first skip's id).
 - **`review`** (`{app: "review"}`, or `{repo, terminal, scope}`): the followed agent's repo (the focused terminal's, or
   the one a view hands over with `followInReview(handle, cwd)`, kept in shared `review.subject`), scope Uncommitted |
   Branch (against `origin/HEAD`, main or master, from the merge base) | PR (`gh pr view` + `gh pr diff`, kept a minute).
-  Hub view `review {repo, scope, since, load}` (polled every 3 s while shown) gives the files, `about` (branch, base,
-  commits, PR) and `walkthrough`; a file also carries `old_path` (a rename), `binary` with `size` (bytes, from the working
+  The header names the repo and, when the chat shares several (`where().repos`, projects.js), a pill per repo
+  (`review-repo-<path>`, `Pills` from `pills.js`) picks the one reviewed until the focus moves to another agent; the
+  branch chip (`review-branch`, `b`) opens a menu of the branches to review there: the one checked out, the ones the
+  chat lists per repo (`branches`), the followed agent's PR's, the one shown. A branch that is not checked out shows
+  its commits (Branch, `git diff <merge base> <branch>`, no working tree) or its PR, the header says "not checked out"
+  and the Uncommitted tab is muted; picking Uncommitted forgets the branch.
+  Hub view `review {repo, scope, branch, since, load, agents}` (polled every 3 s while shown; `branch` another branch than
+  the one checked out, else omitted) gives the files, `about` (`branch` the one shown, `head` the one checked out,
+  `checked_out`, `base`, `commits`, `pr`; an error answers `about: {branch, head, checked_out}` too, and `uncommitted` on
+  a branch not checked out is one: "<branch> is not checked out: pick Branch or PR") and `walkthrough`; a file also carries `old_path` (a rename), `binary` with `size` (bytes, from the working
   tree), and `large: true` with `total` when it has more than 1500 lines and `load` does not name it (its lines then
   come empty: "Large diff · N lines · Load it"). `review {prompt: {scope, comments}}` gives `{prompt}`, the review as an
   agent reads it. Actions `review send [handle, {scope, repo, comments, to}]` (one numbered message through `deliver`,
   to a terminal or a driven session, refused while it waits on a question; the note names `to`), `review walkthrough
-  [repo, scope, model]`, `review stop_walkthrough [repo, scope]`. The footer's To button (⇧T) picks who gets it among the
+  [repo, scope, model, branch?]`, `review stop_walkthrough [repo, scope, branch?]` (a branch not checked out has a
+  walkthrough place of its own, `<scope>@<branch>`). The footer's To button (⇧T) picks who gets it among the
   agents view's rows working in the repo (driven ones included) or a new agent, which `start work` opens in the repo's
   checkout (`{source: "prompt", text: <prompt>, repo, worktree: "here", dirty: true}`); the choice is kept per repo in
   shared `review.to`. Commands `cockpit.review:open:<path>` reviews that folder; `review:scope:<s>`,
-  `review:mode:diff|walk`, `review:submit`, `review:to` (the menu), `review:to:<handle|new>`, `review:follow:<handle>`
+  `review:mode:diff|walk`, `review:submit`, `review:to` (the menu), `review:to:<handle|new>`, `review:branch` (the
+  menu), `review:branch:<name>|<repo>` (taken by the copy reviewing that repo), `review:follow:<handle>`
   (empty: the focus again).
   The herdr TUI's review space (`cockpit review`, `prefix+shift+c`) reads the same scopes with `review::read` and
   sends through the same actions, to the agent it follows or the one `T` picks for the worktree (a driven session, or a
@@ -1657,6 +1905,8 @@ stretch of skips: it keeps the first skip's id).
 - `diff.js` (`DiffView`) is the shared diff: folding files, unified or side by side, a cursor, comments as rows under
   their line, the composer floating over the list (docked under it when narrow). `diagram.js` lays out and draws
   flowcharts and sequence charts natively; `plot.js` draws the charts.
+- A `table` block sorts on a header click or `1-9`. Dragging a header's right edge gives every column a width of its own,
+  and a table wider than its card then scrolls sideways; a double-click on an edge fits the columns to the card again.
 
 ## Design kit (`ui.js`)
 
@@ -1711,6 +1961,9 @@ wide, into `docs/app/` (`OUT`, `WIDTHS`, `THEMES` change that). It brings the wi
 
 - The question parser and its key sequences (`herdr/tui/agents/src/prompt.rs`) are ported from
   [herdr-relevo](https://github.com/johnny4young/herdr-relevo)'s `lib/prompt.js` (Apache-2.0).
+- The Chromium side browser's element picker, its notes' Markdown, its cookie import, its viewport sizes and its rules
+  for permissions and sleeping tabs are ported from [Orca](https://github.com/stablyai/orca) (MIT); see
+  `THIRD_PARTY_NOTICES.md`. Its per-worktree tabs, its profiles and its design mode follow Orca's browser.
 - The recap, the stages by whose move it is and the recap popup's layout follow
   [herdr-recap](https://github.com/mrolafsson/herdr-recap) (MIT).
 - The monitor's segmented meters and history strips follow [herdr-vitals](https://github.com/mrolafsson/herdr-vitals)

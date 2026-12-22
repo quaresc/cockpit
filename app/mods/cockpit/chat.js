@@ -1,59 +1,44 @@
 // The conversation with the chat's subject (the agent in front, or the one `chat:open` named), read rather than watched:
 // what you said, one folded row for everything the agent did, the answer under a rule, and the box you answer in.
 
-import { div } from "gpui-kit";
+import { div, image } from "gpui-kit";
+import * as kit from "gpui-kit";
 import { h_flex, v_flex, Scrollbar, Input, InputState, TextView } from "gpui-base";
+import { CodeBlocks, segments } from "./codeblock.js";
 import * as base from "gpui-base";
 
 // A Herdr older than 0.1.15 has no ScrollHandle: the conversation still draws, it just does not follow its own end.
 const ScrollHandle = base.ScrollHandle ?? null;
-import { focused, run, exec, notify, shared, setShared, window as win } from "herdr";
+import { focused, run, exec, notify, shared, setShared, appHome, home, window as win } from "herdr";
+import * as herdr from "herdr";
 import * as hub from "./hub.js";
 import { take, testKeys } from "./person.js";
 import { openUrl } from "./hub.js";
 import { openPanel } from "./status.js";
-import { AgentsModel, QuestionCard, UndoRow, oneTimeKey } from "./agentsui.js";
-import { inFront } from "./front.js";
-import { CHAT_SUBJECT, CHAT_PIN, CHAT_ASK, pinChat, frontAgent, chatAgents } from "./screens.js";
+import { AgentsModel, QuestionCard, DialogCard, UndoRow, oneTimeKey, pendView } from "./agentsui.js";
+import { inFront, windowHidden } from "./front.js";
+import { CHAT_SUBJECT, CHAT_PIN, CHAT_ASK, pinChat, frontAgent } from "./screens.js";
+import { childTerminals } from "./fleet.js";
 import { followInReview } from "./review.js";
-import { windowsWords } from "./usage.js";
+import { showWhere } from "./projects.js";
+import { windowsWords, forAccount } from "./usage.js";
 import { Started } from "./doctor.js";
 import { ChatStart } from "./chatstart.js";
-import { modelName, pickChips } from "./picks.js";
+import { modelName, pickChips, modeOf, modeChoices, unaskedModes, asksLess, nextMode } from "./picks.js";
 import { statusMark } from "./chat-top.js";
 import { hint, keyText } from "./commands.js";
-import { pasteImage } from "./paste.js";
+import { pasteImage, thumbnail, IMAGE_LINE } from "./paste.js";
+import { linkify, imagesIn, pathOf, fileAndLine, expand } from "./textlinks.js";
+import { openCode } from "./code.js";
 import { TOOK, boxTakesBack } from "./browser.js";
-import { tokens, TEXT, RADIUS, Icon, Spinner, Chip, Empty, Card, Button, HubDown, openMenu, AgentLogo } from "./ui.js";
+import { tokens, TEXT, RADIUS, Icon, Spinner, Chip, Empty, Card, Button, HubDown, openMenu, AgentLogo, dur, keysIn } from "./ui.js";
 import { NEXT_KEYS, NextSteps, nextKey, nextShown } from "./next-steps.js";
-
-/** The permission modes the chip wears: what it says, how it looks, and whether the menu offers it. */
-const MODES = {
-  default: { label: "Asks first", icon: "shield-check", loud: false, offered: true },
-  acceptEdits: { label: "Edits freely", icon: "triangle-alert", loud: true, offered: true },
-  plan: { label: "Plan only", icon: "map", loud: false, offered: true },
-  bypassPermissions: { label: "Full access", icon: "triangle-alert", loud: true, offered: true },
-  manual: { label: "Asks first", icon: "shield-check", loud: false, offered: false },
-  dontAsk: { label: "Never asks", icon: "triangle-alert", loud: true, offered: false },
-  auto: { label: "Auto", icon: "triangle-alert", loud: true, offered: false },
-};
 
 /** The subject of a start box the palette opened: no agent, the box is Start work. */
 const BLANK = "start:";
 
-/** The modes in which tools run without asking first: each waits for the person's yes. */
-const UNASKED = ["bypassPermissions", "auto"];
-
-/** The modes that let it do more without asking: set only from the mode menu the person opened, or a confirm. */
-const ASKS_LESS = ["acceptEdits", "bypassPermissions", "auto", "dontAsk"];
-
-/** ⇧⇥'s cycle, as the session's own (`session::CYCLE`). */
-const CYCLE = ["default", "acceptEdits", "plan"];
-
-/** The mode ⇧⇥ moves to from `now`. */
-function nextMode(now) {
-  return CYCLE[(Math.max(CYCLE.indexOf(now), 0) + 1) % CYCLE.length];
-}
+/** What the mode chip wears for a mode its agent's `picks.modes` do not name: shown as the agent reports it. */
+const UNKNOWN_MODE = (id) => ({ id, label: id || "Mode", icon: "shield-check", loud: false });
 
 /**
  * The choice a digit the person pressed answers, or null: with the empty box focused for a question, with its card
@@ -73,7 +58,9 @@ export function digitAnswers(event, { question, typed = "", focused = false, car
  * The chat's own keys and the flag of its key context each one needs. GPUI gives a key to the deepest binding before any
  * `on_key_down`, so the box's own Tab, ⏎ and ⎋ and the window's focus moves would take them first.
  */
-const OWN_KEYS = { tab: "chat_tab", "shift-tab": "chat_cycle", escape: "chat_escape", enter: "chat_complete" };
+const OWN_KEYS = { tab: "chat_tab", "shift-tab": "chat_cycle", escape: "chat_escape", enter: "chat_complete", up: "chat_up", down: "chat_down", left: "chat_left", right: "chat_right" };
+/** The keys a dialog or a completion menu in the agent's terminal takes while the chat mirrors it. */
+const DIALOG_KEYS = ["up", "down", "left", "right"];
 
 /** The flag of the keys that pick a next step (1, 2, 3) or put them away (0), while next steps show. */
 const NEXT_FLAG = "chat_next";
@@ -96,13 +83,15 @@ export function chatBindings() {
  * The chat's key context: a flag for each key it has a use for now, so any other key, or one it has nothing to do with,
  * keeps doing what it does elsewhere. Behind another screen, or while it does not hold the keyboard, the chat takes none.
  */
-export function chatContext({ front = true, holds = true, hints = false, question = false, live = false, closes = false, confirm = false, next = false } = {}) {
+export function chatContext({ front = true, holds = true, hints = false, question = false, live = false, closes = false, confirm = false, next = false, dialog = false } = {}) {
   const flags = [];
   // A popup over the chat (the palette, a menu) has the keyboard: its keys are its own.
   if (!holds) return "CockpitChat";
-  if (front && !confirm && (hints || question)) flags.push(OWN_KEYS.tab);
+  if (front && !confirm && (hints || question || dialog)) flags.push(OWN_KEYS.tab);
   if (front && !confirm && live) flags.push(OWN_KEYS["shift-tab"]);
-  if ((front && (hints || closes || next)) || confirm) flags.push(OWN_KEYS.escape);
+  if ((front && (hints || closes || next || dialog)) || confirm) flags.push(OWN_KEYS.escape);
+  // The arrows move through what the terminal shows, while it shows a dialog or completes a command.
+  if (front && !confirm && dialog) flags.push(...DIALOG_KEYS.map((key) => OWN_KEYS[key]));
   // ⏎ is the chat's while it holds the box: it completes a hint, else sends, and ⇧⏎ stays the box's new line.
   if (front && !confirm) flags.push(OWN_KEYS.enter);
   // Next steps take 1, 2, 3 and 0 only while they show, which is with the box empty: typed digits stay digits.
@@ -125,7 +114,13 @@ const ASKED_MS = 10 * 60_000;
 
 
 /** The most of a conversation's latest messages the hub's chat view sends, however many are asked for. */
-const CEILING = 20_000;
+/** The chat view's fields that move while a turn runs, and the ones that move only with the transcript. */
+const CHAT_META = ["agent", "session", "question", "more", "next", "tasks"];
+const CHAT_MESSAGES = ["messages", "cursor"];
+/** No messages, the same every time, so a page without any is seen as unchanged. */
+const EMPTY = Object.freeze([]);
+/** How long after the last key a `/` command typed here goes into the terminal's own box. */
+const MIRROR_MS = 120;
 
 /** The most rows drawn at once: a window of the conversation slides over the rest as the reader moves. */
 export const DRAW = 300;
@@ -134,26 +129,7 @@ export const DRAW = 300;
 const READ_W = 760;
 const GUTTER = 24;
 
-/** A message's words split on fences, so code is drawn in a box of its own: Herdr's Markdown draws it square. */
-export function segments(text) {
-  const out = [];
-  const fence = /```([^\n`]*)\n([\s\S]*?)```/g;
-  let last = 0;
-  let m;
-  while ((m = fence.exec(text))) {
-    if (m.index > last) out.push({ code: false, text: text.slice(last, m.index) });
-    out.push({ code: true, lang: m[1].trim(), text: m[2] });
-    last = fence.lastIndex;
-  }
-  // A fence still being written is code already, up to where the words stop.
-  const rest = text.slice(last);
-  const open = /```([^\n`]*)\n/.exec(rest);
-  if (open) {
-    out.push({ code: false, text: rest.slice(0, open.index) });
-    out.push({ code: true, lang: open[1].trim(), text: rest.slice(open.index + open[0].length) });
-  } else if (rest) out.push({ code: false, text: rest });
-  return out.filter((s) => s.text.trim() !== "");
-}
+export { segments } from "./codeblock.js";
 
 /** A short hash of the start of some words: part of a row's key, which must not move when older rows come in above. */
 function hashOf(text) {
@@ -185,28 +161,45 @@ const askOf = (q) => (q ? (q.ask ?? q.asked ?? q.text ?? null) : null);
 /** The line an agent's transcript records when the person stops a turn: a marker, not something they said. */
 const INTERRUPTED = /^\[Request interrupted by user\b[^\]]*\]$/;
 
+/** The icon a task's kind wears: a subagent, a background job, a workflow. */
+export const TASK_ICONS = { subagent: "bot", background: "terminal", workflow: "workflow" };
+
+/**
+ * The strip's rows: the running tasks, less those in `stopped` (the ids stopped from here, which leave at once without
+ * waiting for the agent to say so), and the child terminals.
+ */
+export function stripRows(tasks, kids, stopped = null) {
+  return { tasks: (tasks ?? []).filter((t) => t?.state === "running" && !stopped?.has(t.id)), kids: kids ?? [] };
+}
+
 /**
  * The messages as the chat draws them. A turn is what you said, then everything the agent did and thought folded
- * into one row, then the one thing it answers with, or a "stopped" mark when you interrupted it or it failed.
+ * into one row, then the one thing it answers with, or a "stopped" mark when you interrupted it or it failed. The
+ * `tasks` the view lists (subagents, background jobs) ride on the work row holding the call that started each, as
+ * `call.task`, `row.tasks` and `row.running` (how many still run).
  */
-export function rowsOf(messages, { working = false, now = null, stopped = false, failed = false, error = null } = {}) {
+export function rowsOf(messages, { working = false, now = null, stopped = false, failed = false, error = null, tasks = [] } = {}) {
   const rows = [];
   let turn = null;
-  const open = (at, first) => (turn ??= { calls: [], notes: [], from: at, to: at, first, ids: [] });
+  const open = (at, first) => (turn ??= { calls: [], notes: [], steps: [], from: at, to: at, first, ids: [] });
   const close = (live, cut = false) => {
     if (!turn) return;
     const answer = live || cut || !turn.notes.length ? null : turn.notes[turn.notes.length - 1];
     const aside = answer ? turn.notes.slice(0, -1) : turn.notes;
     if (turn.calls.length || aside.length) {
       const ids = answer ? turn.ids.filter((id) => id !== answer.mid) : turn.ids;
-      rows.push({ kind: "work", calls: turn.calls, notes: aside, done: !live, from: turn.from, to: turn.to, secs: secondsBetween(turn.from, live ? now : turn.to), ids, base: `work:${turn.from}:${hashOf(turn.first)}` });
+      // Everything it did and said on the way, in the order it came: the fold's list, its last one what it does now.
+      const steps = answer ? turn.steps.filter((s) => s.note !== answer) : turn.steps;
+      rows.push({ kind: "work", calls: turn.calls, notes: aside, steps, done: !live, from: turn.from, to: turn.to, secs: secondsBetween(turn.from, live ? now : turn.to), ids, base: `work:${turn.from}:${hashOf(turn.first)}` });
     }
     if (answer) rows.push({ kind: "answered", text: answer.text, at: answer.at, ids: [answer.mid], base: `answered:${answer.id ?? answer.at}:${hashOf(answer.text)}` });
     turn = null;
   };
   for (const m of messages ?? []) {
     if (m.tool) {
-      open(m.at, `${m.tool.name} ${m.tool.summary}`).calls.push({ ...m.tool, at: m.at });
+      const call = { ...m.tool, at: m.at };
+      open(m.at, `${m.tool.name} ${m.tool.summary}`).calls.push(call);
+      turn.steps.push({ call });
       turn.to = m.at;
       turn.ids.push(msgId(m));
       continue;
@@ -223,7 +216,9 @@ export function rowsOf(messages, { working = false, now = null, stopped = false,
       continue;
     }
     const mid = msgId(m);
-    open(m.at, text).notes.push({ text, at: m.at, id: m.id, mid });
+    const note = { text, at: m.at, id: m.id, mid };
+    open(m.at, text).notes.push(note);
+    turn.steps.push({ note });
     turn.to = m.at;
     turn.ids.push(mid);
   }
@@ -233,11 +228,35 @@ export function rowsOf(messages, { working = false, now = null, stopped = false,
   if (ended && rows.at(-1)?.kind !== "stopped") rows.push(failed ? { kind: "stopped", failed: true, error: error || null, ids: [], base: "stopped:end" } : { kind: "stopped", ids: [], base: "stopped:end" });
   // A row's key comes from its own messages, not its place: folds and the reading position hold when earlier ones load.
   const seen = new Map();
+  const byCall = new Map((tasks ?? []).filter((t) => t?.tool_use_id).map((t) => [t.tool_use_id, t]));
   return rows.map(({ base, ...r }) => {
     const n = (seen.get(base) ?? 0) + 1;
     seen.set(base, n);
-    return { ...r, key: n === 1 ? base : `${base}#${n}` };
+    const out = { ...r, key: n === 1 ? base : `${base}#${n}` };
+    if (r.kind === "work" && byCall.size) {
+      out.calls = r.calls.map((c) => (byCall.has(c.id) ? { ...c, task: byCall.get(c.id) } : c));
+      out.steps = r.steps.map((st) => (st.call && byCall.has(st.call.id) ? { call: { ...st.call, task: byCall.get(st.call.id) } } : st));
+      out.tasks = out.calls.filter((c) => c.task).map((c) => c.task);
+      out.running = out.tasks.filter((t) => t.state === "running").length;
+    }
+    return out;
   });
+}
+
+/** "2 subagents running", for a folded turn whose tasks still run; "" with none. */
+export function runningWord(row) {
+  const n = row?.running ?? 0;
+  if (!n) return "";
+  const kinds = new Set((row.tasks ?? []).filter((t) => t.state === "running").map((t) => t.kind));
+  const what = kinds.size === 1 && kinds.has("background") ? "background job" : kinds.size === 1 && kinds.has("workflow") ? "workflow" : "subagent";
+  return `${n} ${what}${n > 1 ? "s" : ""} running`;
+}
+
+/** The machine an agent runs on when its terminal is another machine's (`runner/t7`) and this hub reads it from here, so
+ * its transcript is not on this one; null otherwise, a remote desk's rows included since their own hub reads them. */
+export function elsewhere(row) {
+  const address = String(row?.terminal ?? "").replace(/^app:/, "");
+  return !row?.remote && address.includes("/") ? address.slice(0, address.indexOf("/")) : null;
 }
 
 /** Seconds between two RFC 3339 stamps, or null when either is missing or unreadable. */
@@ -303,9 +322,55 @@ function prReadiness(row) {
   return `${pr.draft ? "Draft · " : ""}${checks} · ${review}`;
 }
 
+/** How high an image an answer names is drawn under it. */
+const PICTURE_H = 220;
+
+/** A Herdr older than nested views draws the whole conversation in the chat's own view. */
+const ViewBase = typeof kit.View === "function" && kit.View.prototype ? kit.View : class {};
+
+/** Each chat by number: a nested view's props carry plain data, so its parts find their chat here. */
+const CHATS = new Map();
+let chats = 0;
+
+/** The conversation's scrolling column: drawn again only when its rows or its pills change, never as the box is typed in. */
+class ChatList extends ViewBase {
+  init(props) {
+    this.chat = CHATS.get(props?.chat) ?? null;
+  }
+
+  render(cx) {
+    return this.chat ? this.chat.listEl(cx) : div();
+  }
+}
+
+/** One row of the conversation: drawn again only when what it shows changed, so a reply streaming in redraws itself alone. */
+class ChatRow extends ViewBase {
+  init(props) {
+    this.chat = CHATS.get(props?.chat) ?? null;
+    this.key = props?.key;
+  }
+
+  render(cx) {
+    return this.chat ? this.chat.rowView(this.key, cx) : div();
+  }
+}
+
 export default class Chat {
   init(_props, cx) {
     this.model = new AgentsModel("chat");
+    this.id = ++chats;
+    CHATS.set(this.id, this);
+    // The conversation draws in views of its own, one per row, each drawn again only when it changed (`sync`).
+    this.rowViews = new Map();
+    this.prints = new WeakMap();
+    this.printsByKey = new Map();
+    this.listView = null;
+    if (ViewBase === kit.View && typeof cx.new === "function") {
+      try {
+        this.listView = cx.new(ChatList, { chat: this.id });
+      } catch {}
+    }
+    this.codes = new CodeBlocks();
     this.model.follow(cx);
     // The chat's own keyboard: a digit answers only from a key the person pressed here.
     this.handle = cx.focus_handle();
@@ -325,6 +390,8 @@ export default class Chat {
     this.pointed = false;
     // What a window command typed in the empty box, {target, text}: ⏎ does not start it, a click on ↑ does.
     this.typedOutside = null;
+    // What the box mirrors into a terminal agent's own box (a `/` command as it is typed), and why it stopped.
+    this.mirror = null;
     // Full access waits for a yes: {mode} while the confirm is up.
     this.confirm = null;
     this.value = null;
@@ -333,6 +400,10 @@ export default class Chat {
     // Which turns the reader has folded open or shut by hand; the rest follow whether the turn is over.
     this.folds = new Map();
     this.scroll = ScrollHandle ? ScrollHandle.new() : null;
+    this.widths = new Map();
+    this.spaced = new Set();
+    // Where the reader is, read a few times a second: the scrollbar and the jumps move it without a wheel event.
+    if (this.listView && this.scroll) this.bandTimer = cx.timer.every(50, (later) => windowHidden() || this.keepBand(later ?? cx));
     // Pinned, the newest row stays in view as more come; else the reader stays put and what came after `seenMsg` is
     // counted, `top` saying how far down they are from the wheel and the rows' measured heights.
     this.pinned = true;
@@ -342,7 +413,6 @@ export default class Chat {
     this.seenMsg = null;
     // A conversation's messages as the reader holds them while reading back: what slid out of the hub's latest page
     // stays, so nothing above the reader goes.
-    this.kept = null;
     this.rows = [];
     this.all = [];
     // The drawn window's first row while the reader is away from the end ({key}), and the row a load from the hub
@@ -355,10 +425,11 @@ export default class Chat {
     // A driven session's older pages, fetched as the reader reaches the top: {key, messages, from, to, more}.
     this.older = null;
     // How many of the latest messages the hub sends; "Show earlier" asks for more.
-    this.limit = null;
     // Files to send with the next prompt, as paths, and why the last image pasted was not attached ({why, detail}).
     this.files = [];
     this.pasteNote = null;
+    // The copies drawn of image files, by path: null while copying, {rel, w, h}, or false when the image is gone.
+    this.thumbs = new Map();
     // What was typed for each subject, kept when another one comes in front: {text, files}.
     this.drafts = new Map();
     // Each subject's last send, {state: "sending" | "failed" | "unconfirmed" | "queued", why?, note?}, and the queued
@@ -380,8 +451,9 @@ export default class Chat {
     this.multiLine = Boolean(base.Textarea && base.TextareaState);
     this.input = this.multiLine ? base.TextareaState.new({ placeholder, rows: 1 }) : InputState.new({ placeholder });
     this.input.set_auto_grow?.(1, 8);
-    // The multi-line box says "submit" for ⇧⏎ too, after its new line: ⏎ sends through the chat's own binding instead.
-    this.input.on("submit", (_e, cx) => this.multiLine || this.send(cx, "key"));
+    // The box says "submit" for ⏎ and ⇧⏎ alike, after its new line: ⏎ sends (the new line it put in taken out), ⇧⏎
+    // keeps the new line. The chat's own ⏎ binding sends first where it holds the keys; what is left then is nothing.
+    this.input.on("submit", (e, cx) => this.submitted(e, cx));
     // ⌘V with no text on the clipboard: its image, if any, rides with the prompt as the + menu's does.
     this.input.on("paste_other", (_e, cx) => this.pasteKey(cx));
     // Where the keyboard is decides which keys the chat binds (`chatContext`): each move draws them again.
@@ -390,6 +462,7 @@ export default class Chat {
     // Emptied, the box holds the person's words again. Each change draws the hints again, and with them the keys.
     this.input.on("change", (_e, cx) => {
       if (!this.input.value().trim()) this.typedOutside = null;
+      this.mirrorSync(cx);
       cx.notify();
     });
     // The chat follows its subject: its subscriptions are remade when that changes.
@@ -455,14 +528,7 @@ export default class Chat {
   /** The agent in view (`frontAgent`), Herdr's agents and the ones the agents view lists alike. */
   inView() {
     const rows = (this.model?.rows ?? []).map((r) => ({ address: String(r.address ?? r.terminal ?? "").replace(/^app:/, ""), tab: r.tab?.id ?? r.tab ?? null }));
-    const focus = focused();
-    const here = frontAgent(focus, rows);
-    const agent = chatAgents(rows).find((agent) => agent.address === here);
-    // A floating terminal can take the keyboard while another model tab stays selected underneath it.
-    if (agent?.tab && focus?.tab && agent.tab !== focus.tab && (focus.shown === here || focus.terminal === here)) {
-      run("tab.select", { id: agent.tab });
-    }
-    return here;
+    return frontAgent(focused(), rows);
   }
 
   /**
@@ -485,6 +551,170 @@ export default class Chat {
   open(key, cx) {
     pinChat(key);
     if (key !== this.target) this.watch(key, cx);
+  }
+
+  /** Reads a subagent's own conversation in place of its parent's: the chat view asked with `subagent`. */
+  openTask(task, cx) {
+    const id = task?.open?.subagent ?? task?.id;
+    if (!id || !this.target) return;
+    this.subagent = { id, name: task.name ?? "", kind: task.kind ?? "subagent" };
+    this.sessions = null;
+    this.older = null;
+    this.value = null;
+    this.stale = false;
+    this.folds = new Map();
+    this.watch(this.target, cx, true);
+    this.refresh(cx);
+  }
+
+  /** Back from a subagent to its parent's conversation. */
+  back(cx) {
+    if (!this.subagent) return;
+    this.subagent = null;
+    this.older = null;
+    this.value = null;
+    this.stale = false;
+    this.folds = new Map();
+    if (this.target && this.target !== BLANK) this.watch(this.target, cx, true);
+    cx.notify();
+  }
+
+  /**
+   * Asks the hub to stop a task: a driven session's through its stream, a terminal's background job by ending its
+   * process. It leaves the strip at once, one that had ended unnoticed included.
+   */
+  stopTask(task, cx) {
+    const terminal = this.subjectHandle();
+    if (!terminal || !task?.id) return;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hub.act("chat", "task-stop", [{ terminal, task: task.id }]);
+        if (r?.error) notify({ title: "Not stopped", body: String(r.error).replace(/^[a-z]+: /, ""), level: "warning", timeout: 5000 });
+        else (this.stoppedTasks ??= new Set()).add(task.id);
+        if (!r?.error && /already ended/.test(r?.note ?? "")) notify({ title: "It had already ended", level: "info", timeout: 3000 });
+      } catch (e) {
+        notify({ title: "Not stopped", body: String(e?.message ?? e), level: "warning" });
+      }
+      cx.notify();
+    });
+  }
+
+  /**
+   * The subagents, background jobs and child terminals still running, above the box while any does: one line counting
+   * them, which a click unfolds into a row each, with its kind, its name, how long it has run, and Open (its
+   * conversation) and Stop where they apply.
+   */
+  taskStrip(k) {
+    const { tasks, kids } = stripRows(this.value?.tasks, childTerminals(this.value?.agent?.address ?? ""), this.stoppedTasks);
+    const count = tasks.length + kids.length;
+    if (!count) return null;
+    const open = Boolean(this.tasksOpen);
+    const head = h_flex()
+      .id("task-fold")
+      .w_full()
+      .h(26)
+      .gap(8)
+      .items_center()
+      .cursor_pointer()
+      .text_size(TEXT.sm)
+      .text_color(k.mutedFg)
+      .hover((s) => s.text_color(k.foreground))
+      .tooltip(open ? "Fold them away" : "What is running")
+      .on_click((_e, cx) => ((this.tasksOpen = !open), cx.notify()))
+      .child(Spinner({ size: 11, color: k.mutedFg }))
+      .child(div().child(`${count} running`))
+      .child(Icon(open ? "chevron-down" : "chevron-right", { size: 13, color: k.dim }));
+    const now = Date.now();
+    const driven = Boolean(this.watchedDriven);
+    const line = (id, icon, name, age, buttons) =>
+      h_flex()
+        .id(id)
+        .w_full()
+        .h(26)
+        .gap(8)
+        .items_center()
+        .text_size(TEXT.sm)
+        .child(Icon(icon, { size: 13, color: k.mutedFg }))
+        .child(div().flex_1().min_w(0).truncate().text_color(k.foreground).child(name))
+        .when(Boolean(age), (e) => e.child(div().flex_none().text_size(TEXT.xs).text_color(k.dim).child(age)))
+        .children(buttons);
+    const rows = !open
+      ? []
+      : tasks.map((t) => {
+          const started = Date.parse(t.started ?? "");
+          const age = Number.isNaN(started) ? "" : dur(Math.max(0, now - started));
+          const buttons = [];
+          if (t.open) buttons.push(Button(`task-open-${t.id}`, { label: "Open", icon: "external", variant: "ghost", size: "sm", tooltip: "Read its conversation", onClick: (_e, cx) => this.openTask(t, cx) }));
+          if (driven || t.stop) buttons.push(Button(`task-stop-${t.id}`, { label: "Stop", icon: "circle-stop", variant: "ghost", size: "sm", tooltip: t.kind === "background" ? "Stop it: its process ends" : "Stop it", onClick: (_e, cx) => this.stopTask(t, cx) }));
+          return line(`task-${t.id}`, TASK_ICONS[t.kind] ?? "bot", t.name || t.id, age, buttons);
+        });
+    for (const t of open ? kids : []) {
+      const name = t.name || t.template || t.program?.name || t.address;
+      const peek = Button(`task-peek-${t.address}`, { label: "Open", icon: "external", variant: "ghost", size: "sm", tooltip: "Peek at its terminal", onClick: () => run("terminal.peek", { terminal: t.address }) });
+      rows.push(line(`task-term-${t.address}`, "terminal", name, "", [peek]));
+    }
+    return h_flex()
+      .w_full()
+      .px(GUTTER)
+      .pt(6)
+      .justify_center()
+      .child(v_flex().id("chat-tasks").w_full().max_w(READ_W).px(12).py(4).rounded(RADIUS.lg).bg(k.muted).child(head).children(rows));
+  }
+
+  /** In place of the box while a subagent is read: its conversation takes no words. */
+  subagentNote(k) {
+    const sub = this.value?.session?.subagent ?? this.subagent ?? {};
+    const state = sub.state === "running" ? "still running" : sub.state === "failed" ? "stopped with an error" : "done";
+    return h_flex()
+      .w_full()
+      .px(GUTTER)
+      .py(10)
+      .justify_center()
+      .child(
+        h_flex()
+          .id("chat-subagent-note")
+          .w_full()
+          .max_w(READ_W)
+          .gap(8)
+          .px(12)
+          .py(8)
+          .items_center()
+          .rounded(RADIUS.lg)
+          .bg(k.muted)
+          .text_size(TEXT.sm)
+          .text_color(k.mutedFg)
+          .child(Icon(TASK_ICONS[sub.kind ?? this.subagent?.kind] ?? "bot", { size: 13 }))
+          .child(div().flex_1().min_w(0).child(`A subagent's conversation, ${state}: it takes no messages. Its parent does.`))
+          .child(Button("chat-subagent-back", { label: "Back", icon: "chevron-left", variant: "outline", size: "sm", onClick: (_e, cx) => this.back(cx) })),
+      );
+  }
+
+  /** The header while a subagent is read: back to its parent, then which subagent and how it stands. */
+  subagentHeader(k, row) {
+    const sub = this.value?.session?.subagent ?? {};
+    const name = sub.name || this.subagent?.name || this.subagent?.id || "";
+    const state = sub.state === "running" ? "running" : sub.state === "failed" ? "failed" : "done";
+    return h_flex()
+      .id("chat-head")
+      .w_full()
+      .h(40)
+      .flex_none()
+      .px(GUTTER)
+      .justify_center()
+      .child(
+        h_flex()
+          .w_full()
+          .max_w(READ_W)
+          .gap(8)
+          .items_center()
+          .text_size(TEXT.sm)
+          .text_color(k.mutedFg)
+          .child(Button("chat-head-back", { label: `Back to ${row.title || row.tab?.name || "its parent"}`, icon: "chevron-left", variant: "ghost", size: "sm", tooltip: "Its parent's conversation", onClick: (_e, cx) => this.back(cx) }))
+          .child(div().flex_none().text_color(k.dim).child("·"))
+          .child(Icon(TASK_ICONS[sub.kind ?? this.subagent?.kind] ?? "bot", { size: 13 }))
+          .child(div().flex_shrink(1).min_w(0).truncate().font_medium().text_color(k.foreground).child(`Subagent · ${name} · ${state}`))
+          .when(state === "running", (e) => e.child(Spinner({ size: 11, color: k.mutedFg }))),
+      );
   }
 
   /** Whether the agents view lists this key as a session cockpit drives: null before it says. */
@@ -516,7 +746,10 @@ export default class Chat {
     if (front) {
       this.reviewed = null;
       this.follows(cx);
-    } else followInReview(null);
+    } else {
+      followInReview(null);
+      showWhere(null);
+    }
   }
 
   close() {
@@ -525,20 +758,45 @@ export default class Chat {
     this.starter.close();
     this.model.stop();
     this.scroll?.release();
+    this.codes.clear();
+    for (const got of this.rowViews?.values() ?? []) got.view.release();
+    this.rowViews?.clear();
+    this.listView?.release();
+    this.bandTimer?.cancel?.();
+    CHATS.delete(this.id);
     followInReview(null);
+    showWhere(null);
+  }
+
+  /** The live page of the conversation, `{key, messages, cursor}`: a driven session's, else the chat's own. */
+  page(live = this.session()) {
+    if (live) return { key: live.key, messages: live.messages ?? EMPTY, cursor: live.cursor };
+    return this.chatPage(this.value);
+  }
+
+  /** A chat value as a page, keyed by the subject. */
+  chatPage(value) {
+    return value ? { key: this.target, messages: value.messages ?? EMPTY, cursor: value.cursor } : null;
+  }
+
+  /** The `limit` messages before message `before` of the conversation `key` names, as a page. */
+  async fetchPage(key, before, limit) {
+    if (this.session()?.key === key) return (await hub.view("session", { key, before, limit }))?.session;
+    const v = await hub.view("chat", { terminal: key, frontend: "app", before, limit });
+    return v?.cursor ? { key, messages: v.messages ?? [], cursor: v.cursor } : null;
   }
 
   /** Whether older messages come before the first one shown. */
   hasEarlier() {
-    const live = this.session();
-    // The hub sends at most CEILING of a conversation's latest messages: past it, nothing earlier is offered.
-    if (!live) return Boolean(this.value?.more) && (this.limit ?? 400) < CEILING;
-    return Boolean(this.older?.key === live.key ? this.older.more : live.cursor?.more);
+    const page = this.page();
+    if (!page) return false;
+    // A hub that pages not yet says only whether there is more.
+    if (!page.cursor) return Boolean(this.value?.more);
+    return Boolean(this.older?.key === page.key ? this.older.more : page.cursor.more);
   }
 
   /**
-   * Reads further back, once at a time, keeping the first row shown where it is: a conversation asks the hub for more
-   * of its latest messages, a driven session for the page before the oldest it has.
+   * Reads further back, once at a time, keeping the first row shown where it is: the page before the oldest it has.
    */
   earlier(cx) {
     const first = this.topMessage();
@@ -550,7 +808,7 @@ export default class Chat {
       this.restoring = { anchor: first };
       this.pinned = false;
       this.seenMsg ??= this.lastMessage();
-      return cx.notify();
+      return this.refresh(cx);
     }
     if (!this.hasEarlier()) return;
     this.loadingEarlier = true;
@@ -559,58 +817,52 @@ export default class Chat {
     // Reading back: the newest rows no longer pull the view down.
     this.pinned = false;
     this.seenMsg ??= this.lastMessage();
-    const live = this.session();
-    if (!live) {
-      this.limit = Math.min((this.limit ?? 400) * 4, CEILING);
-      this.watch(this.target, cx, true);
-      return cx.notify();
-    }
-    const key = live.key;
+    const page = this.page();
+    const key = page.key;
     const had = this.older?.key === key ? this.older : null;
     cx.spawn(async (cx) => {
       try {
-        const page = (await hub.view("session", { key, before: had ? had.from : live.cursor?.from, limit: 400 }))?.session;
-        if (page?.key === key && this.session()?.key === key) {
-          const c = page.cursor ?? {};
-          this.older = { key, messages: [...(page.messages ?? []), ...(had?.messages ?? [])], from: c.from ?? 0, to: had ? had.to : c.to, more: Boolean(c.more) };
+        const got = await this.fetchPage(key, had ? had.from : page.cursor?.from, 400);
+        if (got?.key === key && this.page()?.key === key) {
+          const c = got.cursor ?? {};
+          this.older = { key, messages: [...(got.messages ?? []), ...(had?.messages ?? [])], from: c.from ?? 0, to: had ? had.to : c.to, more: Boolean(c.more) };
         } else this.restoring = null;
       } catch {
         this.restoring = null;
       }
       this.loadingEarlier = false;
-      cx.notify();
+      this.refresh(cx);
     });
-    cx.notify();
+    this.refresh(cx);
   }
 
   /**
-   * The live page of a driven session moves on as messages come; what slid out of it between the older pages and it
-   * is fetched, so nothing goes missing in the middle.
+   * The live page moves on as messages come; what slid out of it between the older pages and it is fetched, so
+   * nothing goes missing in the middle.
    */
   fillGap(cx) {
-    const live = this.session();
+    const page = this.page();
     const o = this.older;
-    const from = live?.cursor?.from;
-    if (!o || o.key !== live?.key || this.filling || typeof from !== "number" || from <= o.to) return;
+    const from = page?.cursor?.from;
+    if (!o || o.key !== page?.key || this.filling || typeof from !== "number" || from <= o.to) return;
     this.filling = true;
     cx.spawn(async (cx) => {
       try {
-        const page = (await hub.view("session", { key: o.key, before: from, limit: from - o.to }))?.session;
-        if (page && this.older === o) this.older = { ...o, messages: [...o.messages, ...(page.messages ?? [])], to: page.cursor?.to ?? from };
+        const got = await this.fetchPage(o.key, from, from - o.to);
+        if (got && this.older === o) this.older = { ...o, messages: [...o.messages, ...(got.messages ?? [])], to: got.cursor?.to ?? from };
       } catch {}
       this.filling = false;
       // The live page may have moved again while this was on its way.
       this.fillGap(cx);
-      cx.notify();
+      this.refresh(cx);
     });
   }
 
   /**
-   * A driven session's new live page: what slid out of the last one goes after the older pages, so no message goes
-   * missing between them; a session that holds fewer messages than they say (a restart) starts them over.
+   * A new live page: what slid out of the last one goes after the older pages, so no message goes missing between
+   * them; a conversation that holds fewer messages than they say (a restart) starts them over.
    */
-  slide(next) {
-    const prev = this.sessions?.session;
+  slide(prev, next) {
     const o = this.older;
     if (!o || !next || o.key !== next.key) return;
     const total = next.cursor?.total;
@@ -626,17 +878,18 @@ export default class Chat {
     if (add.length) this.older = { ...o, messages: [...o.messages, ...add], to: o.to + add.length };
   }
 
-  /** The messages drawn: a conversation's, or a driven session's older pages then its live one. */
+  /** The messages drawn: the older pages read back, then the live one. */
   messagesOf(live) {
-    if (!live) return this.kept ?? this.value?.messages;
-    const o = this.older?.key === live.key ? this.older : null;
-    if (!o) return live.messages;
+    const page = this.page(live);
+    if (!page) return undefined;
+    const o = this.older?.key === page.key ? this.older : null;
+    if (!o) return page.messages;
     const memo = this.joined;
-    if (memo?.older === o && memo.live === live.messages) return memo.all;
+    if (memo?.older === o && memo.live === page.messages) return memo.all;
     // Older pages end where the live one starts; any overlap is the live page's.
-    const from = live.cursor?.from ?? o.to;
-    const all = [...o.messages.slice(0, Math.max(0, Math.min(o.messages.length, from - o.from))), ...(live.messages ?? [])];
-    this.joined = { older: o, live: live.messages, all };
+    const from = page.cursor?.from ?? o.to;
+    const all = [...o.messages.slice(0, Math.max(0, Math.min(o.messages.length, from - o.from))), ...page.messages];
+    this.joined = { older: o, live: page.messages, all };
     return all;
   }
 
@@ -660,12 +913,19 @@ export default class Chat {
         this.edits.delete(this.target);
         this.drafts.set(this.target, edit ? edit.draft : { text: this.input.value(), files: this.files });
       }
+      // A command mirrored into the terminal left behind is emptied there; the new subject starts with nothing mirrored.
+      if (this.mirror?.text) this.mirrorType("", cx);
+      this.mirror?.timer?.cancel?.();
+      this.mirror = null;
       const draft = this.drafts.get(subject);
       this.input.set_value(draft?.text ?? "");
       this.files = draft?.files ?? [];
-      this.limit = null;
       this.reviewed = null;
-      this.value = null;
+      // What the subject showed last time is drawn at once, until the hub's first push for it.
+      this.lastValues ??= new Map();
+      if (this.target && this.value?.agent) this.lastValues.set(this.target, this.value);
+      this.value = this.lastValues.get(subject) ?? null;
+      this.stale = Boolean(this.value);
       this.sessions = null;
       this.older = null;
       this.restoring = null;
@@ -674,13 +934,15 @@ export default class Chat {
       this.pinned = true;
       this.lost = false;
       this.seenMsg = null;
-      this.kept = null;
       this.folds = new Map();
+      this.tasksOpen = false;
       this.cardAsk = null;
       this.pasteNote = null;
       this.ending = null;
       this.windowTop = null;
       this.windowAround = null;
+      // Another subject: back to its own conversation, not a subagent's of the last one.
+      if (subject !== this.target) this.subagent = null;
     }
     this.target = subject;
     // The blank subject is a start box of its own, with no agent to follow until it starts one.
@@ -692,8 +954,16 @@ export default class Chat {
     }
     setShared(CHAT_SUBJECT, subject);
     this.follows(cx);
-    const views = [{ name: "chat", args: { terminal: subject, frontend: "app", limit: this.limit } }, "queue"];
-    this.watchedDriven = this.driven(subject);
+    // The chat view twice, picked apart: what moves while a turn runs (the row, the step, the question) comes without
+    // the messages, which come only when the transcript did.
+    // A subagent's conversation is the chat view with its id: read-only, so its queue and session go unfollowed.
+    const args = { terminal: subject, frontend: "app", ...(this.subagent ? { subagent: this.subagent.id } : {}) };
+    const views = [
+      { name: "chat", args, pick: CHAT_META },
+      { name: "chat", args, pick: CHAT_MESSAGES },
+    ];
+    if (!this.subagent) views.push("queue");
+    this.watchedDriven = this.driven(subject) && !this.subagent;
     if (this.watchedDriven) views.push({ name: "session", args: { key: subject } });
     this.chat = hub.subscribe(
       cx,
@@ -701,18 +971,26 @@ export default class Chat {
       (m, cx) => {
         if (this.watchGeneration !== generation) return;
         if (m.view === "chat") {
-          // Reading back, the messages held stay, and the page's new ones go after them.
-          this.kept = !this.pinned && this.value ? joinPages(this.kept ?? this.value.messages, m.value?.messages ?? []) : null;
-          this.value = m.value;
-          this.loadingEarlier = false;
+          const prev = this.stale ? null : this.value;
+          const next = { ...(prev ?? {}), ...(m.value ?? {}) };
+          const paged = m.value && "messages" in m.value;
+          if (paged && !this.watchedDriven) this.slide(this.chatPage(prev), this.chatPage(next));
+          this.value = next;
+          this.stale = false;
+          if (paged) {
+            this.loadingEarlier = false;
+            if (!this.watchedDriven) this.fillGap(cx);
+          }
         }
         if (m.view === "queue") this.queues = m.value;
         if (m.view === "session") {
-          this.slide(m.value?.session);
+          this.slide(this.page(this.sessions?.session), this.page(m.value?.session));
           this.sessions = m.value;
           this.fillGap(cx);
         }
         this.follows(cx);
+        // New words go to the rows that show them in the same frame as the rest.
+        this.sync(cx);
         cx.notify();
       },
       (state, cx) => {
@@ -730,10 +1008,13 @@ export default class Chat {
   follows(_cx) {
     const handle = this.subjectHandle();
     const cwd = this.session()?.cwd || this.value?.session?.cwd || this.value?.agent?.cwd || null;
-    const said = `${handle} ${cwd}`;
+    // The repositories its agent works in, the latest first: Files, Changes and Review show the one it changed last.
+    const repos = this.value?.session?.repos ?? [];
+    const said = `${handle} ${cwd} ${repos.map((r) => r.path).join(" ")}`;
     if (!handle || said === this.reviewed || this.front === false) return;
     this.reviewed = said;
-    followInReview(handle, cwd);
+    showWhere(cwd ? { cwd, repos } : null);
+    followInReview(handle, repos[0]?.path ?? cwd);
   }
 
   /** The subject's handle, as the hub's actions take it: `app:t3`, or a driven session's key. */
@@ -774,6 +1055,7 @@ export default class Chat {
     }
     else if (c === "reply") (this.input.focus(), (this.pointed = !take(c, key)));
     else if (c === "chat:earlier") this.earlier(cx);
+    else if (c === "chat:back") this.back(cx);
     else if (c === "chat:handover") this.handover(cx);
     else if (c === "chat:end") this.toEnd(cx);
     // The palette's ⇧⇥ and ⎋ entries reach the session the chat shows, and only while the chat is in front; without
@@ -806,7 +1088,18 @@ export default class Chat {
       else cx.spawn(async (cx) => (await testKeys()) && start(cx));
     } else if (c.startsWith("chatstart:") && take(c, key)) this.starter.command(c, cx);
     else if (c.startsWith("chat:merge:") && take(c, key)) this.askMerge(Number(c.slice("chat:merge:".length)), cx);
+    // A command of the agent's own, typed into its terminal and run there: its dialog comes back to the chat.
+    else if (c.startsWith("chat:mirror:") && take(c, key)) {
+      const text = c.slice("chat:mirror:".length).trim();
+      if (text.startsWith("/") && this.row() && !this.session()) this.mirrorType(text, cx, (cx) => this.pressKeys(["enter"], cx, () => (this.mirror = null)));
+    }
     else if (c === "chat:pr:open") this.row()?.pr?.url && openUrl(this.row().pr.url);
+    // Go to file's ⌘⏎: a mention added to what the box holds, never sent.
+    else if (c.startsWith("chat:insert:")) {
+      const was = this.input.value();
+      this.input.set_value(`${was}${was && !/\s$/.test(was) ? " " : ""}${c.slice("chat:insert:".length)}`);
+      this.input.focus();
+    }
     cx.notify();
   }
 
@@ -815,16 +1108,26 @@ export default class Chat {
     return inFront("chat") && Boolean(this.session());
   }
 
-  /** ⇧⇥: the next mode of the cycle, through the confirm when it asks less than the one before. */
-  cycleMode(cx) {
-    const next = nextMode(this.session()?.mode ?? "default");
-    this.askMode(next, null, cx);
+  /** The subject's agent's picks (its row's `picks`), which name its permission modes; null while none is known. */
+  picksOf() {
+    const live = this.session();
+    const row = live?.key ? this.model?.row?.(live.key) : this.row();
+    return row?.picks ?? this.value?.agent?.picks ?? null;
   }
 
-  /** The mode menu's items, keyed for this opening of it: a command naming no key, or an older one, picks nothing. */
-  modeItems() {
+  /** ⇧⇥: the next mode of the cycle, through the confirm when it asks less than the one before. */
+  cycleMode(cx) {
+    const next = nextMode(this.picksOf(), this.session()?.mode ?? "default");
+    if (next) this.askMode(next, null, cx);
+  }
+
+  /**
+   * The mode menu's items, keyed for this opening of it: a command naming no key, or an older one, picks nothing. A
+   * terminal's offers the modes its ⇧⇥ goes through.
+   */
+  modeItems(terminal = false) {
     this.modeKey = oneTimeKey();
-    return Object.entries(MODES).filter(([, m]) => m.offered).map(([id, m]) => ({ label: m.label, icon: m.icon, command: `mode:${id}:${this.modeKey}` }));
+    return modeChoices(this.picksOf(), { terminal }).map((m) => ({ label: m.label, icon: m.icon, command: `mode:${m.id}:${this.modeKey}` }));
   }
 
   /**
@@ -834,23 +1137,46 @@ export default class Chat {
    */
   askMode(mode, key, cx) {
     const live = this.session();
+    // An agent in a terminal changes its mode by its own keys, typed there by the hub.
+    const row = live ? null : this.value?.session?.switch?.mode ? this.row() : null;
     const fromMenu = Boolean(key) && key === this.modeKey;
     this.modeKey = null;
-    if (live && (UNASKED.includes(mode) || (ASKS_LESS.includes(mode) && !fromMenu))) {
-      const first = live.title ?? live.messages?.find((m) => m.role === "user")?.text?.split("\n")[0] ?? "";
+    if (!live && !row) return cx.notify();
+    // A mode its agent's picks do not name is taken as one that runs tools unasked: it waits for the yes too.
+    const picks = this.picksOf();
+    const unasked = unaskedModes(picks).includes(mode) || !modeOf(picks, mode);
+    if (unasked || (asksLess(picks).includes(mode) && !fromMenu)) {
+      const first = live ? (live.title ?? live.messages?.find((m) => m.role === "user")?.text?.split("\n")[0] ?? "") : (row.title ?? "");
       const asked = first.length > 60 ? `${first.slice(0, 59).trimEnd()}…` : first;
-      this.confirm = { mode, key: live.key, title: asked || "This session", folder: String(live.cwd ?? "").split("/").pop() };
+      const cwd = live ? live.cwd : row.cwd;
+      this.confirm = { mode, key: live ? live.key : row.terminal, ...(live ? {} : { terminal: true }), title: asked || "This session", folder: String(cwd ?? "").split(/[\\/]/).pop() };
       this.cancelFocus.focus();
-    } else this.sessionAct("mode", { mode }, cx);
+    } else if (live) this.sessionAct("mode", { mode }, cx);
+    else this.terminalAct("mode", { mode }, cx, row.terminal);
     cx.notify();
   }
 
-  /** The confirm's answer: a yes sets the mode on the session it was asked for, and only that one. */
+  /** The confirm's answer: a yes sets the mode on the session or terminal it was asked for, and only that one. */
   confirmed(yes, cx) {
     const c = this.confirm;
     this.confirm = null;
-    if (yes && c) this.sessionAct("mode", { mode: c.mode, confirm: true }, cx, c.key);
+    if (yes && c?.terminal) this.terminalAct("mode", { mode: c.mode }, cx, c.key);
+    else if (yes && c) this.sessionAct("mode", { mode: c.mode, confirm: true }, cx, c.key);
     cx.notify();
+  }
+
+  /** One of the agents view's actions typed into a terminal agent (its mode, its focus view), its refusal said. */
+  terminalAct(action, arg, cx, terminal = this.row()?.terminal) {
+    if (!terminal) return;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hub.act("agents", action, [{ terminal, ...arg }]);
+        if (r?.error) notify({ title: "Its terminal did not take it", body: String(r.error).replace(/^[a-z_]+: /, ""), level: "warning", timeout: 5000 });
+      } catch (e) {
+        notify({ title: "Its terminal did not take it", body: String(e?.message ?? e), level: "warning" });
+      }
+      cx.notify();
+    });
   }
 
   /**
@@ -863,7 +1189,28 @@ export default class Chat {
     const key = e.keystroke;
     // A chat hidden behind another screen keeps its copy, and may keep the keyboard: its keys answer nothing then.
     if (!this.confirm && !inFront("chat")) return false;
-    const hints = this.hints().items;
+    const found = this.hints();
+    const hints = found.items;
+    // A dialog in its terminal: the keys move through it there, and ⎋ closes it there.
+    if (!this.confirm && this.dialog() && ["up", "down", "left", "right", "tab", "enter", "escape"].includes(key)) {
+      this.pressKeys([key], cx);
+      return true;
+    }
+    // Its own completion menu, mirrored: Tab and the arrows move in it, ⏎ runs the command, ⎋ empties both boxes.
+    if (!this.confirm && found.kind === "mirror") {
+      if (["tab", "up", "down"].includes(key)) {
+        this.pressKeys([key], cx);
+        return true;
+      }
+      if (key === "enter") {
+        this.mirrorEnter(cx);
+        return true;
+      }
+      if (key === "escape") {
+        this.mirrorOff(cx);
+        return true;
+      }
+    }
     if (key === "escape") return this.escape(hints, cx);
     if (this.confirm) return false;
     if ((key === "tab" || key === "enter") && hints.length > 0) {
@@ -1032,20 +1379,22 @@ export default class Chat {
   }
 
   /**
-   * A mod has no file picker, so choosing one is osascript, macOS's own open panel; elsewhere, dropping a file on the box
-   * is the way. The clipboard's image is read wherever a tool for it is there.
+   * Herdr's own file picker chooses the files (0.1.18); an older Herdr goes through osascript, macOS's open panel, and
+   * elsewhere a drop on the box is the way. The clipboard's image is read wherever a tool for it is there.
    */
   pick(what, cx) {
     if (what === "clipboard") return this.pasteFromClipboard(cx, true);
+    const native = typeof herdr.pickFiles === "function";
     const mac = win()?.platform === "macos";
-    if (!mac) return notify({ title: "Drop the file on the box", body: "Choosing goes through macOS; a drop works anywhere.", level: "info" });
+    if (!native && !mac) return notify({ title: "Drop the file on the box", body: "Choosing goes through macOS; a drop works anywhere.", level: "info" });
     const script = ["try", 'return POSIX path of (choose file with prompt "Send a file to the agent")', "on error", 'return ""', "end try"];
     const subject = this.target;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("osascript", script.flatMap((line) => ["-e", line]));
-        const path = String(r?.stdout ?? "").trim();
-        if (path) this.attach(path, cx, subject);
+        const paths = native
+          ? ((await herdr.pickFiles({ prompt: "Attach", multiple: true })) ?? [])
+          : [String((await exec("osascript", script.flatMap((line) => ["-e", line])))?.stdout ?? "").trim()].filter(Boolean);
+        for (const path of paths) this.attach(path, cx, subject);
       } catch (e) {
         notify({ title: "Could not read that", body: String(e?.message ?? e), level: "warning" });
       }
@@ -1078,9 +1427,138 @@ export default class Chat {
       if (this.hintsOff === typed) return { kind: null, items: [] };
       this.hintsOff = null;
     }
+    // A terminal agent's `/` command: the hints are its own completion menu, read off its screen.
+    const menu = this.menu();
+    if (!live && this.mirror?.text && menu && typed.startsWith("/")) {
+      const items = (menu.items ?? []).map((m) => ({ label: m.label, hint: m.hint ?? "", put: null }));
+      return { kind: "mirror", items, selected: Math.min(Math.max(0, Number(menu.selected) || 0), Math.max(0, items.length - 1)) };
+    }
     const out = hintsFor(typed, { commands: live?.commands, files: this.fileList });
     if (out.kind === "file") this.wantFiles = true;
     return out;
+  }
+
+  /** The box's own submit: ⏎ sends what is typed without the new line the box just put in; ⇧⏎ is a new line. */
+  submitted(e, cx) {
+    if (e?.shift) return;
+    if (this.multiLine) {
+      const typed = this.input.value();
+      if (typed.endsWith("\n")) this.input.set_value(typed.slice(0, -1));
+      if (!this.input.value().trim() && !this.files.length) return;
+    }
+    this.send(cx, "key");
+  }
+
+  /** The dialog the subject's terminal shows (a command's picker, a confirm, a settings table), as the hub read it. */
+  dialog() {
+    return this.session() ? null : (this.value?.session?.dialog ?? null);
+  }
+
+  /** The terminal's own completion menu for the `/` command the box mirrors into it. */
+  menu() {
+    return this.session() ? null : (this.value?.session?.menu ?? null);
+  }
+
+  /**
+   * Keeps a terminal agent's box showing the `/` command typed here, a beat after each change, so its own completion
+   * menu and the dialog the command opens come back to the chat; words that stop starting with `/` empty it again.
+   */
+  mirrorSync(cx) {
+    const row = this.row();
+    if (!row || this.session() || this.typedOutside) return;
+    const text = this.input.value();
+    const slash = text.startsWith("/") && !text.includes("\n");
+    if (!slash && !this.mirror?.text) return;
+    if (row.status === "blocked" || this.dialog()) return;
+    this.mirror?.timer?.cancel?.();
+    const want = slash ? text : "";
+    this.mirror = { ...(this.mirror ?? {}), timer: cx.timer.after(MIRROR_MS, (cx) => this.mirrorType(want, cx)) };
+  }
+
+  /** Types `text` into the subject's box through the hub (empty: empties it), and notes why it was refused. */
+  mirrorType(text, cx, then = null) {
+    const terminal = this.row()?.terminal;
+    if (!terminal) return;
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await hub.act("agents", "type", [{ terminal, text, source: "chat:type" }]);
+      } catch (e) {
+        r = { error: String(e?.message ?? e) };
+      }
+      if (r?.error) {
+        this.mirror = { text: null, off: text, why: String(r.error).replace(/^[a-z_]+: /, "") };
+      } else {
+        this.mirror = { text: text || null };
+        if (then) then(cx);
+      }
+      cx.notify();
+    });
+  }
+
+  /** Presses keys in the subject's terminal: what moves through its dialog or its menu. */
+  pressKeys(keys, cx, then = null) {
+    const terminal = this.row()?.terminal;
+    if (!terminal) return;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hub.act("agents", "keys", [{ terminal, keys, source: "chat:key" }]);
+        if (r?.error) notify({ title: "Its terminal did not take it", body: String(r.error).replace(/^[a-z_]+: /, ""), level: "warning", timeout: 5000 });
+        else if (then) then(cx);
+      } catch (e) {
+        notify({ title: "Its terminal did not take it", body: String(e?.message ?? e), level: "warning", timeout: 5000 });
+      }
+      cx.notify();
+    });
+  }
+
+  /** ⏎ on a mirrored command: the terminal runs it, the box empties; the dialog it opens comes back on its own. */
+  mirrorEnter(cx) {
+    this.pressKeys(["enter"], cx);
+    this.mirror = null;
+    this.hintsOff = null;
+    this.clearBox();
+  }
+
+  /** ⎋ on a mirrored command: the terminal's box and this one empty together. */
+  mirrorOff(cx) {
+    this.mirror?.timer?.cancel?.();
+    this.mirror = null;
+    this.mirrorType("", cx);
+    this.clearBox();
+  }
+
+  /**
+   * A row of the terminal's dialog, clicked: a list answers as a question does (the cursor moves to it, ⏎), checked
+   * against what the card showed; a menu or a plain dialog moves there with the arrows.
+   */
+  dialogPick(dialog, option, cx) {
+    const row = this.row();
+    if (!row) return;
+    if (dialog.asked && (dialog.kind === "select" || dialog.kind === "confirm")) {
+      cx.spawn(async (cx) => {
+        try {
+          const r = await hub.act("agents", "answer", [{ terminal: row.terminal, choice: option.n, asked: dialog.asked, source: "chat:dialog" }]);
+          if (r?.error) notify({ title: "Its terminal did not take it", body: String(r.error).replace(/^[a-z_]+: /, ""), level: "warning", timeout: 5000 });
+        } catch (e) {
+          notify({ title: "Its terminal did not take it", body: String(e?.message ?? e), level: "warning", timeout: 5000 });
+        }
+        cx.notify();
+      });
+      return;
+    }
+    const options = dialog.options ?? [];
+    const at = options.findIndex((o) => o.selected);
+    const from = at < 0 ? 0 : at;
+    const to = options.indexOf(option);
+    const moves = Array.from({ length: Math.abs(to - from) }, () => (to > from ? "down" : "up"));
+    this.pressKeys([...moves, "enter"], cx);
+  }
+
+  /** A row of the terminal's completion menu, clicked: the cursor moves to it and Tab completes it. */
+  menuPick(i, selected, cx) {
+    const moves = Array.from({ length: Math.abs(i - selected) }, () => (i > selected ? "down" : "up"));
+    this.pressKeys([...moves, "tab"], cx);
   }
 
   /** The folder's files, for "@". Read once per session: git's list where there is one, else everything not hidden. */
@@ -1090,8 +1568,8 @@ export default class Chat {
     this.filesFor = cwd;
     cx.spawn(async (cx) => {
       try {
-        const where = JSON.stringify(cwd);
-        const r = await exec("sh", ["-c", `cd ${where} && { git ls-files 2>/dev/null || find . -type f -not -path '*/.*' | sed 's|^\./||'; } | head -5000`]);
+        const script = `cd "$1" && { git ls-files 2>/dev/null || find . -type f -not -path '*/.*' | sed 's|^\\./||'; } | head -5000`;
+        const r = await exec(await hub.tool("sh"), ["-c", hub.shellScript(script), "files", cwd]);
         this.fileList = String(r?.stdout ?? "").split("\n").filter(Boolean);
       } catch {
         this.fileList = [];
@@ -1200,10 +1678,9 @@ export default class Chat {
     // Back at the end, a load from further back that comes in later moves nothing.
     this.restoring = null;
     this.seenMsg = null;
-    this.kept = null;
     this.top = this.maxTop();
     this.jump(cx, [this.rows.length]);
-    cx.notify();
+    this.refresh(cx);
   }
 
   /** How far down the rows can go: their measured heights past the height of the view. */
@@ -1243,10 +1720,12 @@ export default class Chat {
       this.pinned = atEnd;
       this.windowTop = atEnd ? null : (this.rows[0]?.ids?.[0] ?? null);
       this.seenMsg = atEnd ? null : this.lastMessage();
-      if (atEnd) this.kept = null;
-      cx.notify();
+      this.refresh(cx);
     }
     if (this.top <= 0 && dy > 0) this.earlier(cx);
+    // The pills follow the reader: "Earlier messages" near the top, and the rows near it are drawn for real.
+    if (this.listView) this.keepBand(cx);
+    else this.touchList(cx);
   }
 
   /** Slides the drawn window down over later rows, the message at the top of the view kept where it is. */
@@ -1256,7 +1735,7 @@ export default class Chat {
     const next = Math.max(0, Math.min(this.all.length - DRAW, start + DRAW / 2));
     this.restoring = { anchor: this.topMessage() };
     this.windowTop = this.all[next]?.ids?.[0] ?? null;
-    cx.notify();
+    this.refresh(cx);
   }
 
   /** The index of the row holding this message, -1 when none does. */
@@ -1270,7 +1749,8 @@ export default class Chat {
    * keeps its views while the window moves and the pool never holds more than a window.
    */
   drawn(all) {
-    if (this.windowAround) {
+    // The rows read further back are not in yet while they load: the window moves once they are.
+    if (this.windowAround && !this.loadingEarlier) {
       const i = Chat.at(all, this.windowAround);
       if (i >= 0) {
         this.windowTop = all[Math.max(0, i - DRAW / 2)].ids?.[0] ?? null;
@@ -1284,6 +1764,7 @@ export default class Chat {
       else this.windowTop = null;
     }
     start = Math.max(0, start);
+    this.drawnFrom = start;
     const rows = all.slice(start, start + DRAW);
     const pool = (this.pool ??= new Map());
     const keys = new Set(rows.map((r) => r.key));
@@ -1314,7 +1795,11 @@ export default class Chat {
   }
 
   /** A row measured: the view follows the newest when it is pinned there, as the last row grows while it streams. */
-  measured(key, height, cx) {
+  measured(key, height, cx, width = null) {
+    if (width !== null) {
+      this.widths.set(key, width);
+      this.rowW = width;
+    }
     if (this.heights.get(key) === height) return;
     const fitted = this.maxTop() <= 0;
     this.heights.set(key, height);
@@ -1323,7 +1808,8 @@ export default class Chat {
       this.redraw = true;
       cx.timer.after(30, (later) => {
         this.redraw = false;
-        (later ?? cx).notify();
+        if (this.listView) this.touchList(later ?? cx);
+        else (later ?? cx).notify();
       });
     }
     if (this.pinned && !this.restoring && !this.following && this.scroll) {
@@ -1408,11 +1894,277 @@ export default class Chat {
   }
 
 
+  /** The conversation as rows: made again only when its messages, or how its last turn stands, changed. */
+  conversation() {
+    const live = this.session();
+    const row = this.row();
+    // A subagent read works while its task runs, whatever its parent does.
+    const working = this.subagent ? this.value?.session?.subagent?.state === "running" : live ? live.working === true : row?.status === "working";
+    const failed = live ? Boolean(live.failed) : row?.status === "failed";
+    const end = { stopped: live ? live.interrupted === true : false, failed, error: live ? live.failed : row?.error };
+    const messages = this.messagesOf(live) ?? [];
+    this.messagesNow = messages;
+    const tasks = this.subagent ? EMPTY : (this.value?.tasks ?? EMPTY);
+    const shape = `${working}|${end.stopped}|${end.failed}|${end.error ?? ""}|${tasks.map((t) => `${t.tool_use_id}=${t.state}${t.open ? "+" : ""}`).join(",")}`;
+    const memo = this.made;
+    const all = memo?.messages === messages && memo.length === messages.length && memo.shape === shape ? memo.rows : rowsOf(messages, { working, ...end, tasks });
+    this.made = { messages, length: messages.length, shape, rows: all };
+    return { all, working };
+  }
+
+  /** The image files a row names, which it shows as pictures. */
+  picsOf(row) {
+    if (row.kind === "said") return String(row.text).split("\n").filter((l) => IMAGE_LINE.test(l));
+    if (row.kind === "answered") return imagesIn(row.text, home());
+    return [];
+  }
+
+  /**
+   * Brings the conversation's views up to date, outside render where Herdr lets a view be told to draw again: a row is
+   * drawn again only when what it shows changed, the column only when its rows or its pills did.
+   */
+  sync(cx) {
+    if (!this.listView) return;
+    const { all } = this.conversation();
+    const rows = this.drawn(all);
+    const kept = new Set();
+    rows.forEach((r, i) => {
+      kept.add(r.key);
+      const base = all[this.drawnFrom + i] ?? r;
+      const own = this.printOf(base);
+      const pics = own.pics.map((p) => this.thumbs.get(p)?.rel ?? String(this.thumbs.get(p))).join(",");
+      const step = r.kind === "work" && !r.done ? JSON.stringify([this.value?.session?.task ?? null, this.value?.session?.detail ?? null]) : "";
+      const print = `${r.slot}|${own.words}|${r.kind === "work" ? this.folded(r) : ""}|${pics}|${step}`;
+      const got = this.rowViews.get(r.key);
+      if (!got) {
+        this.rowViews.set(r.key, { row: r, pics: own.pics, print, view: cx.new(ChatRow, { chat: this.id, key: r.key }) });
+        return;
+      }
+      got.row = r;
+      got.pics = own.pics;
+      if (got.print === print) return;
+      got.print = print;
+      // Its height may change with it: drawn for real until measured again.
+      this.widths.delete(r.key);
+      cx.notify(got.view);
+    });
+    for (const [key, got] of this.rowViews) {
+      if (kept.has(key)) continue;
+      got.view.release();
+      this.rowViews.delete(key);
+    }
+    if (this.printsByKey.size > 2 * all.length + DRAW) this.printsByKey = new Map(all.map((r) => [r.key, this.printOf(r)]));
+    // The code blocks of the rows drawn keep their editors; the rows that left take theirs with them.
+    const slots = new Set(rows.map((r) => r.slot));
+    this.codes.sweep((id) => slots.has(Number(/^chat-s(\d+)-/.exec(id)?.[1])));
+    this.settle(rows, cx);
+    this.rows = rows;
+    this.all = all;
+    this.keepBand(cx, true);
+  }
+
+  /**
+   * What a row shows, as words to compare, and the pictures it names: kept by row, and by key for a row whose words
+   * did not change, so a new page of a long conversation costs only its new rows.
+   */
+  printOf(base) {
+    const got = this.prints.get(base);
+    if (got) return got;
+    const last = this.printsByKey.get(base.key);
+    let own;
+    if (base.kind === "work") own = { words: JSON.stringify(base), pics: EMPTY };
+    else {
+      const words = `${base.kind}|${base.pending ? 1 : 0}|${base.failed ? 1 : 0}|${base.error ?? ""}|${base.text ?? ""}`;
+      own = last?.words === words ? last : { words, pics: this.picsOf(base) };
+    }
+    this.prints.set(base, own);
+    this.printsByKey.set(base.key, own);
+    return own;
+  }
+
+  /** Whether "Earlier messages" shows: there is more before, and the reader is at the top or it all fits. */
+  earlierShown() {
+    return (this.hasEarlier() || this.all[0]?.key !== this.rows[0]?.key) && (this.loadingEarlier || this.maxTop() <= 0 || (!this.pinned && this.top <= 40));
+  }
+
+  /**
+   * The rows far from the view are drawn as empty boxes of their measured height, so each frame lays out only the
+   * rows near the reader. The band of real rows moves once the view nears its edge, not at every pixel.
+   */
+  keepBand(cx, force = false) {
+    if (!this.listView || !this.scroll) return;
+    const near = this.bandAt(0.5);
+    if (force || !this.band || near.from < this.band.from || near.to > this.band.to) this.band = this.bandAt(1.5);
+    // A row whose code editors are still coming will grow: it stays drawn until they are in.
+    const coming = new Set([...(this.codes.wanted?.keys() ?? [])].map((id) => /^chat-s(\d+)-/.exec(id)?.[1]));
+    const spaced = new Set();
+    let sig = "";
+    this.rows.forEach((r, i) => {
+      const far = (i < this.band.from || i > this.band.to) && this.heights.has(r.key) && this.widths.get(r.key) === this.rowW && !coming.has(String(r.slot));
+      if (far) spaced.add(r.key);
+      sig += far ? "1" : "0";
+    });
+    this.spaced = spaced;
+    this.spacedSig = sig;
+    this.touchList(cx);
+  }
+
+  /** The rows within `margin` views of what is on screen, by index: all of them while the view is not laid out. */
+  bandAt(margin) {
+    const all = { from: 0, to: this.rows.length };
+    const vh = this.scroll.viewport_size?.()?.height ?? 0;
+    if (!(vh > 0)) return all;
+    // Heights are measured in window pixels, the scroll position in the script's: the view's own size gives the ratio.
+    this.zoom = this.viewH > 0 ? this.viewH / vh : 1;
+    const view = vh * this.zoom;
+    const y = (this.scroll.offset?.()?.y ?? 0) * this.zoom;
+    const lo = y - margin * view;
+    const hi = y + view + margin * view;
+    let pos = 0;
+    let from = -1;
+    let to = -1;
+    this.rows.forEach((r, i) => {
+      const h = this.heights.get(r.key) ?? 0;
+      if (pos + h >= lo && pos <= hi) {
+        if (from < 0) from = i;
+        to = i;
+      }
+      pos += h;
+    });
+    return from < 0 ? all : { from, to };
+  }
+
+  /** The column drawn again, once its rows or its pills changed. */
+  touchList(cx) {
+    if (!this.listView) return;
+    const sig = `${this.rows.map((r) => r.key).join(" ")}|${this.earlierShown()}|${this.loadingEarlier}|${this.pinned}|${this.pinned ? 0 : this.unseen()}|${this.spacedSig ?? ""}`;
+    if (sig === this.listSig) return;
+    this.listSig = sig;
+    cx.notify(this.listView);
+  }
+
+  /** Runs `fn` as the chat's own work, whichever of its views the event came to: what it starts lasts as long as the chat. */
+  asChat(cx, fn) {
+    try {
+      cx.spawn((cx) => fn(cx), { owner: this });
+    } catch {
+      fn(cx);
+    }
+  }
+
+  /** The chat drawn again after a change, and the parts of its conversation that changed with it. */
+  refresh(cx) {
+    this.asChat(cx, (cx) => {
+      this.sync(cx);
+      cx.notify();
+    });
+  }
+
+  /** A row as the column lays it: measured, so the reader's place is known. */
+  rowWrap(r, k) {
+    return div().id(`row-${r.key}`).w_full().on_size_change((size, cx) => this.measured(r.key, size.height, cx, size.width)).child(this.rowEl(r, k));
+  }
+
+  /** A row far from the view: an empty box as tall as the row was. */
+  gap(r) {
+    return div().id(`gap-${r.key}`).w_full().flex_none().h(this.heights.get(r.key) / (this.zoom || 1));
+  }
+
+  /** One row's own view: its code blocks' editors and its pictures come after the frame, a running turn ticks each second. */
+  rowView(key, cx) {
+    const got = this.rowViews.get(key);
+    if (!got) return div();
+    const r = got.row;
+    const el = this.rowWrap(r, tokens());
+    const mine = `chat-s${r.slot}-`;
+    if ([...this.codes.wanted.keys()].some((id) => id.startsWith(mine))) {
+      cx.timer.after(0, (cx) => {
+        this.codes.make();
+        if (this.rowViews.get(key) === got) cx.notify();
+      });
+    }
+    this.thumbsFor(got.pics ?? [], cx);
+    // A turn still running counts its own seconds: its row alone is drawn again, once a second.
+    if (r.kind === "work" && !r.done && !(Date.now() - (got.ticking ?? 0) < 2000)) {
+      const at = (got.ticking = Date.now());
+      cx.timer.after(1000, (cx) => {
+        if (got.ticking === at) got.ticking = 0;
+        if (this.rowViews.get(key) === got) cx.notify();
+      });
+    }
+    return el;
+  }
+
+  /** The whole conversation drawn in the chat's own view, by a Herdr without nested views. */
+  inline(cx) {
+    this.codes.sweep();
+    // Code blocks get their editors right after this frame: Herdr makes none while a view is drawn.
+    cx.timer.after(0, (cx) => this.codes.make() && cx.notify());
+    const { all, working } = this.conversation();
+    const rows = this.drawn(all);
+    this.thumbsFor(rows.flatMap((r) => this.picsOf(r)), cx);
+    // A turn still running counts its own seconds, so the row is redrawn while nothing else moves: one redraw a second,
+    // however often something else draws it. `ticking` is when it was armed: one that never fired is armed again.
+    if (working && !(Date.now() - (this.ticking ?? 0) < 2000)) {
+      const at = (this.ticking = Date.now());
+      // The timer's own context redraws: the drawing's is gone by the time it fires.
+      cx.timer.after(1000, (cx) => {
+        if (this.ticking === at) this.ticking = 0;
+        cx.notify();
+      });
+    }
+    this.settle(rows, cx);
+    this.rows = rows;
+    this.all = all;
+    return this.listEl(cx);
+  }
+
+  /** The conversation's scrolling column, its rows each in a view of its own where Herdr has them, and its pills. */
+  listEl(_cx) {
+    const k = tokens();
+    const rows = this.rows;
+    return div()
+      .id("chat-body")
+      .relative()
+      .flex_1()
+      .min_h(0)
+      .pt(8)
+      .on_scroll_wheel((e, cx) => this.wheeled(e, cx))
+      // A press on the scrollbar's strip: the reader takes the view, and where it ends up is not known.
+      .on_mouse_down("left", (e, cx) => {
+        if (!(e?.local_position && e?.bounds && e.local_position.x > e.bounds.width - 16)) return;
+        this.lost = true;
+        if (this.pinned) {
+          this.pinned = false;
+          this.windowTop = this.rows[0]?.ids?.[0] ?? null;
+          this.seenMsg = this.lastMessage();
+          this.refresh(cx);
+        }
+      })
+      .child(
+        ((area) => (this.scroll ? area.track_scroll(this.scroll) : area))(
+          v_flex()
+            .id("chat-rows")
+            .size_full()
+            .overflow_y_scrollbar()
+            .on_size_change((size) => (this.viewH = size.height)),
+        )
+          .children(rows.map((r) => (this.spaced.has(r.key) ? this.gap(r) : (this.rowViews.get(r.key)?.view ?? this.rowWrap(r, k)))))
+          // The end of the conversation: revealing it shows the bottom of the last row, however tall that is.
+          .child(div().id("chat-end").w_full().h(1)),
+      )
+      .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
+      .when(this.earlierShown(), (e) => e.child(this.earlierPill(k)))
+      .when(!this.pinned, (e) => e.child(this.newPill(k, this.unseen())));
+  }
+
   /**
    * ⏎ in the box: an answer when it waits on a question, else a prompt — sent when the agent is free, queued after the
    * others while it works. The words leave the box once the hub took them; refused, they stay with "Not sent · Retry".
    */
   send(cx, how = "click") {
+    // A command mirrored into a terminal is run there: ⏎ is the terminal's.
+    if (this.mirror?.text && this.hints().kind === "mirror") return this.mirrorEnter(cx);
     // ⏎ with a hint showing completes it: a half-typed command is never sent.
     if (how === "key" && this.hints().items.length > 0) {
       this.complete(this.hints().items[0].put, cx);
@@ -1566,6 +2318,7 @@ export default class Chat {
    * with CI. A session cockpit drives can also be resumed in a terminal of its own.
    */
   header(k, row, live) {
+    if (this.subagent) return this.subagentHeader(k, row);
     const cwd = live?.cwd || this.value?.session?.cwd || row.cwd || "";
     const place = row.repo || String(cwd).split("/").filter(Boolean).pop() || null;
     const branch = row.branch || this.value?.session?.branch || null;
@@ -1779,13 +2532,18 @@ export default class Chat {
   }
 
   said(row, k) {
+    // The images sent with it show as themselves above its words rather than as their paths.
+    const lines = String(row.text).split("\n");
+    const pics = lines.filter((l) => IMAGE_LINE.test(l) && this.thumbs.get(l) !== false);
+    const text = lines.filter((l) => !pics.includes(l)).join("\n").trim();
     return this.column(
       v_flex()
         .w_full()
         .py(10)
         .gap(4)
         .items_end()
-        .child(
+        .when(pics.length > 0, (e) => e.child(h_flex().flex_wrap().justify_end().gap(6).children(pics.map((p) => this.picture(p, 120, k)))))
+        .when(Boolean(text), (e) => e.child(
           v_flex()
             .max_w(READ_W * 0.78)
             .px(16)
@@ -1794,8 +2552,8 @@ export default class Chat {
             .bg(k.muted)
             .text_size(TEXT.base)
             .text_color(k.foreground)
-            .child(TextView.markdown(`chat-s${row.slot}`, row.text).selectable(true).text_size(TEXT.base)),
-        )
+            .child(TextView.markdown(`chat-s${row.slot}`, linkify(text)).selectable(true).text_size(TEXT.base).on_link_click((url) => this.openLink(url))),
+        ))
         // Sent to a session cockpit drives, not yet replayed by it.
         .when(Boolean(row.pending), (e) => e.child(h_flex().gap(5).items_center().text_size(TEXT.xs).text_color(k.dim).child(Spinner({ size: 10, color: k.dim })).child(div().child("Sending…")))),
     );
@@ -1803,9 +2561,36 @@ export default class Chat {
 
   answered(row, k) {
     const parts = segments(row.text).map((s, i) =>
-      s.code ? this.codeBox(`chat-s${row.slot}-c${i}`, s, k) : TextView.markdown(`chat-s${row.slot}-t${i}`, s.text).selectable(true).text_size(TEXT.base).on_link_click((url) => openUrl(url)),
+      s.code
+        ? this.codeBox(`chat-s${row.slot}-c${i}`, s, k)
+        : TextView.markdown(`chat-s${row.slot}-t${i}`, linkify(s.text)).selectable(true).text_size(TEXT.base).on_link_click((url) => this.openLink(url)),
     );
-    return this.column(v_flex().w_full().pb(10).gap(2).text_color(k.foreground).children(parts));
+    // The images it names show as themselves under its words, each opened full size with a click.
+    const pics = imagesIn(row.text, home()).filter((p) => this.thumbs.get(p) !== false);
+    const picture = (p, i) => this.picture(p, PICTURE_H, k).id(`chat-s${row.slot}-p${i}`).cursor_pointer().tooltip(p).on_click(() => openUrl(p));
+    return this.column(
+      v_flex()
+        .w_full()
+        .pb(10)
+        .gap(2)
+        .text_color(k.foreground)
+        .children(parts)
+        .when(pics.length > 0, (e) => e.child(h_flex().flex_wrap().gap(8).pt(6).children(pics.map(picture)))),
+    );
+  }
+
+  /**
+   * A link the conversation holds: a path opens in the side panel beside the chat (a folder or an image in the system's
+   * own app), anything else in the browser.
+   */
+  openLink(url) {
+    const path = pathOf(url);
+    if (!path) return openUrl(url);
+    const { file, line } = fileAndLine(expand(path, home()));
+    if (IMAGE_LINE.test(file)) return openUrl(file);
+    exec("test", ["-d", file])
+      .then((r) => (r?.code === 0 ? openUrl(file) : openCode(file, { line: line ?? undefined })))
+      .catch(() => openCode(file, { line: line ?? undefined }));
   }
 
   /**
@@ -1847,43 +2632,50 @@ export default class Chat {
               .child(Icon("copy", { size: 12 })),
           ),
       )
-      .child(
-        div()
-          .id(`${id}-lines`)
-          .w_full()
-          .overflow_x_scroll()
-          .px(12)
-          .py(10)
-          .font_family("JetBrains Mono")
-          .text_size(TEXT.sm)
-          .text_color(k.foreground)
-          .child(v_flex().children(text.split("\n").map((line) => div().whitespace_nowrap().child(line.replace(/\t/g, "    ") || " ")))),
-      );
+      .child(this.codes.view(id, s.lang, text, k));
   }
 
-  /** Whether a turn's fold is open: everything it did is in view while it works, out of the way once it answers. */
+  /** Whether a turn's fold is shut: a running one then shows only what it does now, a finished one only how long it took. */
   folded(row) {
     // Kept by a message the row holds: the fold survives the row growing when earlier messages come.
     for (const id of row.ids ?? []) if (this.folds.has(id)) return this.folds.get(id);
-    return row.done;
+    return true;
   }
 
   /**
-   * What the agent did for one turn, as one line you can open. Closed it is only how long it took, with a rule under
-   * it; open it is every call it made and everything it said on the way.
+   * What the agent did for one turn, as one line you can open. While it works, under it, the step it is on as its
+   * terminal words it ("Reading the config"); open, it lists every call and everything it said on the way.
    */
   work(row, k) {
     const open = !this.folded(row);
-    const mark = (c) => (c.ok === false ? Icon("x", { size: 12, color: k.destructive }) : c.ok === true ? Icon("check", { size: 12, color: k.success }) : Spinner({ size: 11, color: k.mutedFg }));
-    const call = (c, i) =>
+    const steps = row.steps ?? [...row.notes.map((note) => ({ note })), ...row.calls.map((call) => ({ call }))];
+    const toggle = (_e, cx) => {
+      for (const id of row.ids ?? []) this.folds.delete(id);
+      if (row.ids?.[0]) this.folds.set(row.ids[0], open);
+      this.refresh(cx);
+    };
+    // A call that started a task shows how the task stands, not how the call went: it is over long before the task.
+    const done = (c) => (c.task ? (c.task.state === "failed" ? false : c.task.state === "done" ? true : null) : c.ok);
+    const mark = (c) => (done(c) === false ? Icon("x", { size: 12, color: k.destructive }) : done(c) === true ? Icon("check", { size: 12, color: k.success }) : Spinner({ size: 11, color: k.mutedFg }));
+    const call = (c) =>
       h_flex()
         .h(26)
         .gap(10)
         .items_center()
         .text_size(TEXT.sm)
         .child(div().flex_none().w(78).truncate().text_color(k.foreground).child(c.name))
-        .child(div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.mutedFg).child(c.summary || "—"))
-        .child(div().flex_none().child(mark(c, i)));
+        .when(Boolean(c.task), (e) => e.child(Icon(TASK_ICONS[c.task.kind] ?? "bot", { size: 12, color: k.mutedFg })))
+        .child(
+          c.task
+            ? div().flex_1().min_w(0).truncate().text_color(k.mutedFg).child(c.task.name || c.about || c.summary || "—")
+            : c.about
+            ? div().flex_1().min_w(0).truncate().text_color(k.mutedFg).child(c.about)
+            : div().flex_1().min_w(0).truncate().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.mutedFg).child(c.summary || "—"),
+        )
+        .when(Boolean(c.task?.open), (e) =>
+          e.child(Button(`work-open-${row.key}-${c.task.id}`, { label: "Open", icon: "external", variant: "ghost", size: "sm", tooltip: "Read its conversation", onClick: (_e, cx) => (cx.stop_propagation?.(), this.asChat(cx, (cx) => this.openTask(c.task, cx))) })),
+        )
+        .child(div().flex_none().child(mark(c)));
     const note = (n, i) =>
       div()
         .w_full()
@@ -1891,6 +2683,53 @@ export default class Chat {
         .text_size(TEXT.sm)
         .text_color(k.mutedFg)
         .child(TextView.markdown(`chat-s${row.slot}-n${i}`, n.text).selectable(true).text_size(TEXT.sm));
+    const step = (s, i) => (s.call ? call(s.call) : note(s.note, i));
+    // The step it is on as its terminal shows it, else the last thing its transcript holds: what for, then the call.
+    const shown = !row.done ? this.value?.session : null;
+    const latest = shown?.task ? { step: { label: shown.task, detail: shown.detail } } : steps.at(-1);
+    const line = (label, detail) =>
+      v_flex()
+        .w_full()
+        .min_w(0)
+        .child(div().w_full().truncate().text_size(TEXT.sm).text_color(k.foreground).child(label))
+        .when(Boolean(detail), (e) => e.child(div().w_full().truncate().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.mutedFg).child(detail)));
+    const now = (s) =>
+      s.step
+        ? line(s.step.label, s.step.detail)
+        : s.call
+        ? h_flex()
+            .w_full()
+            .gap(10)
+            .items_start()
+            .child(
+              v_flex()
+                .flex_1()
+                .min_w(0)
+                .child(div().w_full().truncate().text_size(TEXT.sm).text_color(k.foreground).child(s.call.about || s.call.name))
+                .child(div().w_full().truncate().font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.mutedFg).child(`${s.call.about ? `${s.call.name} · ` : ""}${s.call.summary || "—"}`)),
+            )
+            .child(div().flex_none().pt(3).child(mark(s.call)))
+        : div().w_full().text_size(TEXT.sm).text_color(k.mutedFg).child(TextView.markdown(`chat-s${row.slot}-now`, s.note.text).selectable(true).text_size(TEXT.sm));
+    // The rest of the list, folded beside the last one.
+    const more = latest?.step ? steps.length : steps.length - 1;
+    const expander = h_flex()
+      .id(`work-more-${row.key}`)
+      .flex_none()
+      .h(22)
+      .px(6)
+      .gap(3)
+      .items_center()
+      .rounded(RADIUS.md)
+      .cursor_pointer()
+      .text_size(TEXT.xs)
+      .text_color(k.dim)
+      .hover((st) => st.bg(k.accent).text_color(k.foreground))
+      .tooltip("Everything it did this turn")
+      .on_click(toggle)
+      .child(div().child(`${more} more`))
+      .child(Icon("chevron-down", { size: 12, color: k.dim }));
+    const running = !open && !row.done ? runningWord(row) : "";
+    const label = `${workedFor(row.done ? row.secs : secondsBetween(row.from, new Date().toISOString()), row.done)}${running ? ` · ${running}` : ""}`;
     return this.column(
       v_flex()
         .w_full()
@@ -1904,17 +2743,23 @@ export default class Chat {
             .text_color(k.mutedFg)
             .hover((s) => s.text_color(k.foreground))
             .tooltip(open ? "Fold it away" : "What it did")
-            .on_click((_e, cx) => {
-              for (const id of row.ids ?? []) this.folds.delete(id);
-              if (row.ids?.[0]) this.folds.set(row.ids[0], open);
-              cx.notify();
-            })
+            .on_click(toggle)
             .when(!row.done, (e) => e.child(Spinner({ size: 13, color: k.mutedFg })))
-            .child(div().text_size(TEXT.base).child(workedFor(row.done ? row.secs : secondsBetween(row.from, new Date().toISOString()), row.done)))
+            .child(div().min_w(0).truncate().text_size(TEXT.base).child(label))
             .child(Icon(open ? "chevron-down" : "chevron-right", { size: 15, color: k.dim })),
         )
-        .when(open && (row.calls.length > 0 || row.notes.length > 0), (e) =>
-          e.child(v_flex().w_full().pt(6).children([...row.notes.map(note), ...row.calls.map(call)])),
+        .when(open && steps.length > 0, (e) => e.child(v_flex().w_full().pt(6).children(steps.map(step))))
+        .when(!open && !row.done && Boolean(latest), (e) =>
+          e.child(
+            h_flex()
+              .w_full()
+              .pt(6)
+              .pl(20)
+              .gap(8)
+              .items_start()
+              .child(div().flex_1().min_w(0).child(now(latest)))
+              .when(more > 0, (e) => e.child(expander)),
+          ),
         )
         // The rule sits close under the row and the answer stands well clear of it.
         .when(row.done, (e) => e.child(div().w_full().h(1).mt(10).mb(22).bg(k.border))),
@@ -1944,26 +2789,38 @@ export default class Chat {
   }
 
   /**
-   * Where the agent's work lives: its ticket, PR, CI run and whatever else its conversation cites. Their names repeat
-   * (two things on GitHub are both "GitHub"), so they are icons in a row, each saying what it is on hover.
+   * Where the agent's work lives: its ticket, PR, CI run and whatever else its conversation cites, grouped by kind.
+   * Their names repeat (two things on GitHub are both "GitHub"), so each group is an icon in a row, saying what it is on
+   * hover; a group of several carries its count and opens a menu of them.
    */
   links(k) {
     const links = this.value?.agent?.links ?? [];
     if (links.length === 0) return [];
-    const one = (l, i) =>
-      div()
+    const one = (g, i) => {
+      const items = g.items ?? [g];
+      const first = items[0] ?? {};
+      const several = items.length > 1;
+      const el = h_flex()
         .id(`chat-link-${i}`)
-        .size(24)
-        .flex()
+        .h(24)
+        .px(several ? 7 : 5)
+        .gap(5)
         .items_center()
-        .justify_center()
+        .flex_none()
         .rounded(RADIUS.md)
         .cursor_pointer()
+        .text_size(11.5)
         .text_color(k.mutedFg)
         .hover((s) => s.bg(k.accent).text_color(k.foreground))
-        .tooltip([l.name, l.detail].filter(Boolean).join(" · ") || l.url)
-        .on_click(() => openUrl(l.url))
-        .child(Icon(l.icon || "link", { size: 14 }));
+        .tooltip(several ? `${g.name} · ${items.length}` : [g.name, first.detail].filter(Boolean).join(" · ") || first.url)
+        .on_click((_e, cx) => {
+          if (several) openMenu(items.map((it) => ({ label: [g.name, it.detail || it.title].filter(Boolean).join(" · "), icon: g.icon, command: `link:${it.url}` })), { width: 320 });
+          else openUrl(first.url);
+          cx.notify();
+        })
+        .child(Icon(g.icon || "link", { size: 14 }));
+      return several ? el.child(div().child(String(items.length))) : el;
+    };
     return links.map(one);
   }
 
@@ -2082,19 +2939,46 @@ export default class Chat {
     ];
   }
 
-  /** The files riding with the next prompt. */
+  /** Copies image files into the app's folder, the only place a picture draws from, once each. */
+  thumbsFor(paths, cx) {
+    for (const path of paths) {
+      if (!IMAGE_LINE.test(path) || this.thumbs.has(path)) continue;
+      this.thumbs.set(path, null);
+      cx.spawn(async (cx) => {
+        this.thumbs.set(path, (await thumbnail(path, appHome())) ?? false);
+        this.refresh(cx);
+      });
+    }
+  }
+
+  /** An image `height` high, its width cropped past three times that; an empty frame holds its place while it is copied. */
+  picture(path, height, k) {
+    const t = this.thumbs.get(path);
+    const w = t ? Math.round((height * t.w) / t.h) : height;
+    return div()
+      .w(Math.min(w, height * 3))
+      .h(height)
+      .flex_none()
+      .rounded(RADIUS.md)
+      .overflow_hidden()
+      .border_1()
+      .border_color(k.border)
+      .bg(k.muted)
+      .when(Boolean(t), (e) => e.child(image(t.rel).w(w).h(height)));
+  }
+
+  /** The files riding with the next prompt: an image as a small picture of itself, any other file by its name. */
   fileChips(k) {
-    return this.files.map((path, i) =>
-      Chip(String(path).split("/").pop(), {
-        id: `chat-file-${i}`,
-        icon: "file-text",
-        tooltip: `${path} — click to take it off`,
-        onClick: (_e, cx) => {
-          this.files = this.files.filter((f) => f !== path);
-          cx.notify();
-        },
-      }),
-    );
+    return this.files.map((path, i) => {
+      const off = (_e, cx) => {
+        cx.stop_propagation();
+        this.files = this.files.filter((f) => f !== path);
+        cx.notify();
+      };
+      if (IMAGE_LINE.test(path) && this.thumbs.get(path) !== false)
+        return this.picture(path, 44, k).id(`chat-file-${i}`).cursor_pointer().tooltip(`${path} — click to take it off`).on_click(off);
+      return Chip(String(path).split("/").pop(), { id: `chat-file-${i}`, icon: "file-text", tooltip: `${path} — click to take it off`, onClick: off });
+    });
   }
 
   /**
@@ -2148,6 +3032,45 @@ export default class Chat {
       );
   }
 
+  /**
+   * The mode an agent in a terminal is in, and its focus view, as its screen and transcript say: a menu that changes the
+   * mode by its own ⇧⇥ and a click that types its /focus, where the agent has them; else shown only.
+   */
+  shownModes(k) {
+    const ran = this.value?.session ?? {};
+    const can = ran.switch ?? {};
+    const out = [];
+    const mode = ran.mode ? (modeOf(this.picksOf(), ran.mode) ?? UNKNOWN_MODE(ran.mode)) : null;
+    if (mode && can.mode)
+      out.push(this.picker("chat-mode-shown", { label: mode.label, icon: mode.icon, color: mode.loud ? k.blocked : null, tooltip: "What it may do without asking", items: () => this.modeItems(true) }, k));
+    else if (mode) out.push(this.chip("chat-mode-shown", mode.icon, mode.label, keysIn("What it may do without asking — ⇧⇥ in its terminal changes it"), mode.loud ? k.blocked : null, k));
+    if (typeof ran.focus === "boolean" && (ran.focus || can.focus)) {
+      const tip = ran.focus ? "Focus view: its terminal shows only its last words" : "Focus view is off: its terminal shows every step";
+      out.push(
+        this.chip("chat-focus-shown", ran.focus ? "scan-eye" : "eye-off", "Focus", can.focus ? `${tip} — click to turn it ${ran.focus ? "off" : "on"}` : tip, ran.focus ? null : k.dim, k, can.focus ? (cx) => this.terminalAct("focus_mode", {}, cx) : null),
+      );
+    }
+    return out;
+  }
+
+  /** A word in the bottom bar with its icon, that does something when clicked or only says something. */
+  chip(id, icon, label, tooltip, color, k, onClick = null) {
+    return h_flex()
+      .id(id)
+      .h(26)
+      .px(7)
+      .gap(5)
+      .flex_none()
+      .items_center()
+      .rounded(RADIUS.md)
+      .text_size(TEXT.sm)
+      .text_color(color ?? k.mutedFg)
+      .tooltip(tooltip)
+      .when(Boolean(onClick), (e) => e.cursor_pointer().hover((s) => s.bg(k.accent)).on_click((_e, cx) => (onClick(cx), cx.notify())))
+      .child(Icon(icon, { size: 14, color: color ?? k.mutedFg }))
+      .child(div().child(label));
+  }
+
   /** A word in the bottom bar that opens a menu: the permission mode, the model. */
   picker(id, { label, icon, logo, color, tooltip, items }, k) {
     return h_flex()
@@ -2174,7 +3097,7 @@ export default class Chat {
   }
 
   /** The box: what you type, and under it what the agent may do, which model answers, and the way to send it. */
-  composer(k) {
+  composer(k, hints = this.hints()) {
     const live = this.session();
     const row = this.row();
     // Where its work lives, built once a drawing.
@@ -2184,10 +3107,10 @@ export default class Chat {
     // A driven session stops through its own interrupt; a terminal only where its agent says which keys stop it.
     const stoppable = this.stoppable();
     const empty = !this.input.value().trim();
-    const hints = this.hints();
+    const dialog = this.dialog();
     // Not over the hints: a "/" typed is the box's own.
-    const offer = hints.items.length ? null : this.nextOffer();
-    const mode = MODES[live?.mode] ?? MODES.default;
+    const offer = hints.items.length || dialog ? null : this.nextOffer();
+    const mode = modeOf(this.picksOf(), live?.mode) ?? modeOf(this.picksOf(), "default") ?? UNKNOWN_MODE(live?.mode);
     // Its cost is cockpit's estimate from the transcript, as everywhere, not the figure the agent reports.
     const seat = { ...(live ? { cwd: live.cwd } : (this.value?.session ?? {})), cost: row?.cost };
     const agent = this.value?.agent ?? {};
@@ -2199,7 +3122,7 @@ export default class Chat {
       typeof seat.cost === "number" && seat.cost > 0 ? `~$${seat.cost.toFixed(2)} so far, estimated` : null,
     ].filter(Boolean).join(" · ");
     // What the model answers with, where it works, and how much of the agent's limits are used, as its agent reports them.
-    const limits = windowsWords(this.model.value?.quota, row?.agent || row?.program);
+    const limits = windowsWords(forAccount(this.model.value?.quota, row), row?.agent || row?.program);
     // The model, its effort level and fast mode, as its agent offers them; a terminal's from what its transcript says.
     const ran = live ? null : (this.value?.session ?? null);
     const subject = row ?? (live ? {} : null);
@@ -2226,7 +3149,33 @@ export default class Chat {
       .pt(6)
       .gap(6)
       .items_center()
-      .when(hints.items.length > 0, (e) =>
+      .when(Boolean(dialog), (e) =>
+        e.child(
+          div()
+            .w_full()
+            .max_w(READ_W)
+            .child(
+              DialogCard(`chat-dialog-${row?.terminal ?? ""}`, dialog, {
+                onOption: (o, cx) => this.dialogPick(dialog, o, cx),
+                onKey: (keys, cx) => this.pressKeys(keys, cx),
+              }),
+            ),
+        ),
+      )
+      .when(Boolean(this.mirror?.why), (e) =>
+        e.child(
+          h_flex()
+            .w_full()
+            .max_w(READ_W)
+            .gap(6)
+            .items_center()
+            .text_size(TEXT.xs)
+            .text_color(k.dim)
+            .child(Icon("circle-x", { size: 13 }))
+            .child(div().flex_1().min_w(0).truncate().child(`Not typed into its terminal — ${this.mirror.why}`)),
+        ),
+      )
+      .when(!dialog && hints.items.length > 0, (e) =>
         e.child(
           v_flex()
             .w_full()
@@ -2249,9 +3198,9 @@ export default class Chat {
                   .rounded(RADIUS.md)
                   .cursor_pointer()
                   .text_size(TEXT.sm)
-                  .when(i === 0, (e) => e.bg(k.selected))
+                  .when(i === (hints.selected ?? 0), (e) => e.bg(k.selected))
                   .hover((s) => s.bg(k.accent))
-                  .on_click((_e, cx) => this.complete(c.put, cx))
+                  .on_click((_e, cx) => (hints.kind === "mirror" ? this.menuPick(i, hints.selected ?? 0, cx) : this.complete(c.put, cx)))
                   .child(div().flex_none().font_medium().text_color(k.foreground).child(c.label))
                   .child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).text_color(k.dim).child(c.hint)),
               ),
@@ -2318,6 +3267,7 @@ export default class Chat {
                   ),
                 ),
               )
+              .when(!live && Boolean(row), (e) => e.children(this.shownModes(k)))
               .when(!row && !live, (e) => e.children(this.starter.chips((id, o) => this.picker(id, o, k))))
               .when(Boolean(seat.cwd), (e) =>
                 e.child(
@@ -2362,35 +3312,15 @@ export default class Chat {
   render(cx) {
     const k = tokens();
     const live = this.session();
-    // The confirm was asked for one session: another one in front takes it away.
-    if (this.confirm && live?.key !== this.confirm.key) this.confirm = null;
+    // The confirm was asked for one session or terminal: another one in front takes it away.
+    if (this.confirm && (live?.key ?? this.row()?.terminal) !== this.confirm.key) this.confirm = null;
     const row = this.row();
-    const working = live ? live.working === true : row?.status === "working";
     if (this.wantFiles) this.loadFiles(cx);
-    const failed = live ? Boolean(live.failed) : row?.status === "failed";
-    const end = { stopped: live ? live.interrupted === true : false, failed, error: live ? live.failed : row?.error };
-    // The rows of the conversation are made again only when its messages or its end changed, not on every redraw.
-    const messages = this.messagesOf(live) ?? [];
-    this.messagesNow = messages;
-    const shape = `${working}|${end.stopped}|${end.failed}|${end.error ?? ""}`;
-    const memo = this.made;
-    const all = memo?.messages === messages && memo.length === messages.length && memo.shape === shape ? memo.rows : rowsOf(messages, { working, ...end });
-    this.made = { messages, length: messages.length, shape, rows: all };
-    const rows = this.drawn(all);
-    // A turn still running counts its own seconds, so the row is redrawn while nothing else moves: one redraw a second,
-    // however often something else draws it. `ticking` is when it was armed: one that never fired is armed again.
-    if (working && !(Date.now() - (this.ticking ?? 0) < 2000)) {
-      const at = (this.ticking = Date.now());
-      // The timer's own context redraws: the drawing's is gone by the time it fires.
-      cx.timer.after(1000, (cx) => {
-        if (this.ticking === at) this.ticking = 0;
-        cx.notify();
-      });
-    }
-    this.settle(rows, cx);
-    this.rows = rows;
-    this.all = all;
-    const unseen = this.unseen();
+    const { all } = this.conversation();
+    this.thumbsFor(this.files, cx);
+    // The conversation's views catch up after this frame: Herdr lets a view be told to draw again only outside render.
+    if (this.listView) cx.timer.after(0, (cx) => this.sync(cx));
+    const hints = this.hints();
     const down = Boolean(this.hubWasDown);
     // No agent to read: the empty state, and what is still to set up when cockpit is new here.
     const nobody = () => {
@@ -2404,41 +3334,13 @@ export default class Chat {
       ? v_flex().flex_1().min_h(0).items_center().justify_center().when(!down || !(live || this.value), (e) => e.child(down ? this.hubDown(k) : Spinner({ size: 18, color: k.mutedFg })))
       : !row
         ? nobody()
-        : rows.length === 0
-          ? v_flex().flex_1().min_h(0).items_center().justify_center().child(Empty({ icon: "message-square", title: "Nothing said yet", description: "Its transcript is empty, or it has only just started." }))
-          : div()
-              .id("chat-body")
-              .relative()
-              .flex_1()
-              .min_h(0)
-              .pt(8)
-              .on_scroll_wheel((e, cx) => this.wheeled(e, cx))
-              // A press on the scrollbar's strip: the reader takes the view, and where it ends up is not known.
-              .on_mouse_down("left", (e, cx) => {
-                if (!(e?.local_position && e?.bounds && e.local_position.x > e.bounds.width - 16)) return;
-                this.lost = true;
-                if (this.pinned) {
-                  this.pinned = false;
-                  this.windowTop = rows[0]?.ids?.[0] ?? null;
-                  this.seenMsg = this.lastMessage();
-                  cx.notify();
-                }
-              })
-              .child(
-                ((area) => (this.scroll ? area.track_scroll(this.scroll) : area))(
-                  v_flex()
-                    .id("chat-rows")
-                    .size_full()
-                    .overflow_y_scrollbar()
-                    .on_size_change((size) => (this.viewH = size.height)),
-                )
-                  .children(rows.map((r) => div().id(`row-${r.key}`).w_full().on_size_change((size, cx) => this.measured(r.key, size.height, cx)).child(this.rowEl(r, k))))
-                  // The end of the conversation: revealing it shows the bottom of the last row, however tall that is.
-                  .child(div().id("chat-end").w_full().h(1)),
-              )
-              .child(Scrollbar.vertical("chat-rows").absolute().inset_0())
-              .when((this.hasEarlier() || all[0]?.key !== rows[0]?.key) && (this.loadingEarlier || this.maxTop() <= 0 || (!this.pinned && this.top <= 40)), (e) => e.child(this.earlierPill(k)))
-              .when(!this.pinned, (e) => e.child(this.newPill(k, unseen)));
+        : all.length === 0
+          ? v_flex().flex_1().min_h(0).items_center().justify_center().child(
+              elsewhere(row)
+                ? Empty({ icon: "message-square", title: `Runs on ${elsewhere(row)}`, description: "Its transcript is on that machine, not this one." })
+                : Empty({ icon: "message-square", title: "Nothing said yet", description: "Its transcript is empty, or it has only just started." }),
+            )
+          : (this.listView ?? this.inline(cx));
     return v_flex()
       .id("chat")
       .relative()
@@ -2454,7 +3356,8 @@ export default class Chat {
         chatContext({
           front: inFront("chat"),
           holds: this.boxFocused || this.handle.is_focused() || this.cardFocus.is_focused() || this.cancelFocus.is_focused(),
-          hints: this.hints().items.length > 0,
+          hints: hints.items.length > 0,
+          dialog: Boolean(this.dialog()) || hints.kind === "mirror",
           question: Boolean(row && this.model.shown(row)),
           live: Boolean(live),
           closes: Boolean(this.ending || this.handing || this.stoppable()),
@@ -2466,6 +3369,10 @@ export default class Chat {
       .on_action("cockpit_chat_cycle", (_e, cx) => this.action("shift-tab", cx))
       .on_action("cockpit_chat_escape", (_e, cx) => this.action("escape", cx))
       .on_action("cockpit_chat_complete", (_e, cx) => this.action("enter", cx))
+      .on_action("cockpit_chat_up", (_e, cx) => this.action("up", cx))
+      .on_action("cockpit_chat_down", (_e, cx) => this.action("down", cx))
+      .on_action("cockpit_chat_left", (_e, cx) => this.action("left", cx))
+      .on_action("cockpit_chat_right", (_e, cx) => this.action("right", cx))
       .on_action("cockpit_chat_next_1", (_e, cx) => this.action("1", cx))
       .on_action("cockpit_chat_next_2", (_e, cx) => this.action("2", cx))
       .on_action("cockpit_chat_next_3", (_e, cx) => this.action("3", cx))
@@ -2508,14 +3415,31 @@ export default class Chat {
         }
       })
       .child(body)
-      .children(this.queuedRows(k))
+      .children(this.subagent ? [] : this.queuedRows(k))
       // A dismissal's Undo, above the card it came from: the chat keeps key hints out of it, as everywhere here.
       .when(Boolean(UndoRow("chat-undo", this.model)), (e) => e.child(h_flex().w_full().px(GUTTER).pt(8).justify_center().child(div().w_full().max_w(READ_W).child(UndoRow("chat-undo", this.model)))))
-      .when(Boolean(row?.question || row?.waits), (e) =>
+      .when(Boolean(row?.question?.view), (e) => (this.planInPanel(row, cx), e))
+      .when(!this.subagent && Boolean(row?.question || row?.waits), (e) =>
         e.child(h_flex().w_full().px(GUTTER).pt(8).justify_center().child(div().w_full().max_w(READ_W).child(QuestionCard(`chat-card-${row.terminal}-${row.question?.ask ?? row.question?.text?.length ?? ""}`, row, this.model, { wide: true, focus: this.cardFocus })))),
       )
-      .child(this.composer(k))
+      .when(!this.subagent && Boolean(row) && Boolean(this.taskStrip(k)), (e) => e.child(this.taskStrip(k)))
+      .child(this.subagent ? this.subagentNote(k) : this.composer(k, hints))
       .when(Boolean(this.confirm), (e) => e.child(this.fullAccess(k, this.confirm)));
+  }
+
+  /**
+   * A plan the agent asks about opens once in the side panel, where it reads whole and stays after it is carried out;
+   * the card above the box keeps it to one line.
+   */
+  planInPanel(row, cx) {
+    const view = row.question.view;
+    if (this.planOpened === view) return;
+    this.planOpened = view;
+    cx.timer.after(0, () => {
+      pendView(row, view);
+      openPanel("show");
+      run(`cockpit.show:go:${view}`);
+    });
   }
 
   /** At the top of the conversation when there is more before it: reads further back, the first row staying put. */
@@ -2584,8 +3508,9 @@ export default class Chat {
 
   /** The confirm before Full access: what it lets the agent do, Cancel, and the one action. Keys in the tooltips. */
   fullAccess(k, c) {
-    const full = c.mode === "bypassPermissions";
-    const edits = c.mode === "acceptEdits";
+    const mode = modeOf(this.picksOf(), c.mode);
+    const full = Boolean(mode?.unasked) && mode?.label === "Full access";
+    const edits = Boolean(mode?.loud) && !mode?.unasked && mode?.cycle;
     return div()
       .id("chat-confirm")
       .absolute()

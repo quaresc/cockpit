@@ -229,6 +229,7 @@ pub struct Process {
 
 /// The programs on this machine and their working folders, from Linux's /proc, else `lsof` (10 s at most); None when
 /// neither can say. lsof failing with nothing said found nothing; failing with words, or out of time, cannot tell.
+#[cfg(unix)]
 pub fn processes() -> Option<Vec<Process>> {
     // On Linux lsof warns about every process of another user it cannot read, which would read as not knowing.
     if cfg!(target_os = "linux")
@@ -267,6 +268,7 @@ pub fn processes() -> Option<Vec<Process>> {
 }
 
 /// The processes /proc lists with a working folder this account can read; None without /proc.
+#[cfg(unix)]
 fn from_proc() -> Option<Vec<Process>> {
     let procs = std::fs::read_dir("/proc").ok()?;
     let found: Vec<Process> = procs
@@ -299,6 +301,7 @@ pub fn parse_lsof(text: &str) -> Vec<Process> {
 }
 
 /// These processes and every one they started, from `ps`; None when `ps` cannot say.
+#[cfg(unix)]
 pub fn tree_of(roots: &[u32]) -> Option<std::collections::HashSet<u32>> {
     let out = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     if !out.status.success() {
@@ -548,7 +551,8 @@ fn locked(repo: &Path, path: &Path) -> Option<Option<String>> {
     let mut here = false;
     for line in list.lines() {
         if let Some(p) = line.strip_prefix("worktree ") {
-            here = Path::new(p) == real || Path::new(p) == path;
+            // git prints the long path; ours may be an 8.3 short name (C:\Users\RUNNER~1), so compare both resolved.
+            here = Path::new(p) == real || Path::new(p) == path || std::fs::canonicalize(p).is_ok_and(|c| c == real);
         } else if here && let Some(rest) = line.strip_prefix("locked") {
             return Some(Some(rest.trim().to_string()));
         }
@@ -559,6 +563,24 @@ fn locked(repo: &Path, path: &Path) -> Option<Option<String>> {
 /// The blockers as the view models carry them: `[{id, words}]`.
 pub fn json(blockers: &[Blocker]) -> Value {
     Value::Array(blockers.iter().map(Blocker::json).collect())
+}
+
+#[cfg(windows)]
+pub fn processes() -> Option<Vec<Process>> {
+    None
+}
+
+#[cfg(windows)]
+pub fn tree_of(roots: &[u32]) -> Option<std::collections::HashSet<u32>> {
+    let pairs = crate::platform::processes();
+    let mut found: std::collections::HashSet<u32> = roots.iter().copied().collect();
+    loop {
+        let before = found.len();
+        found.extend(pairs.iter().filter(|p| found.contains(&p.ppid)).map(|p| p.pid).collect::<Vec<_>>());
+        if found.len() == before {
+            return Some(found);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -572,7 +594,11 @@ mod tests {
 
     impl Repo {
         fn root(&self) -> PathBuf {
-            std::fs::canonicalize(self.dir.path()).unwrap()
+            // Git reports the real path, and a macOS temp folder sits behind a link; on Windows canonicalize adds a `\?\` prefix.
+            #[cfg(unix)]
+            return std::fs::canonicalize(self.dir.path()).unwrap();
+            #[cfg(windows)]
+            self.dir.path().to_path_buf()
         }
 
         fn main(&self) -> PathBuf {
@@ -829,6 +855,7 @@ mod tests {
 
     /// The machine's real programs, read as a removal reads them: /proc on Linux, lsof on macOS.
     #[test]
+    #[cfg(unix)]
     fn a_program_working_in_a_worktree_is_found_there_by_its_name() {
         let dir = tempfile::tempdir().unwrap();
         let folder = std::fs::canonicalize(dir.path()).unwrap().join("src");

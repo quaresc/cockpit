@@ -1,0 +1,110 @@
+{
+  "layout": {
+    "out": "app/preview.png",
+    "label": "A HERDR LAYOUT",
+    "title": "Cockpit",
+    "caption": "The most complete workspace for software engineers.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "cockpit-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f"
+    }
+  },
+  "links": {
+    "out": "packages/links/preview.png",
+    "label": "A COCKPIT MOD",
+    "title": "Links",
+    "caption": "Every link of a session, one click away.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "links-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "370px"
+    }
+  },
+  "browser": {
+    "out": "packages/browser/preview.png",
+    "label": "A COCKPIT MOD",
+    "title": "Browser",
+    "caption": "A browser per agent. Your notes go straight to it.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "browser-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "530px"
+    }
+  },
+  "show": {
+    "out": "packages/show/preview.png",
+    "label": "A COCKPIT MOD",
+    "title": "Show",
+    "caption": "Your agent draws its work right beside the chat.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "show-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "390px"
+    }
+  },
+  "review": {
+    "out": "packages/review/preview.png",
+    "label": "A COCKPIT MOD",
+    "title": "Review",
+    "caption": "Comment a line. Your agent fixes it.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "review-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "470px",
+      "caption-width": "900px"
+    }
+  },
+  "hub": {
+    "out": "packages/hub/preview.png",
+    "label": "A COCKPIT MOD",
+    "title": "Hub",
+    "caption": "Your PRs, releases, mail and meetings, beside your agents.",
+    "shots": [],
+    "header": "side bold",
+    "panels": "hub-panels.html",
+    "colors": {
+      "ground": "#ff5a1f",
+      "title": "#ffffff",
+      "text": "#fff1ea",
+      "tag": "#ffe14d",
+      "tag-ink": "#111111",
+      "accent": "#ff5a1f",
+      "caption-left": "300px"
+    }
+  }
+}

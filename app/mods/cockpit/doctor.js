@@ -14,6 +14,8 @@ import { openInEditor, editorLabel } from "./editor.js";
 import { versions, checkNow, versionLine, openUpdate } from "./update.js";
 import { layoutName } from "./screens.js";
 import { tokens, TEXT, RADIUS, Icon, Button, Badge, Tabs, Skeleton, Spinner, Toaster, Mono, Card, AlertDialog, Toggle, AgentLogo, Pills, TextField, viewport } from "./ui.js";
+import { MOD } from "./mod.js";
+import { keyFor, keyText } from "./keymap.js";
 
 // A Herdr without ScrollHandle still draws the sheet; j/k then move without scrolling.
 const ScrollHandle = base.ScrollHandle ?? null;
@@ -98,7 +100,7 @@ export function isDark(color) {
 }
 
 /** A layout's picture for the window's theme, as `image()` takes it from the Herdr app's home. */
-export const layoutPicture = (name, dark) => `mods/cockpit/layouts/${name}-${dark ? "dark" : "light"}.png`;
+export const layoutPicture = (name, dark) => `mods/${MOD}/layouts/${name}-${dark ? "dark" : "light"}.png`;
 
 /** A tab by the name a caller gives it; the checks' two older names both mean Health. */
 const tabOf = (name) => (TABS.includes(name) ? name : name === "problems" || name === "all" ? "health" : null);
@@ -111,7 +113,7 @@ export const sheetWidth = (window = viewport()) => (window?.width ? Math.max(320
  * person's click, key or palette pick opened it: what it shows counts as seen at once.
  */
 export function openSettings({ tab = null, person = false } = {}) {
-  openOverlay({ mod: "cockpit", kind: "window", key: "cockpit-settings", width: sheetWidth(), height: 0.86, props: { app: "settings", tab, person: Boolean(person) } });
+  openOverlay({ mod: MOD, kind: "window", key: "cockpit-settings", width: sheetWidth(), height: 0.86, props: { app: "settings", tab, person: Boolean(person) } });
 }
 
 /**
@@ -135,7 +137,7 @@ export function SettingsLink(id, { rail = false } = {}) {
     .text_color(k.mutedFg)
     .hover((s) => s.bg(k.accent).text_color(k.foreground))
     .on_click(() => openSettings({ tab: failing ? "health" : null, person: true }))
-    .tooltip(chat() ? tip : `${tip}  ⌘⇧P, then Cockpit settings`)
+    .tooltip(chat() || !keyFor("cockpit.palette") ? tip : `${tip}  ${keyText(keyFor("cockpit.palette"))}, then Cockpit settings`)
     .child(Icon("sliders-horizontal", { size: 14, color: failing && !chat() ? k.destructive : undefined }));
   if (rail) return row.justify_center();
   return row
@@ -1352,7 +1354,7 @@ export default class Settings {
           )
           .when(this.checking, (e) => e.child(Spinner({ size: 14, color: k.mutedFg })))
           .when(line.update && !this.checking, (e) =>
-            e.child(Button("settings-update", { label: narrow ? "Update" : `Update to ${this.v.latest}`, icon: "arrow-up", size: "sm", tooltip: `What ${this.v.latest} changes, and Install`, onClick: () => (this.dismiss(), openUpdate({ person: true })) })),
+            e.child(Button("settings-update", { label: narrow ? "Update" : `Update to ${this.v.latest}`, icon: "arrow-up", size: "sm", tooltip: `What ${this.v.latest} changes, and Install`, onClick: () => (this.dismiss(), openUpdate({ person: true, known: this.v })) })),
           )
           .child(
             Button("settings-check", {

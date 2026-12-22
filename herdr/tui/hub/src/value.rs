@@ -136,6 +136,7 @@ mod tests {
 
     /// Types `line` and Enter into `shell`, interactive on a terminal of its own as herdr's `pane run` does: whether
     /// `marker` exists afterwards.
+    #[cfg(unix)]
     fn typed_runs(shell: &[&str], line: &str, marker: &std::path::Path) -> bool {
         use std::io::{Read, Write};
         use std::os::fd::FromRawFd;
@@ -175,6 +176,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_quoted_word_typed_into_an_interactive_shell_runs_nothing_whatever_controls_it_held() {
         let shells: Vec<Vec<&str>> =
             [vec!["zsh", "-f", "-i"], vec!["bash", "--norc", "--noprofile", "-i"]].into_iter().filter(|s| crate::proc::which(s[0]).is_some()).collect();

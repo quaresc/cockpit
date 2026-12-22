@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Each subcommand against fake herdr, terminal-browser and hub: the calls it makes, what it prints and its exit code.
 
 mod common;
@@ -530,6 +532,7 @@ fn in_the_app_a_browser_splits_right_of_the_sessions_pane() {
         [
             format!(r#"herdr-app do pane.split {{"argv":["{}","open","https://app.test/c"],"direction":"right","pane":"p62d2"}}"#, tb.display()),
             r#"herdr-app do pane.focus {"terminal":"t2"}"#.to_string(),
+            r#"herdr-app do pane.rename {"name":"Browser","pane":"p9"}"#.to_string(),
         ]
     );
     let listings = tb_calls(&sandbox).iter().filter(|c| c.ends_with("ls --all --json")).count();
@@ -896,7 +899,8 @@ fn options_ask_changes_only_the_picked_options_and_tries_the_layout_on_yes() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(b"n\n\ny\ny\n").unwrap();
+    // One answer per toggle (links.fromBranch, queue.drain, ci.tellAgents, chat.nextSteps, chat.projectPanels, dockBadge), then the layout.
+    child.stdin.take().unwrap().write_all(b"\nn\n\ny\n\n\ny\n").unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", common::stderr(&out));
     let said = stdout(&out);
@@ -1044,6 +1048,29 @@ fn doctor_prints_a_line_per_check() {
     assert!(at("herdr 0.8.1") < at("config.json") && at("config.json") < at("session") && at("session") < at("inbox:") && at("inbox:") < at("platform tools"));
 }
 
+/// The Claude plugin is looked up with the Claude Code the agents config starts, not whichever `claude` is on PATH.
+#[test]
+fn doctor_asks_the_configured_claude_for_its_plugins() {
+    let _one = serial();
+    let sandbox = Sandbox::new();
+    sandbox.herdr(&[("--version", "herdr 0.9.1")]);
+    let listing = "    printf '%s\\n' 'Installed plugins:' '' '  ❯ cockpit@cockpit' '    Version: 1.0.1' '    Scope: user'";
+    // The `claude` on PATH reads another profile, without the plugin; the configured wrapper reads the one with it.
+    executable(&sandbox.root.join("bin/claude"), &common::fake("claude", &sandbox.log(), &[("plugin list", "    printf 'Installed plugins:\\n'")]));
+    executable(&sandbox.root.join("bin/claude-work"), &common::fake("claude-work", &sandbox.log(), &[("plugin list", listing)]));
+    let wrapper = sandbox.root.join("bin/claude-work");
+    sandbox.write(
+        "home/.config/cockpit/config.json",
+        &format!(r#"{{"agents": {{"default": "claude", "commands": {{"claude": {{"bin": "{}"}}}}}}}}"#, wrapper.display()),
+    );
+    let report: Value = serde_json::from_str(&stdout(&sandbox.cockpit(&["doctor", "--json"], &[]))).unwrap();
+    let check = report["checks"].as_array().unwrap().iter().find(|c| c["id"] == "claude.plugin").cloned().unwrap_or_default();
+    assert_eq!(check["status"], "pass", "{report}");
+    assert_eq!(check["message"], "Claude plugin cockpit 1.0.1", "{report}");
+    assert!(sandbox.calls().iter().any(|c| c == "claude-work plugin list"), "{:?}", sandbox.calls());
+    assert!(!sandbox.calls().iter().any(|c| c == "claude plugin list"), "{:?}", sandbox.calls());
+}
+
 /// Every check of one report has an id of its own: a fix names its check by it.
 #[test]
 fn doctor_json_gives_no_two_checks_one_id() {
@@ -1168,12 +1195,17 @@ fn doctor_tells_the_hub_fetches_the_calendar_without_printing_its_address() {
 
 #[test]
 fn doctor_leaves_the_pinned_spaces_alone_while_herdr_is_not_running() {
-    let sandbox = Sandbox::new();
+    // herdr answers on stderr and exits 1: its own error when no server runs, a wire error on the Herdr app's socket.
     let down = r#"{"id":"cli:workspace:list","error":{"code":"server_not_running","message":"no herdr server is running"}}"#;
-    sandbox.herdr(&[("--version", "herdr 0.9.5"), ("workspace list", down), ("pane list", down)]);
-    sandbox.write("home/.config/cockpit/config.json", r#"{"spaces": ["inbox"]}"#);
-    let out = sandbox.cockpit(&["doctor", "--all"], &[]);
-    let printed = stdout(&out);
-    assert!(printed.lines().any(|l| l == "ok    herdr is not running: its pinned spaces are checked while it runs"), "{printed}");
-    assert!(!printed.contains("space inbox"), "{printed}");
+    let wire = "Error: Custom { kind: Other, error: Json(Error(\"data did not match any variant of untagged enum WireResponse\")) }";
+    for answer in [down, wire] {
+        let sandbox = Sandbox::new();
+        let failing = format!("{} >&2\n    exit 1", common::says(answer));
+        let version = common::says("herdr 0.9.5");
+        executable(&sandbox.root.join("bin/herdr"), &common::fake("herdr", &sandbox.log(), &[("--version", &version), ("*", &failing)]));
+        sandbox.write("home/.config/cockpit/config.json", r#"{"spaces": ["inbox"]}"#);
+        let printed = stdout(&sandbox.cockpit(&["doctor", "--all"], &[]));
+        assert!(printed.lines().any(|l| l == "ok    herdr is not running: its pinned spaces are checked while it runs"), "{printed}");
+        assert!(!printed.contains("space inbox"), "{printed}");
+    }
 }

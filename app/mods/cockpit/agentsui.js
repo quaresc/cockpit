@@ -8,9 +8,8 @@ import { run, notify, openOverlay, agents, shared, setShared } from "herdr";
 import * as hub from "./hub.js";
 import { sharing } from "./feed.js";
 import { rowsOf, answerPayload, changed, CHANGED, agentStatus } from "./fleet.js";
-import { tokens, alpha, TEXT, RADIUS, Icon, Spinner, ChoiceKey, Button, Checkbox, Chip, Mono, TextField, dur, openMenu, iconOf } from "./ui.js";
-import { showWork, layoutName, readInChat, pinChat } from "./screens.js";
-import { openTerminalWindow } from "./commands.js";
+import { tokens, alpha, TEXT, RADIUS, Icon, Spinner, ChoiceKey, Badge, Button, Checkbox, Chip, Mono, Markdown, TextField, dur, openMenu, iconOf, keysIn } from "./ui.js";
+import { showWork, layoutName, readInChat, pinChat, PENDING_VIEW } from "./screens.js";
 import { QuotaGroups } from "./usage.js";
 import { oneTimeKey, take } from "./person.js";
 
@@ -31,14 +30,14 @@ export function togglePinOf(terminal) {
   return next;
 }
 
-/** Each stage: its label, color token and mark. Active work comes first, followed by agents needing attention. */
+/** Each stage: its label, color token and mark. Whose move it is, yours first. */
 export const STAGES = {
-  working: { label: "Working", tone: "working" },
   needs_you: { label: "Needs you", tone: "blocked" },
   failed: { label: "Stopped with an error", tone: "destructive" },
   done: { label: "Done", tone: "done" },
   fixing: { label: "Needs fixing", tone: "destructive" },
   idle: { label: "Idle", tone: "idle" },
+  working: { label: "Working", tone: "working" },
   review: { label: "In review", tone: "success" },
   merged: { label: "Merged", tone: "merged" },
   snoozed: { label: "Snoozed", tone: "info" },
@@ -60,21 +59,22 @@ export function stageColor(stage) {
   return k[tone] ?? k.dim;
 }
 
-/** The word for how long a row has been in its stage: "waiting 4m", "done 9m", "working 2m". */
+/** The word for how long a row has been in its stage: "waiting 4m", "done 9m", "working 2m", "in background 6m". */
 export function stageAge(row, now = Date.now()) {
   const age = dur(now - (row.since ?? now));
-  const word = { needs_you: "waiting", failed: "stopped", done: row.interrupted ? "stopped by you" : "done", working: "working", snoozed: row.snoozed?.label ?? "snoozed", dismissed: "dismissed" }[row.stage];
+  const word = { needs_you: "waiting", failed: "stopped", done: row.interrupted ? "stopped by you" : "done", working: row.background ? "in background" : "working", snoozed: row.snoozed?.label ?? "snoozed", dismissed: "dismissed" }[row.stage];
   return row.stage === "snoozed" || row.stage === "dismissed" ? word : word ? `${word} ${age}` : age;
 }
 
 /**
- * The stage's mark: a breathing dot while it needs you, a spinner while it works, a ring at rest. A dismissed agent
- * keeps the colour of its real `status`, as a still ring.
+ * The stage's mark: a breathing dot while it needs you, a spinner while it works, an hourglass while it works only on
+ * what it left running in the `background`, a ring at rest. A dismissed agent keeps the colour of its real `status`, as
+ * a still ring.
  */
-export function StageMark(id, stage, { size = 8, status } = {}) {
+export function StageMark(id, stage, { size = 8, status, background } = {}) {
   const c = stageColor(stage);
   if (stage === "dismissed") return div().size(size).flex_none().rounded(size / 2).border_1().border_color(statusColor(tokens(), agentStatus(status ?? "blocked")));
-  if (stage === "working") return Spinner({ size: size + 4, color: c });
+  if (stage === "working") return background ? Icon("hourglass", { size: size + 4, color: c }) : Spinner({ size: size + 4, color: c });
   if (stage === "snoozed") return Icon("alarm-clock", { size: size + 4, color: c });
   if (stage === "merged") return Icon("git-merge", { size: size + 4, color: c });
   if (stage === "failed") return Icon("circle-x", { size: size + 4, color: c });
@@ -119,6 +119,8 @@ export function Chips(row, { few = false, id = row.terminal } = {}) {
   }
   if (!few && row.ticket) out.push(Chip(row.ticket.status ? `${row.ticket.key} ${row.ticket.status}` : row.ticket.key, { id: `${id}-ticket`, icon: "ticket", color: k.info, tooltip: row.ticket.title ?? row.ticket.key, onClick: row.ticket.url ? () => run("cockpit.target:" + row.ticket.url) : undefined }));
   if (!few && row.branch) out.push(Chip(row.branch, { id: `${id}-branch`, mono: true, icon: "git-branch" }));
+  // The account it runs on, when this machine has several.
+  if (row.account_name) out.push(Chip(row.account_name, { id: `${id}-account`, icon: "user", tooltip: `Runs on the Claude Code account ${row.account_name}${row.account ? ` (${row.account})` : ""}` }));
   if (c && (c.files || c.ahead)) {
     out.push(
       h_flex()
@@ -369,8 +371,7 @@ export class AgentsModel {
     // An agent picked on purpose, the one in front too: the chat follows it again.
     pinChat(null);
     run("agent.focus", { terminal: row.address });
-    if (this.shown(row)?.terminal_only || row.waits) openTerminalWindow(row.address);
-    else showWork();
+    showWork();
     // A runner's hub takes no writes from a remote desk.
     if (person && !row.herdr && !row.remote) this.act(cx, "seen", { terminal: row.terminal });
   }
@@ -478,9 +479,10 @@ export class AgentsModel {
 
 /**
  * What a permission would allow (the command, the diff, the plan), in a box: its first lines always show, the rest
- * folds in a narrow card until its row is clicked. `cut` says its first lines are past the top of the agent's screen.
+ * folds in a narrow card until its row is clicked. `cut` says its first lines are past the top of the agent's screen;
+ * `markdown` draws it rendered (a plan), in a taller box.
  */
-export function AllowsBlock(id, text, { open = true, onToggle, cut = false, note = null } = {}) {
+export function AllowsBlock(id, text, { open = true, onToggle, cut = false, note = null, markdown = false } = {}) {
   const k = tokens();
   // Nothing of it read: it says so, and its answer is the agent's terminal's.
   if (!text) cut = true;
@@ -519,16 +521,80 @@ export function AllowsBlock(id, text, { open = true, onToggle, cut = false, note
     .when(Boolean(text), (e) => e.child(
       div()
         .id(`${id}-allows-body`)
-        .max_h(220)
+        .max_h(markdown ? 480 : 220)
         .overflow_y_scroll()
-        .p(8)
+        .p(markdown ? 12 : 8)
         .rounded(RADIUS.md)
         .border_1()
         .border_color(k.border)
         .bg(k.background)
-        .child(Mono(shown, { color: k.foreground })),
+        .child(markdown ? Markdown(`${id}-allows-md`, shown) : Mono(shown, { color: k.foreground })),
     ))
     .when(folds, (e) => e.child(head));
+}
+
+/** What a plan is about: its first heading, else its first line, without Markdown marks. */
+export function planTitle(text) {
+  const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const line = lines.find((l) => l.startsWith("#")) ?? lines[0] ?? "";
+  return line.replace(/^#+\s*/, "").replace(/[*`]/g, "").trim();
+}
+
+/** The number of the plan a view keeps (`plan-<session>-<n>`), or null. */
+export const planNumber = (view) => Number(/-(\d+)$/.exec(view ?? "")?.[1]) || null;
+
+/**
+ * Opens a plan kept as a view of `row`'s session in the side panel: the agent comes into view first, so the panel
+ * follows its session, then the panel goes to that view.
+ */
+export function openPlan(row, view) {
+  pendView(row, view);
+  if (row.driven) readInChat(row.handle ?? row.terminal, null, true);
+  else {
+    pinChat(null);
+    run("agent.focus", { terminal: row.address });
+    showWork();
+  }
+  run(`cockpit.doc:${view}`);
+}
+
+/** Tells the side panel to open on `view` once it follows `row`'s session. */
+export function pendView(row, view) {
+  setShared(PENDING_VIEW, { terminal: row.driven ? (row.handle ?? row.terminal) : row.address, name: view, at: Date.now() });
+}
+
+/**
+ * A plan asked about, as one line: its number and title, read whole in the side panel with one click (`onOpen`), where
+ * it stays once carried out.
+ */
+export function PlanRow(id, q, onOpen) {
+  const k = tokens();
+  const n = planNumber(q.view);
+  const title = planTitle(q.preview) || "The plan";
+  return h_flex()
+    .id(`${id}-plan`)
+    .w_full()
+    .min_h(34)
+    .pl(10)
+    .pr(4)
+    .py(4)
+    .gap(8)
+    .items_center()
+    .rounded(RADIUS.md)
+    .border_1()
+    .border_color(k.border)
+    .bg(k.background)
+    .cursor_pointer()
+    .hover((s) => s.bg(k.accent))
+    .tooltip("Read the whole plan in the side panel")
+    .on_click((_e, cx) => {
+      cx.stop_propagation();
+      onOpen(cx);
+    })
+    .child(Icon("file-text", { size: 14, color: k.mutedFg }))
+    .child(div().flex_none().text_size(TEXT.xs).font_medium().text_color(k.mutedFg).child(n ? `Plan ${n}` : "Plan"))
+    .child(div().flex_1().min_w(0).truncate().text_size(TEXT.sm).text_color(k.foreground).child(title))
+    .child(h_flex().flex_none().gap(4).items_center().px(6).text_size(TEXT.xs).text_color(k.mutedFg).child("Read").child(Icon("panel-right", { size: 13 })));
 }
 
 /** Whether picking `choice` turns on a mode that runs every tool unasked: the hub names those choices per question. */
@@ -581,7 +647,7 @@ export function WaitsCard(id, row, model, { wide = false, header, footer, focus,
   model.drawn?.delete(row.terminal);
   const held = Boolean(focus?.is_focused?.());
   const actions = [
-    Button(`${id}-go`, { label: row.driven ? "Go to agent" : "Open terminal", icon: "corner-down-left", variant: "outline", size: "sm", tooltip: "Answer it in its terminal", onClick: (_e, cx) => model.go(cx, row) }),
+    Button(`${id}-go`, { label: "Go to agent", icon: "corner-down-left", variant: "outline", size: "sm", tooltip: "Answer it in its terminal", onClick: (_e, cx) => model.go(cx, row) }),
     Button(`${id}-snooze`, { icon: "alarm-clock", variant: "ghost", size: "icon-sm", tooltip: "Snooze…", onClick: () => model.menu(row) }),
   ];
   const aside = !dismiss ? null : dismissable(row) ? DismissButton(id, row, model) : row.dismissed && !row.remote ? RestoreButton(id, row, model) : null;
@@ -678,6 +744,95 @@ const ALLOWS_FIRST = 3;
  * choice, then Submit), the free-text choice opens a field, a question without choices takes words. `wide` draws the
  * popup's roomier card; `header` is drawn above; `focus` is a handle the card holds the keyboard with.
  */
+/**
+ * What the agent's terminal shows for a command it ran — a list to pick from, a yes or no, a settings table or a
+ * slider read as its lines — drawn as a card: its title, its lines, its rows (the one the cursor is on marked), and
+ * the keys its own hint names as buttons, with the arrows, ⏎ and ⎋ always there. `onOption(option, cx)` answers a
+ * row, `onKey(keys, cx)` presses keys in the terminal.
+ */
+export function DialogCard(id, dialog, { onOption, onKey } = {}) {
+  const k = tokens();
+  const list = dialog.kind === "select" || dialog.kind === "confirm";
+  const options = dialog.options ?? [];
+  const hinted = (dialog.keys ?? []).filter((h) => !["up", "down", "left", "right", "enter", "escape"].includes(h.key));
+  const keyButton = (key, label, tooltip) =>
+    Button(`${id}-key-${key.replace(/[^a-z0-9]/gi, "")}`, { label, variant: "ghost", size: "sm", tooltip, onClick: (_e, cx) => onKey?.([key], cx) });
+  const arrows = dialog.kind === "text" ? ["left", "right", "up", "down"] : ["up", "down"];
+  const glyph = { up: "↑", down: "↓", left: "←", right: "→" };
+  return v_flex()
+    .id(id)
+    .w_full()
+    .rounded(RADIUS.lg)
+    .bg(k.card)
+    .border_1()
+    .border_color(k.border)
+    .shadow_sm()
+    .overflow_hidden()
+    .child(
+      h_flex()
+        .px(14)
+        .pt(10)
+        .pb(dialog.body?.length ? 4 : 8)
+        .gap(8)
+        .items_center()
+        .child(Icon(list ? "list" : "terminal", { size: 14, color: k.dim }))
+        .child(div().flex_1().min_w(0).truncate().font_medium().text_size(TEXT.sm).child(dialog.title || "In its terminal")),
+    )
+    .when(Boolean(dialog.body?.length), (e) =>
+      e.child(
+        v_flex()
+          .px(14)
+          .pb(8)
+          .gap(1)
+          .text_size(TEXT.xs)
+          .text_color(k.dim)
+          .when(dialog.kind === "text", (e) => e.font_family("JetBrains Mono"))
+          .children(dialog.body.slice(0, 40).map((line) => div().w_full().min_w(0).truncate().child(line || " "))),
+      ),
+    )
+    .when(options.length > 0, (e) =>
+      e.child(
+        v_flex()
+          .px(6)
+          .pb(6)
+          .gap(1)
+          .children(
+            options.map((o, i) =>
+              h_flex()
+                .id(`${id}-opt-${i}`)
+                .h(28)
+                .px(8)
+                .gap(8)
+                .items_center()
+                .rounded(RADIUS.md)
+                .cursor_pointer()
+                .text_size(TEXT.sm)
+                .when(Boolean(o.selected), (e) => e.bg(k.selected))
+                .hover((s) => s.bg(k.accent))
+                .on_click((_e, cx) => onOption?.(o, cx))
+                .when(Boolean(dialog.numbered), (e) => e.child(div().flex_none().w(18).text_size(TEXT.xs).text_color(k.dim).child(`${o.n}.`)))
+                .child(div().flex_none().font_medium().text_color(k.foreground).child(o.label))
+                .when(Boolean(o.hint), (e) => e.child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).text_color(k.dim).child(o.hint))),
+            ),
+          ),
+      ),
+    )
+    .child(
+      h_flex()
+        .px(8)
+        .pb(8)
+        .pt(2)
+        .gap(4)
+        .items_center()
+        .flex_wrap()
+        .children(arrows.map((key) => keyButton(key, glyph[key], `${key} in its terminal`)))
+        .child(keyButton("enter", "⏎", "Enter in its terminal"))
+        .child(keyButton("escape", "⎋", "Escape in its terminal"))
+        .children(hinted.map((h) => keyButton(h.key, keysIn(`${h.key.replace("ctrl+", "⌃")} ${h.does}`), `${h.key} in its terminal`)))
+        .when(Boolean(dialog.footer) && hinted.length === 0, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).text_color(k.dim).child(dialog.footer))),
+    );
+}
+
 export function QuestionCard(id, row, model, { wide = false, header, footer, focus, dismiss = true } = {}) {
   if (!row.question && row.waits) return WaitsCard(id, row, model, { wide, header, footer, focus, dismiss });
   const k = tokens();
@@ -715,24 +870,56 @@ export function QuestionCard(id, row, model, { wide = false, header, footer, foc
         if ((e?.click_count ?? 1) > 1) return;
         model.answer(cx, row, c.n);
       })
-      .tooltip(c.free ? `Type an answer  ${c.n}` : multi ? `Tick, then Submit  ${c.n}` : `Answer “${c.label}”  ${c.n}`)
-      .child(multi && !c.free ? Checkbox(`${id}-${named}-box${c.n}`, { checked: on, onClick: (_e, cx) => model.answer(cx, row, c.n) }) : ChoiceKey(c.n))
+      .tooltip(c.free ? `Type an answer  ${c.n}` : `${multi ? `Tick “${c.label}”, then Submit` : `Answer “${c.label}”`}${c.detail ? `\n${c.detail}` : ""}  ${c.n}`)
+      .child(div().pt(c.detail ? 2 : 0).flex_none().child(multi && !c.free ? Checkbox(`${id}-${named}-box${c.n}`, { checked: on, onClick: (_e, cx) => model.answer(cx, row, c.n) }) : ChoiceKey(c.n)))
+      // The whole choice reads: its words wrap, its detail goes under them.
       .child(
-        h_flex()
+        v_flex()
           .flex_1()
           .min_w(0)
-          .gap(6)
-          .items_center()
-          .child(div().flex_none().max_w(wide ? 360 : 170).truncate().text_size(TEXT.sm).text_color(c.free ? k.mutedFg : k.foreground).child(c.free ? "Type something…" : c.label))
-          .when(Boolean(c.detail) && wide, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).text_color(k.mutedFg).child(c.detail))),
-      )
-      .when(Boolean(c.detail) && !wide, (e) => e.tooltip(`${c.label}: ${c.detail}`));
+          .py(4)
+          .gap(1)
+          .child(div().whitespace_normal().text_size(TEXT.sm).text_color(c.free ? k.mutedFg : k.foreground).child(c.free ? "Type something…" : c.label))
+          .when(Boolean(c.detail), (e) => e.child(div().whitespace_normal().text_size(TEXT.xs).text_color(k.mutedFg).child(c.detail))),
+      );
   };
+  // A form asking several questions at once: which are answered, which is next.
+  const tabs = (q.tabs ?? []).filter((t) => t?.label);
+  const current = tabs.findIndex((t) => !t.done);
+  const answered = tabs.filter((t) => t.done).length;
+  const strip =
+    tabs.length > 1
+      ? v_flex()
+          .gap(6)
+          .child(
+            h_flex()
+              .gap(8)
+              .items_center()
+              .text_size(TEXT.xs)
+              .text_color(k.mutedFg)
+              .child(div().font_medium().text_color(k.foreground).child(`Question ${current < 0 ? tabs.length : current + 1} of ${tabs.length}`))
+              .child(`${answered} answered · ${tabs.length - answered} left`),
+          )
+          .child(
+            h_flex()
+              .gap(4)
+              .flex_wrap()
+              .children(
+                tabs.map((t, i) =>
+                  Badge(t.label, t.done ? "success" : i === current ? "warning" : "outline", {
+                    icon: t.done ? "check" : i === current ? "circle-help" : undefined,
+                    id: `${id}-${named}-tab${i}`,
+                    tooltip: t.done ? `${t.label}: answered` : i === current ? `${t.label}: asked now` : `${t.label}: still to answer`,
+                  }),
+                ),
+              ),
+          )
+      : null;
   const actions = [
     multi &&
       Button(`${id}-submit`, { label: "Submit", size: "sm", onClick: (_e, cx) => model.submit(cx, row), tooltip: "Send the ticked choices" }),
     q.kind === "text" && !replying && Button(`${id}-reply`, { label: "Reply", icon: "reply", size: "sm", onClick: (_e, cx) => model.startReply(cx, row) }),
-    Button(`${id}-go`, { label: !row.driven ? "Open terminal" : undefined, icon: "corner-down-left", variant: "outline", size: !row.driven ? "sm" : "icon-sm", tooltip: "Open the agent's floating terminal", onClick: (_e, cx) => !row.driven ? openTerminalWindow(row.address) : model.go(cx, row) }),
+    Button(`${id}-go`, { icon: "corner-down-left", variant: "outline", size: "icon-sm", tooltip: "Go to the agent", onClick: (_e, cx) => model.go(cx, row) }),
     Button(`${id}-snooze`, { icon: "alarm-clock", variant: "ghost", size: "icon-sm", tooltip: "Snooze…", onClick: () => model.menu(row) }),
   ].filter(Boolean);
   const aside = !dismiss ? null : dismissable(row) ? DismissButton(id, row, model) : row.dismissed && !row.remote ? RestoreButton(id, row, model) : null;
@@ -750,6 +937,7 @@ export function QuestionCard(id, row, model, { wide = false, header, footer, foc
     .when(Boolean(focus), (e) => e.track_focus(focus))
     .on_mouse_down("right", () => model.menu(row))
     .when(Boolean(header), (e) => e.child(header))
+    .when(Boolean(strip), (e) => e.child(strip))
     .child(
       h_flex()
         .gap(6)
@@ -757,8 +945,9 @@ export function QuestionCard(id, row, model, { wide = false, header, footer, foc
         .child(div().pt(1).child(Icon(q.permission ? "shield-check" : "circle-help", { size: 14, color: tone })))
         .child(div().flex_1().min_w(0).text_size(wide ? TEXT.base : TEXT.sm).font_medium().text_color(k.foreground).child(q.text || "It is waiting for you.")),
     )
-    // A permission always shows what it would allow; a question's own preview, beside a choice, only when there is room.
-    .when(Boolean(q.permission), (e) => e.child(AllowsBlock(`${id}-${named}`, q.preview, { open: opened, onToggle: toggle, cut: q.cut === true, note: q.terminal_only })))
+    // A permission always shows what it would allow; a plan kept as a view is one line, read whole in the side panel.
+    .when(Boolean(q.permission) && Boolean(q.view), (e) => e.child(PlanRow(`${id}-${named}`, q, () => openPlan(row, q.view))))
+    .when(Boolean(q.permission) && !q.view, (e) => e.child(AllowsBlock(`${id}-${named}`, q.preview, { open: opened, onToggle: toggle, cut: q.cut === true, note: q.terminal_only, markdown: q.markdown === true })))
     .when(Boolean(q.preview) && !q.permission && wide, (e) => e.child(div().p(8).rounded(RADIUS.md).border_1().border_color(k.border).bg(k.background).child(Mono(q.preview, { color: k.foreground }))))
     // One cockpit cannot show in full offers no choice here: it is answered in the agent's terminal (Go to the agent).
     .when(q.choices.length > 0 && !q.terminal_only, (e) => e.child(v_flex().gap(1).children(q.choices.map(choice))))

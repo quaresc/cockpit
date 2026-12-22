@@ -4,16 +4,18 @@
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { run, shared, setShared, focused, spaces, agents, machines, hc, panes, terminals, setAgentOrder, notify, openOverlay, window as win, readTextFile, exec } from "herdr";
+import { run, shared, setShared, focused, spaces, agents, machines, hc, panes, terminals, setAgentOrder, notify, openOverlay, window as win, exec } from "herdr";
 import * as hub from "./hub.js";
+import { followBrowser } from "./web.js";
 import { deliver } from "./notify.js";
-import { rowsOf, countsOf, agentStatus, needing } from "./fleet.js";
+import { rowsOf, countsOf, agentStatus, needing, showBadge } from "./fleet.js";
+import { option } from "./config.js";
 import { show, showWork, showPanes, screens, layoutName } from "./screens.js";
 import { togglePalette, openRecap, hint, keyFor, keyText, lend } from "./commands.js";
-import { inFront } from "./front.js";
+import { inFront, windowHidden } from "./front.js";
 import { UpdateTag, pending as pendingUpdate } from "./update.js";
 import { SettingsLink } from "./doctor.js";
-import { openUsage } from "./usage.js";
+import { openUsage, forAccount, rowInFront } from "./usage.js";
 import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Button, SectionHeader, StageHeading, HoverCard, Hover, Flashes, CornerCount, HubDown, dur, AgentLogo, providersOf } from "./ui.js";
 import { AgentsModel, QuestionCard, QuotaBars, StageMark, Chips, STAGES, stageColor, stageAge, hours, statusColor, UndoRow } from "./agentsui.js";
 
@@ -28,6 +30,16 @@ export const APPS = {
   mail: { label: "Mail", icon: "mail" },
 };
 const DEFAULT_SPACES = ["inbox", "terminal", "actions", "to-do", "runbook", "meetings"];
+
+/** The fields of each app's view that appBadge reads: the hub sends these alone, and only when they move. */
+const BADGE_FIELDS = {
+  todo: ["open"],
+  inbox: ["counts"],
+  monitor: ["tiles"],
+  routines: ["tiles"],
+  meetings: ["meetings", "today", "banner"],
+  mail: ["counts"],
+};
 
 /** An app's bubble from its view: what waits on you there, {count, tone} or null. */
 function appBadge(app, v) {
@@ -80,7 +92,7 @@ export default class Sidebar {
     this.repos = new Map();
     this.machineList = [];
     this.refreshMachines(cx);
-    cx.timer.every(15000, cx => this.refreshMachines(cx));
+    cx.timer.every(15000, cx => windowHidden() || this.refreshMachines(cx));
     this.drag = null;
     this.update = null;
     this.agents = new AgentsModel();
@@ -90,11 +102,11 @@ export default class Sidebar {
     cx.spawn(async (cx) => {
       try {
         this.install = await hub.install();
-        const { cache, home } = this.install;
-        const text = (await readTextFile(`${cache}/config.json`)) ?? (await readTextFile(`${home}/.config/cockpit/config.json`));
-        const pinned = text ? JSON.parse(text).spaces : null;
-        if (Array.isArray(pinned)) this.spaces = pinned.map((s) => (typeof s === "string" ? s : s.name));
       } catch {}
+      cx.notify();
+    });
+    const onState = hub.followPinnedSpaces(cx, (spaces, cx) => {
+      this.spaces = spaces;
       cx.notify();
     });
     // The hub writes update.json every six hours; a window left open picks a newer cockpit up on its own.
@@ -109,17 +121,23 @@ export default class Sidebar {
         await hub.sleep(cx, 5 * 60 * 1000);
       }
     });
-    this.sub = hub.subscribe(cx, { views: ["todo", "inbox", "monitor", "routines", "meetings", "mail"], notify: true }, (m, cx) => {
+    // The sidebar is in every layout: it is where a page an agent opens brings the side panel to the browser.
+    this.web = followBrowser(cx);
+    const views = Object.entries(BADGE_FIELDS).map(([name, pick]) => ({ name, pick }));
+    this.sub = hub.subscribe(cx, { views, notify: true }, (m, cx) => {
       if (m.view) this.counts[m.view] = appBadge(m.view, m.value);
       if (m.notify) this.toast(m.notify, cx);
       cx.notify();
-    });
+    }, onState);
   }
 
   close() {
     this.unlend?.();
     this.sub?.stop();
+    this.web?.stop();
     this.agents.stop();
+    // Another layout draws no count: the badge goes with the sidebar, and a sidebar still drawn puts it back.
+    showBadge(0);
   }
 
   /** A hub notification, as notify.js shows it: Herdr's toast in front, the system's behind. */
@@ -171,6 +189,9 @@ export default class Sidebar {
     const active = shared("cockpit.app") ?? "work";
     // A space or tab picked anywhere brings the work area back (Home keeps its own focused agent).
     const f = focused();
+    // The host's focus and live terminals, read once per render: every agent row asked for them again, which with
+    // dozens of agents ran the render past its deadline ("This view could not be re-rendered … interrupted").
+    this.frame = { focused: f, live: (terminals() ?? []).filter((t) => t.state === "live" && t.parent) };
     const place = f ? `${f.space}/${f.tab}` : null;
     if (this.place !== null && place !== this.place && active !== screens().work && active !== "home" && active !== "tab") cx.timer.after(1, () => showWork());
     this.place = place;
@@ -178,11 +199,18 @@ export default class Sidebar {
     const model = this.agents;
     const rows = model.rows;
     const waiting = rows.filter((r) => r.stage === "needs_you");
-    const order = [...waiting, ...rows.filter((r) => r.stage !== "needs_you")];
     // Home and Needs answer them on their own cards: there the waiting agents stay in the list below. Without the hub
     // nothing answers in place, so they stay in the list too.
     const band = active === "home" || active === "needs" || model.down ? [] : waiting;
-    setAgentOrder(order.filter(r => !r.remote).map((r) => r.address));
+    if (!model.down) showBadge(needing(rows).length, option("dockBadge", true) !== false);
+    // Agent keys follow the agent rows as drawn: the band, then the list with folded groups skipped and sub-agents after
+    // their parent. An agent drawn twice keeps its first place, and one on another machine is skipped.
+    const order = [];
+    const list = rail
+      ? this.railRows(k, rows, order)
+      : [UndoRow("band-undo", model), ...this.bandRows(k, band, order), ...this.agentRows(k, rows, band, cx, order), ...this.spaceRows(k, cx)].filter(Boolean);
+    const remote = new Set(rows.filter((r) => r.remote).map((r) => r.address));
+    setAgentOrder([...new Set(order)].filter((a) => !remote.has(a)));
 
     const navItem = (child, label, icon, count, command, tone) => {
       const on = active === child;
@@ -279,7 +307,7 @@ export default class Sidebar {
         ),
       )
       .when(!rail && Boolean(model.value?.quota?.length || rows.length), (e) =>
-        e.child(div().id("quota-box").mb(8).px(4).child(QuotaBars(model.value?.quota, { compact: true, rows }))),
+        e.child(div().id("quota-box").mb(8).px(4).child(QuotaBars(forAccount(model.value?.quota, rowInFront(rows, f)), { compact: true, rows }) ?? div())),
       )
       .when(rail, (e) =>
         e
@@ -299,8 +327,7 @@ export default class Sidebar {
           .min_h(0)
           .gap(2)
           .overflow_y_scrollbar()
-          .when(rail, (e) => e.children(this.railRows(k, rows)))
-          .when(!rail, (e) => e.children([UndoRow("band-undo", model), ...this.bandRows(k, band), ...this.agentRows(k, rows, band, cx), ...this.spaceRows(k, cx)].filter(Boolean))),
+          .children(list),
       )
       .when(Boolean(this.update), (e) => e.child(UpdateTag("update-tag", this.update, { rail, mono: layoutName() === "cockpit-chat" })))
       .child(div().mt(4).child(SettingsLink("sidebar-settings", { rail })));
@@ -383,10 +410,11 @@ export default class Sidebar {
     hub.act("home", "pin_order", [order]).catch(() => undefined);
   }
 
-  /** The Needs you band: each waiting agent's question, answered in place. */
-  bandRows(k, band) {
+  /** The Needs you band: each waiting agent's question, answered in place; every band agent goes on `order`. */
+  bandRows(k, band, order) {
     if (!band.length) return [];
     const shown = band.slice(0, 3);
+    order.push(...band.map((r) => r.address));
     const now = Date.now();
     return [
       StageHeading("band-head", "Needs you", { color: k.blocked, count: band.length, pulse: true }),
@@ -426,7 +454,7 @@ export default class Sidebar {
     const id = `ag-${r.terminal}`;
     const hovered = this.hover.is(id);
     const pinned = this.agents.pins.includes(r.terminal);
-    const focusedNow = focused()?.terminal === r.address;
+    const focusedNow = this.frame.focused?.terminal === r.address;
     const parts = [];
     if (r.ci?.state === "fail") parts.push(div().text_color(k.destructive).child(r.ci.label));
     else if (r.ci?.state === "running") parts.push(div().text_color(k.working).child(r.ci.label));
@@ -455,7 +483,7 @@ export default class Sidebar {
       )
       .on_click((_e, cx) => this.agents.go(cx, r))
       .on_mouse_down("right", () => this.agents.menu(r))
-      .child(h_flex().w(14).flex_none().justify_center().child(StageMark(id, r.stage, { status: r.status })))
+      .child(h_flex().w(14).flex_none().justify_center().child(StageMark(id, r.stage, { status: r.status, background: r.background })))
       .child(AgentLogo(r, { size: 14, tooltip: r.agent_name, id: `${id}-logo` }))
       .child(
         v_flex()
@@ -483,19 +511,24 @@ export default class Sidebar {
       );
     const tracked = this.hover.track(row, id);
     const recap = r.recap?.text;
-    const card = v_flex()
+    // The card's content only for the row last under the pointer (Hover redraws on enter, before the card opens), kept
+    // while the pointer moves onto the open card: building it for every row on every render cost as much as the rows.
+    if (hovered) this.carded = id;
+    const card = this.carded !== id ? div() : v_flex()
       .gap(8)
-      .child(h_flex().gap(8).items_center().child(StageMark(`${id}-hc`, r.stage, { status: r.status })).child(AgentLogo(r, { size: 14 })).child(div().flex_1().font_semibold().child(r.title || r.address)).child(div().text_size(TEXT.xs).text_color(stageColor(r.stage)).child(stageAge(r, now))))
+      .child(h_flex().gap(8).items_center().child(StageMark(`${id}-hc`, r.stage, { status: r.status, background: r.background })).child(AgentLogo(r, { size: 14 })).child(div().flex_1().font_semibold().child(r.title || r.address)).child(div().text_size(TEXT.xs).text_color(stageColor(r.stage)).child(stageAge(r, now))))
       .child(div().text_size(TEXT.sm).text_color(recap ? k.foreground : k.mutedFg).child(recap || (r.recap?.running ? "Recapping…" : r.said || "No recap yet: right-click › Recap.")))
       .child(h_flex().flex_wrap().gap(4).children(Chips(r, { id: `${id}-hc` })))
       .child(div().text_size(TEXT.xs).text_color(k.dim).child(`${r.agent_name ? `${r.agent_name} · ` : ""}${r.driven ? `A session cockpit drives · ${String(r.cwd ?? "").split("/").pop()}` : `${r.space?.name ?? ""} · ${r.tab?.name ?? ""}`}${r.cost ? ` · ~$${r.cost.toFixed(2)} estimated` : ""}${r.context ? ` · context ${Math.round(r.context)}%` : ""}`));
     return HoverCard(`${id}-hover`, tracked, card, { width: 340, openDelay: 650 });
   }
 
-  /** Sub-agents an agent started (`hc run`), under it with tree lines; a click peeks. */
-  subRows(k, r) {
+  /** Sub-agents an agent started (`hc run`), under it with tree lines, their addresses pushed on `order`; a click peeks. */
+  subRows(k, r, order) {
     if (r.remote) return [];
-    const kids = (terminals() ?? []).filter((t) => t.parent === r.address && t.state === "live");
+    // childTerminals(r.address), from the render's one read of the host's terminals.
+    const kids = !r.address || String(r.address).includes("/") ? [] : this.frame.live.filter((t) => t.parent === r.address);
+    order.push(...kids.map((t) => t.address));
     return kids.map((t, i) =>
       h_flex()
         .id(`sub-${t.address}`)
@@ -514,8 +547,9 @@ export default class Sidebar {
     );
   }
 
-  /** The agents not in the band, by ticket (else their space), by space, or by stage; pinned ones first. */
-  agentRows(k, rows, band, cx) {
+  /** The agents not in the band, by ticket (else their space), by space, or by stage; pinned ones first. The drawn rows'
+   * addresses go on `order`. */
+  agentRows(k, rows, band, cx, order) {
     const now = Date.now();
     const rest = rows.filter((r) => !band.includes(r));
     const mode = shared("cockpit.agents.group") ?? "ticket";
@@ -589,8 +623,9 @@ export default class Sidebar {
       );
       if (folded) continue;
       for (const r of g.members) {
+        order.push(r.address);
         out.push(this.agentRow(k, r, now, cx));
-        out.push(...this.subRows(k, r));
+        out.push(...this.subRows(k, r, order));
       }
     }
     out.push(div().h(8));
@@ -675,9 +710,16 @@ export default class Sidebar {
     // Each space's terminal lines fold away, one space with its chevron or all of them from the header.
     const byAddress = new Map(this.agents.rows.map((r) => [r.address, r]));
     const folded = new Set(shared("cockpit.spaces.folded") ?? []);
-    // Presence checks inspect pane data; only expanded spaces build terminal elements.
-    const terminalTabs = new Set(ps.filter((p) => p.terminal).map((p) => p.tab));
-    const hasTerms = (s) => (s.tabs ?? []).some((t) => terminalTabs.has(t.id));
+    // Whether a space has terminal lines, counted in one pass over the panes rather than by building each space's
+    // lines to test for any (and again to show them): with ~60 spaces that alone ran the render past its deadline.
+    const spaceOfTab = new Map();
+    for (const s of sp) for (const t of s.tabs ?? []) spaceOfTab.set(t.id, s.id);
+    const lines = new Map();
+    for (const p of ps) {
+      const id = p.terminal ? spaceOfTab.get(p.tab) : undefined;
+      if (id !== undefined) lines.set(id, (lines.get(id) ?? 0) + 1);
+    }
+    const hasTerms = (s) => lines.has(s.id);
     const withLines = ordered.filter((r) => hasTerms(r.s));
     const allFolded = withLines.length > 0 && withLines.every((r) => folded.has(r.s.id));
     const head = SectionHeader("Spaces", {
@@ -696,7 +738,7 @@ export default class Sidebar {
         )
         .child(Button("space-new", { icon: "plus", variant: "ghost", size: "icon-sm", tooltip: hint("New space", "space.new"), onClick: () => run("space.new") })),
     });
-    const withTerms = (r) => [row(r), ...(folded.has(r.s.id) ? [] : this.termRows(k, r.s, ps, byAddress, r.tree))];
+    const withTerms = (r) => [row(r), ...(folded.has(r.s.id) || !hasTerms(r.s) ? [] : this.termRows(k, r.s, ps, byAddress, r.tree))];
     if (!machineNames.length) return [head, ...ordered.flatMap(withTerms)];
     const out = [head];
     for (const m of [null, ...machineNames]) {
@@ -777,6 +819,8 @@ export default class Sidebar {
       // A shell's title is often `user@host:folder`: the folder says more.
       const title = (r?.title || p.title || "").replace(/^[^@\s]+@[^:\s]+:\s*/, "");
       const state = stage ? STAGES[stage]?.label ?? stage : null;
+      // What the tab is about leads, the program running it follows.
+      const named = Boolean(title) && title !== name && title !== p.terminal;
       return h_flex()
         .id(`term-${p.terminal}`)
         .h(22)
@@ -794,10 +838,10 @@ export default class Sidebar {
           run("pane.focus", { pane: p.pane });
           showPanes();
         })
-        .child(h_flex().w(12).flex_none().justify_center().child(stage ? StageMark(`term-${p.terminal}`, stage, { size: 6, status: r?.status }) : Icon("terminal", { size: 11, color: k.dim })))
+        .child(h_flex().w(12).flex_none().justify_center().child(stage ? StageMark(`term-${p.terminal}`, stage, { size: 6, status: r?.status, background: r?.background }) : Icon("terminal", { size: 11, color: k.dim })))
         .when(Boolean(r) || p.program?.agent, (e) => e.child(AgentLogo(r ? { ...r, program: p.program } : { program: p.program }, { size: 12, color: k.mutedFg })))
-        .child(div().flex_none().text_size(TEXT.sm).text_color(stage === "needs_you" ? k.blocked : k.mutedFg).child(name))
-        .when(Boolean(title) && title !== name && title !== p.terminal, (e) => e.child(div().flex_1().min_w(0).truncate().text_size(TEXT.xs).text_color(k.dim).child(title)));
+        .child(div().min_w(0).truncate().text_size(TEXT.sm).text_color(stage === "needs_you" ? k.blocked : k.mutedFg).child(named ? title : name))
+        .when(named, (e) => e.child(div().flex_none().text_size(TEXT.xs).text_color(k.dim).child(name)));
     };
     const out = shown.map(line);
     if (terms.length > shown.length) out.push(h_flex().h(20).pl(pad + 18).items_center().text_size(TEXT.xs).text_color(k.dim).child(`+${terms.length - shown.length} more`));
@@ -822,9 +866,11 @@ export default class Sidebar {
     return Object.fromEntries(Object.entries(kept).map(([id, c]) => [id, c.startsWith("#") ? c : MARK[c] ?? c]));
   }
 
-  /** The rail: a dot per waiting agent, then the spaces as avatars with their status. */
-  railRows(k, rows) {
+  /** The rail: a dot per waiting agent, then the spaces as avatars with their status. `order` gets the waiting agents,
+   * then every other one in hub order, so the agent keys still reach them all. */
+  railRows(k, rows, order) {
     const waiting = rows.filter((r) => r.stage === "needs_you");
+    order.push(...waiting.map((r) => r.address), ...rows.filter((r) => r.stage !== "needs_you").map((r) => r.address));
     const colors = this.spaceColors(spaces());
     return [
       ...waiting.map((r) =>

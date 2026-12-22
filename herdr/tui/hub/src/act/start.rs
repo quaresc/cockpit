@@ -7,18 +7,16 @@ use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 use cockpit_core::agent::{self, Agent};
-use cockpit_core::{files, frontend};
+use cockpit_core::{accounts, files, frontend};
 use serde_json::{Map, Value, json};
 
 use super::{Ctx, arg, inbox, land, tickets};
 use crate::config::{self, Config};
+use cockpit_core::modes;
+
 use crate::herdr;
 use crate::proc;
 use crate::value::{Res, join, list, now_ms, quote, text};
-
-/// The permission modes the agent table's `mode` column takes (`{mode}`, in Claude Code's words), with the words every
-/// surface shows; offered only to an agent whose column is filled.
-const MODES: [(&str, &str); 4] = [("default", "Asks first"), ("acceptEdits", "Edits freely"), ("plan", "Plan only"), ("bypassPermissions", "Full access")];
 
 /// The steps a run reports, in the order it runs them.
 const STEPS: [&str; 6] = ["fetch", "worktree", "space", "setup", "agent", "ticket"];
@@ -72,6 +70,8 @@ pub struct Request {
     pub label: String,
     /// The next form's default repo, agent and mode stay as they were (`remember: false`).
     pub keep_defaults: bool,
+    /// The config folder of the account the agent runs on; empty for the default one.
+    pub account: String,
 }
 
 impl Request {
@@ -101,6 +101,7 @@ impl Request {
             last_repo: v["lastRepo"] != false,
             label: clean(&s("label")).replace('\n', " "),
             keep_defaults: v["remember"] == false,
+            account: s("account"),
         }
     }
 }
@@ -140,6 +141,10 @@ pub(crate) struct World<'a> {
     /// A ticket as the tracker has it, None without a token.
     pub tracker: &'a dyn Fn(&str) -> Res<Option<Value>>,
     pub take: Take,
+    /// The Claude Code accounts on this machine, the default first (`accounts::all`).
+    pub accounts: Vec<accounts::Account>,
+    /// The config folder the hub runs with, which a session it drives runs on.
+    pub own_account: String,
 }
 
 struct RealDesk;
@@ -237,6 +242,8 @@ fn real<R>(f: impl FnOnce(&World) -> R) -> R {
         github: &github,
         tracker: &tickets::issue,
         take: tickets::take,
+        accounts: accounts::all(),
+        own_account: accounts::own(),
     };
     f(&world)
 }
@@ -495,13 +502,14 @@ fn free_folder(path: &Path) -> PathBuf {
     (2..100).map(|n| path.with_file_name(format!("{name}-{n}"))).find(|p| !p.exists()).unwrap_or_else(|| path.with_file_name(format!("{name}-{}", now_ms())))
 }
 
-/// The repo's checkouts in the repos folder, by name.
+/// The repo's checkouts in the repos folder, by name. A linked worktree beside its checkout has a `.git` file, not a
+/// folder, so it is not one.
 fn checkouts(cfg: &Config) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(cfg.repos())
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.path().join(".git").exists())
+        .filter(|e| e.path().join(".git").is_dir())
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| !n.starts_with('.'))
         .collect();
@@ -566,6 +574,10 @@ pub(crate) struct Plan {
     pub fast: Option<bool>,
     /// The mode passed to the agent: empty when its table row takes none.
     pub mode: String,
+    /// The config folder of the account the agent runs on, set in its `account_env`: empty when it has one account.
+    pub account: String,
+    /// That account's name.
+    pub account_name: String,
     pub driven: bool,
     pub confirm: bool,
     pub prompt: String,
@@ -614,6 +626,7 @@ impl Plan {
             "branch": self.branch, "branchFrom": self.branch_from, "newBranch": self.new_branch, "path": self.path,
             "setup": self.setup.as_ref().map(|(c, h)| json!({"command": c, "hash": h})),
             "agent": agent.map(|a| a.id.clone()), "agentName": agent.map(|a| a.name.clone()), "model": self.model, "effort": self.effort, "fast": self.fast, "mode": self.mode,
+            "account": (!self.account.is_empty()).then_some(&self.account), "accountName": (!self.account.is_empty()).then_some(&self.account_name),
             "driven": self.driven, "session": self.session, "prompt": self.prompt, "cross": self.cross.is_some(),
             "steps": self.steps.iter().map(|(id, t)| json!({"id": id, "text": t})).collect::<Vec<_>>(),
             "blockers": self.blockers.iter().map(|b| json!({"step": b.step, "text": b.text, "fixes": pairs(&b.fixes)})).collect::<Vec<_>>(),
@@ -623,18 +636,22 @@ impl Plan {
     }
 }
 
-/// The modes an agent takes at start, as its table row says: none when its `mode` column is empty.
+/// The modes an agent takes at start, as its table row says (`modes::json`, the ones its menus offer): none when its
+/// `mode` column is empty.
 fn modes_of(agent: &Agent) -> Vec<Value> {
     if agent.mode.is_none() {
         return Vec::new();
     }
-    MODES.iter().map(|(id, label)| json!({"id": id, "label": label})).collect()
+    let help = cockpit_core::switches::of(agent, || {});
+    modes::json(modes::words_of(agent), &help.modes).as_array().into_iter().flatten().filter(|m| m["offered"] == true).cloned().collect()
 }
 
 /// The choices a form offers: the repos, the installed agents (the default first) with the modes each takes and what a
-/// person picks for it beside the prompt (`picks`, its catalog's models once read), with what it would pick itself.
+/// person picks for it beside the prompt (`picks`, its catalog's models once read), with what it would pick itself, and
+/// the accounts it can run on when this machine has several (`accounts`, the default first).
 fn choices(world: &World) -> Value {
     let mut agents: Vec<&Agent> = world.agents.iter().filter(|a| a.installed() || a.id == world.default_agent).collect();
+    let accounts: Vec<Value> = if world.accounts.len() > 1 { world.accounts.iter().map(accounts::Account::json).collect() } else { Vec::new() };
     agents.sort_by_key(|a| a.id != world.default_agent);
     let last = files::load(&world.cache.join("start.json")).unwrap_or(Value::Null);
     json!({
@@ -642,7 +659,8 @@ fn choices(world: &World) -> Value {
         // `drives`: cockpit can run it as a session of its own (a form starts it so), else it runs in a terminal.
         "agents": agents
             .iter()
-            .map(|a| json!({"id": a.id, "name": a.name, "icon": agent::icon_in(&world.agents, &a.id), "installed": a.installed(), "models": !a.model.is_empty(), "modes": modes_of(a), "drives": a.stream.is_some(), "picks": a.catalog_picks(|| {})}))
+            .map(|a| json!({"id": a.id, "name": a.name, "icon": agent::icon_in(&world.agents, &a.id), "installed": a.installed(), "models": !a.model.is_empty(), "modes": modes_of(a), "drives": a.stream.is_some(), "picks": a.catalog_picks(|| {}),
+                "accounts": if a.account_env.is_some() { accounts.clone() } else { Vec::new() }}))
             .collect::<Vec<_>>(),
         "agent": world.default_agent, "repo": last["repo"], "mode": last["mode"].as_str().unwrap_or("default"),
     })
@@ -866,14 +884,15 @@ pub(crate) fn plan_in(world: &World, req: &Request) -> Plan {
     }
     p.prompt = clean(&prompt_for(&p, &target, &ask, &extra, &text));
     let agent_name = p.agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "the agent".into());
-    let mode_word = MODES.iter().find(|(id, _)| *id == p.mode).map(|(_, l)| l.to_lowercase()).unwrap_or_default();
+    let mode_word = p.agent.as_ref().and_then(|a| modes::of(modes::words_of(a), &p.mode)).map(|m| m.label.to_lowercase()).unwrap_or_default();
     let effort = if p.effort.is_empty() { String::new() } else { format!("{} effort", p.effort) };
     let fast = match p.fast {
         Some(true) => "fast mode".to_string(),
         Some(false) => "standard speed".to_string(),
         None => String::new(),
     };
-    let with = [p.model.clone(), effort, fast, mode_word].into_iter().filter(|w| !w.is_empty() && w != "asks first").collect::<Vec<_>>();
+    let account = if p.account.is_empty() { String::new() } else { format!("{} account", p.account_name) };
+    let with = [account, p.model.clone(), effort, fast, mode_word].into_iter().filter(|w| !w.is_empty() && w != "asks first").collect::<Vec<_>>();
     let how = if with.is_empty() { String::new() } else { format!(" ({})", with.join(", ")) };
     if p.driven {
         p.steps.push(("agent", format!("start {agent_name}{how} as a session cockpit drives, on {}", p.what())));
@@ -937,18 +956,49 @@ fn agent_checks(world: &World, req: &Request, p: &mut Plan) -> Option<Agent> {
         p.notes.push(format!("{} has no fast mode: it starts at its own speed", found.name));
         p.fast = None;
     }
+    account_checks(world, req, p, &found);
     p.mode = if found.mode.is_some() { if req.mode.is_empty() { "default".into() } else { req.mode.clone() } } else { String::new() };
-    let known = MODES.iter().any(|(id, _)| *id == p.mode) || p.mode == "auto";
-    if !p.mode.is_empty() && !known {
-        let ids: Vec<&str> = MODES.iter().map(|(id, _)| *id).collect();
-        p.block("agent", format!("No mode {:?}: one of {}", p.mode, ids.join(", ")), vec![("Ask first", json!({"mode": "default"}))]);
+    let words = modes::words_of(&found);
+    let known = modes::of(words, &p.mode);
+    if !p.mode.is_empty() && known.is_none() {
+        p.block("agent", format!("No mode {:?}: one of {}", p.mode, modes::ids(words).join(", ")), vec![("Ask first", json!({"mode": "default"}))]);
         p.mode = "default".into();
-    } else if p.mode == "bypassPermissions" && !req.confirm {
-        p.block("agent", "Full access lets the agent run any command without asking", vec![("Allow full access", json!({"confirm": true}))]);
-    } else if p.mode == "auto" && !req.confirm {
-        p.block("agent", "Auto mode lets the agent run tools without asking", vec![("Allow auto mode", json!({"confirm": true}))]);
+    } else if let Some(mode) = known.filter(|m| m.unasked && !req.confirm) {
+        // "Full access", "auto mode": a one-word label is a mode's name.
+        let name = if mode.label.contains(' ') { mode.label.to_lowercase() } else { format!("{} mode", mode.label.to_lowercase()) };
+        let said = format!("{}{} lets the agent run tools without asking", name[..1].to_uppercase(), &name[1..]);
+        p.block("agent", said, vec![(&format!("Allow {name}"), json!({"confirm": true}))]);
     }
     Some(found)
+}
+
+/// The account the agent runs on, when it takes one and this machine has several: the one asked for, else the default.
+/// A session cockpit drives runs on the hub's own account only.
+fn account_checks(world: &World, req: &Request, p: &mut Plan, found: &Agent) {
+    if found.account_env.is_none() || world.accounts.len() < 2 {
+        if !req.account.is_empty() {
+            p.notes.push(format!("{} runs on one account here: it starts on its own", found.name));
+        }
+        return;
+    }
+    let wanted = if req.account.is_empty() { None } else { Some(accounts::key(&req.account)) };
+    let picked = match &wanted {
+        Some(dir) => world.accounts.iter().find(|a| a.dir == *dir),
+        None => world.accounts.iter().find(|a| a.default).or(world.accounts.first()),
+    };
+    let Some(account) = picked else {
+        let folder = accounts::shown(wanted.as_deref().unwrap_or_default());
+        p.block("agent", format!("No {} account in {folder}", found.name), vec![("Use the default account", json!({"account": ""}))]);
+        return;
+    };
+    (p.account, p.account_name) = (account.dir.clone(), account.name.clone());
+    if req.driven && account.dir != world.own_account {
+        p.block(
+            "agent",
+            format!("cockpit drives {} only on the account it runs with, not {}", found.name, account.name),
+            vec![("Start it in a terminal", json!({"driven": false}))],
+        );
+    }
 }
 
 /// Working in the repo's own checkout: on its current branch, refused among uncommitted changes unless asked.
@@ -1474,6 +1524,10 @@ fn script_for(plan: &Plan, marker: &Path, prompt_file: &Path) -> String {
         .map(|w| if w.contains(PROMPT_MARK) { format!("'{}'", w.replace('\'', "'\"'\"'")).replace(PROMPT_MARK, "'\"$(cat \"$P\")\"'") } else { quote(w) })
         .collect();
     let mut lines = vec!["# Start work: the setup, then the agent.".to_string(), format!("P={}", quote(&prompt_file.to_string_lossy()))];
+    // The account it runs on: its config folder, in the variable its table row names.
+    if let (Some(var), false) = (agent.account_env.as_deref(), plan.account.is_empty()) {
+        lines.push(format!("export {var}={}", quote(&plan.account)));
+    }
     if let Some((command, _)) = &plan.setup {
         lines.push(format!("{} setup-run /bin/sh -c {}", quote(&cockpit_bin()), quote(command)));
         lines.push("s=$?".into());

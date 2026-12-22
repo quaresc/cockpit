@@ -41,6 +41,9 @@ pub struct Live {
     pub context: Option<f64>,
     /// When its status began, when the source knows (the demo).
     pub since: Option<u64>,
+    /// What it left running in the background while its turn is closed ("1 shell still running"): it works on, without
+    /// a turn under way.
+    pub background: Option<String>,
 }
 
 /// A program's stdout when it exits 0 within `secs`, else None.
@@ -54,7 +57,7 @@ pub fn output(argv: &[String], secs: u64) -> Option<String> {
         let _ = tx.send(child.wait_with_output());
     });
     let Ok(Ok(out)) = rx.recv_timeout(Duration::from_secs(secs)) else {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).stderr(Stdio::null()).status();
+        cockpit_core::platform::kill(u64::from(pid));
         return None;
     };
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -131,6 +134,7 @@ fn demo_lives(world: &Value) -> Vec<Live> {
                 roots: Vec::new(),
                 context: a["context"].as_f64(),
                 since: a["since"].as_u64(),
+                background: a["background"].as_str().map(str::to_string),
             }
         })
         .collect()
@@ -146,7 +150,10 @@ pub fn list(only: Option<&str>) -> Vec<Live> {
         return demo_lives(&world);
     }
     // A socket file a closed Herdr window left behind refuses connections: herdr-core lists the agents then.
+    #[cfg(unix)]
     let app = only != Some("tui") && std::os::unix::net::UnixStream::connect(frontend::app_home().join("herdr-app.sock")).is_ok();
+    #[cfg(windows)]
+    let app = only != Some("tui") && frontend::app_home().join("herdr-app.sock").exists();
     let tui = only != Some("app") && tui_running();
     let mut out = Vec::new();
     if app {
@@ -161,7 +168,9 @@ pub fn list(only: Option<&str>) -> Vec<Live> {
     out
 }
 
-fn tui_running() -> bool {
+/// Whether the herdr TUI runs on this machine.
+pub fn tui_running() -> bool {
+    // pgrep finds the herdr TUI, which Windows has none of: failing to spawn reads as "not running", which is right.
     Command::new("pgrep").args(["-x", "herdr"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
 }
 
@@ -220,10 +229,6 @@ fn app_live(t: &Value, core: &Value, place: Place) -> Option<Live> {
         (None, Some(a)) => (Some(a.clone()), a.bin),
         (agent, _) => (agent, program),
     };
-    let shell = found.got["foreground"]["name"].as_str().is_some_and(|name| ["sh", "bash", "zsh", "fish", "dash", "nu"].contains(&name));
-    if reported.is_none() && shell && attached_claude(&found.got).is_none() {
-        return None;
-    }
     // Herdr reports no status for a Claude Code session attached from the background (`claude --bg`, a job): its title's
     // spinner says whether it works. An agent with no Herdr status otherwise takes it from its transcript's last turn.
     let (status, title) = match reported {
@@ -233,7 +238,7 @@ fn app_live(t: &Value, core: &Value, place: Place) -> Option<Live> {
             None => (unreported(agent.as_ref(), &found)?, found.got["title"].as_str().unwrap_or_default().to_string()),
         },
     };
-    let status = background(agent.as_ref(), found.transcript.as_deref(), &found.got, status);
+    let background = background(agent.as_ref(), found.transcript.as_deref(), &found.got, &status);
     let status = finished(agent.as_ref(), found.transcript.as_deref(), status);
     let or = |given: String, v: Option<&str>| if given.is_empty() { v.unwrap_or_default().to_string() } else { given };
     let labels = &found.got["labels"];
@@ -258,6 +263,7 @@ fn app_live(t: &Value, core: &Value, place: Place) -> Option<Live> {
         pid: found.got["pid"].as_u64().map(|p| p as u32),
         roots: [&found.got["pid"], &found.got["foreground"]["pid"]].iter().filter_map(|p| p.as_u64()).map(|p| p as u32).collect(),
         since: None,
+        background,
     })
 }
 
@@ -346,10 +352,10 @@ pub fn which(
         return (Some(id), Some(shown(p)));
     }
     if kind == Transcripts::Codex
-        && let Some(pid) = pid
+        && let Some(id) = pid.and_then(|pid| codex_session_of(&process_files(pid)))
     {
-        let paths = process_files(pid);
-        return codex_process_session(&paths, cwd);
+        let transcript = transcripts::find(kind, &id, cwd).map(shown);
+        return (Some(id), transcript);
     }
     // Without the terminal's start, the newest session in its folder could be any older one.
     match (since > 0).then(|| transcripts::latest(kind, cwd, since)).flatten() {
@@ -358,7 +364,7 @@ pub fn which(
     }
 }
 
-/// Files held by this process, as the OS reports them.
+/// The files a process holds open, as the system lists them; none where it lists none (Windows).
 fn process_files(pid: u64) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
@@ -366,35 +372,29 @@ fn process_files(pid: u64) -> Vec<PathBuf> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        cockpit_core::peer::lsof(&["-nP", "-p", &pid.to_string(), "-Fn"])
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.strip_prefix('n').map(PathBuf::from))
-            .collect()
+        let listed = cockpit_core::peer::lsof(&["-nP", "-p", &pid.to_string(), "-Fn"]).unwrap_or_default();
+        listed.lines().filter_map(|line| line.strip_prefix('n').map(PathBuf::from)).collect()
     }
 }
 
-/// A Codex process's rollout or writer lock identifies its session, including one with no messages yet.
-fn codex_process_session(paths: &[PathBuf], cwd: &str) -> (Option<String>, Option<String>) {
-    let Some(root) = transcripts::root(Transcripts::Codex) else { return (None, None) };
-    let locks = root.parent().unwrap_or(&root).join("thread-writer-locks");
-    let mut ids: Vec<String> = paths
-        .iter()
-        .filter_map(|path| {
-            if path.starts_with(&root) && path.extension().is_some_and(|ext| ext == "jsonl") {
-                transcripts::id_of(Transcripts::Codex, path)
-            } else if path.parent() == Some(locks.as_path()) && path.extension().is_some_and(|ext| ext == "lock") {
-                path.file_stem().and_then(|id| id.to_str()).map(str::to_string)
-            } else {
-                None
-            }
-        })
-        .collect();
-    ids.sort();
-    ids.dedup();
-    let [id] = ids.as_slice() else { return (None, None) };
-    let path = transcripts::find(Transcripts::Codex, id, cwd).map(|p| p.to_string_lossy().into_owned());
-    (Some(id.clone()), path)
+/// The session a Codex process holds: its open rollout, else the writer lock of one with no messages yet. None when its
+/// files name none, or several.
+fn codex_session_of(files: &[PathBuf]) -> Option<String> {
+    // The system names files by their real path, which a linked CODEX_HOME is not.
+    let real = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let root = real(transcripts::root(Transcripts::Codex)?);
+    let locks = root.parent()?.join("thread-writer-locks");
+    let only = |mut ids: Vec<String>| {
+        ids.sort();
+        ids.dedup();
+        if ids.len() == 1 { ids.pop() } else { None }
+    };
+    let rollouts: Vec<&PathBuf> = files.iter().filter(|f| f.starts_with(&root) && f.extension().is_some_and(|e| e == "jsonl")).collect();
+    if !rollouts.is_empty() {
+        return only(rollouts.into_iter().filter(|f| transcripts::codex_own(f)).filter_map(|f| transcripts::id_of(Transcripts::Codex, f)).collect());
+    }
+    let locked = files.iter().filter(|f| f.parent() == Some(locks.as_path()) && f.extension().is_some_and(|e| e == "lock"));
+    only(locked.filter_map(|f| Some(f.file_stem()?.to_str()?.to_string())).collect())
 }
 
 /// The session Claude Code notes for one of its processes: `~/.claude/sessions/<pid>.json`.
@@ -419,12 +419,12 @@ fn finished(agent: Option<&Agent>, transcript: Option<&str>, status: String) -> 
     if status == "idle" && ended() == Some(true) { "done".into() } else { status }
 }
 
-/// An agent that reports working only for what it left running (Claude Code says "1 shell still running") while its
-/// transcript closed its turn rests: idle until that work wakes it, its turn read again by `finished`.
-fn background(agent: Option<&Agent>, transcript: Option<&str>, got: &Value, status: String) -> String {
-    let waits = got["status"]["msg"].as_str().is_some_and(|m| m.contains("still running"));
+/// What an agent that reports working only for what it left running works on (Claude Code says "1 shell still running"),
+/// when its transcript closed its turn; None while a turn is under way or nothing is left running.
+fn background(agent: Option<&Agent>, transcript: Option<&str>, got: &Value, status: &str) -> Option<String> {
+    let msg = got["status"]["msg"].as_str().filter(|m| m.contains("still running"))?;
     let ended = || Some(transcripts::turn(agent?.transcripts, Path::new(transcript?))? == Turn::Done);
-    if status == "working" && waits && ended() == Some(true) { "idle".into() } else { status }
+    (status == "working" && ended() == Some(true)).then(|| msg.to_string())
 }
 
 /// The status of an agent that reports none to Herdr, from its transcript's last turn; None when it cannot be told.
@@ -554,6 +554,7 @@ fn tui_list() -> Vec<Live> {
             pid: pid.map(|p| p as u32),
             roots: ["pid", "foreground_pid"].iter().filter_map(|k| p[*k].as_u64()).map(|p| p as u32).collect(),
             since: None,
+            background: None,
         });
     }
     out
@@ -622,6 +623,34 @@ pub fn keys(handle: &str, keys: &[String]) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("could not press {} in {handle}", keys.join(" "))) }
 }
 
+/// Whether `type_text` can type all of it: an app terminal takes `hc keys`, which knows no key for `:`, `_`, an accent and
+/// the like, and refuses the whole call over one of them.
+pub fn typable(handle: &str, text: &str) -> bool {
+    !handle.starts_with(APP) || text.chars().filter(|c| !c.is_control()).all(|c| c.is_ascii_alphanumeric() || " ',-./;=[\\]`".contains(c))
+}
+
+/// Types text into a terminal's box, one key per character, and presses nothing: what lands there stays typed.
+pub fn type_text(handle: &str, text: &str) -> Result<(), String> {
+    let keys: Vec<String> = text.chars().filter(|c| !c.is_control()).map(|c| if c == ' ' { "space".to_string() } else { c.to_string() }).collect();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    if let Some(mut world) = demo() {
+        demo_typed(&mut world, handle, text);
+        return Ok(());
+    }
+    let ok = match handle.strip_prefix(APP) {
+        // `--` ends hc's own switches, so a dash is a key.
+        Some(t) => {
+            let mut args = vec!["keys", t, "--"];
+            args.extend(keys.iter().map(String::as_str));
+            hc(&args).is_some()
+        }
+        None => herdr(&["pane", "send-text", handle, text]).is_some(),
+    };
+    if ok { Ok(()) } else { Err(format!("could not type into {handle}")) }
+}
+
 /// Pastes text and presses Enter (accents and all: key names cannot type them). `into_menu` types into a menu's own
 /// field; otherwise a screen showing a menu refuses it, so words never land on a highlighted choice.
 pub fn paste(handle: &str, text: &str, into_menu: bool) -> Result<(), String> {
@@ -647,6 +676,18 @@ pub fn paste(handle: &str, text: &str, into_menu: bool) -> Result<(), String> {
 }
 
 /// A demo agent that got its answer goes back to work.
+/// The demo agent's box shows what was typed into it, on its screen's input line.
+fn demo_typed(world: &mut Value, handle: &str, text: &str) {
+    for a in world["agents"].as_array_mut().into_iter().flatten() {
+        if a["terminal"] != handle {
+            continue;
+        }
+        let screen = a["screen"].as_str().unwrap_or_default();
+        let kept: Vec<&str> = screen.lines().filter(|l| !l.trim_start().starts_with("❯ ")).collect();
+        a["screen"] = json!(format!("{}\n❯ {text}", kept.join("\n")));
+    }
+}
+
 fn demo_answered(world: &mut Value, handle: &str, done: bool) {
     let now = cockpit_core::seen::now_ms();
     for a in world["agents"].as_array_mut().into_iter().flatten() {
@@ -662,9 +703,18 @@ fn demo_answered(world: &mut Value, handle: &str, done: bool) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_app_terminal_types_only_what_hc_keys_can_press() {
+        assert!(typable(&format!("{APP}t1"), "/review it-412, [x] = `a\\b`; ok."));
+        for text in ["/postman:api-engineer", "/my_skill", "/what?", "/café"] {
+            assert!(!typable(&format!("{APP}t1"), text), "{text}");
+            assert!(typable("w1:p2", text), "herdr types {text} as text");
+        }
+    }
+
     fn rollout(dir: &Path, id: &str, cwd: &str, done: bool) -> PathBuf {
         let day = chrono::Local::now().format("%Y/%m/%d").to_string();
-        let path = dir.join(format!("sessions/{day}/rollout-2026-11-03T10-00-00-{id}.jsonl"));
+        let path = day.split('/').fold(dir.join("sessions"), |path, part| path.join(part)).join(format!("rollout-2026-11-03T10-00-00-{id}.jsonl"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut lines = vec![
             json!({"timestamp": "2026-11-03T10:00:00Z", "type": "session_meta", "payload": {"id": id, "cwd": cwd, "source": "cli", "git": {"branch": "me/eng-412-daily-quotas"}}}),
@@ -696,17 +746,26 @@ mod tests {
         assert_eq!(which(&agent, None, None, None, &[], &cwd, started - 1000), (Some(a.to_string()), shown(&old)), "the session it started there");
         assert_eq!(which(&agent, None, None, None, &[], &cwd, 0), (None, None), "no start time: no guess");
         let newer = rollout(&codex, b, &cwd, false);
-        let locks = codex.join("thread-writer-locks");
-        assert_eq!(codex_process_session(&[old.clone(), locks.join(format!("{a}.lock"))], &cwd), (Some(a.to_string()), shown(&old)));
-        let empty = "0aa1b2c3-d4e5-7f60-8a9b-0c1d2e3f4a60";
-        assert_eq!(
-            codex_process_session(&[locks.join(format!("{empty}.lock"))], &cwd),
-            (Some(empty.to_string()), None),
-            "a blank session owns no older transcript"
-        );
-        assert_eq!(codex_process_session(&[], &cwd), (None, None), "no owned files: no other terminal's conversation");
-        assert_eq!(codex_process_session(&[old.clone(), newer.clone()], &cwd), (None, None), "ambiguous files: no guess");
-        assert_eq!(which(&agent, None, None, Some(4_000_000_001), &[], &cwd, started - 1000), (None, None), "a process never borrows a same-folder session");
+        let real = std::fs::canonicalize(&codex).unwrap();
+        let held = |p: &Path| real.join(p.strip_prefix(&codex).unwrap());
+        let lock = |id: &str| real.join("thread-writer-locks").join(format!("{id}.lock"));
+        assert_eq!(codex_session_of(&[held(&old), lock(a)]).as_deref(), Some(a), "the rollout its process holds, not the newest of the folder");
+        let blank = "0aa1b2c3-d4e5-7f60-8a9b-0c1d2e3f4a60";
+        assert_eq!(codex_session_of(&[lock(blank)]).as_deref(), Some(blank), "one with no messages yet");
+        assert_eq!(codex_session_of(&[held(&old), held(&newer)]), None, "several: no guess");
+        assert_eq!(codex_session_of(&[PathBuf::from("/dev/null")]), None);
+        let spawned = rollout(&codex, "0aa1b2c3-d4e5-7f60-8a9b-0c1d2e3f4a03", &cwd, false);
+        std::fs::write(&spawned, std::fs::read_to_string(&spawned).unwrap().replace("\"cli\"", "{\"subagent\":\"review\"}")).unwrap();
+        assert_eq!(codex_session_of(&[held(&old), held(&spawned)]).as_deref(), Some(a), "a subagent's rollout beside it is not the terminal's");
+        std::fs::remove_file(&spawned).unwrap();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let open = std::fs::File::open(&old).unwrap();
+            let mine = u64::from(std::process::id());
+            let now = which(&agent, None, None, Some(mine), &[], &cwd, started - 1000);
+            assert_eq!(now, (Some(a.to_string()), shown(&old)), "read off a live process");
+            drop(open);
+        }
         let resumed = ["codex".to_string(), "resume".to_string(), a.to_string()];
         assert_eq!(which(&agent, None, None, None, &resumed, &cwd, started - 1000), (Some(a.to_string()), shown(&old)), "the one it resumed");
         assert_eq!(which(&agent, Some(b), None, None, &[], "", 0), (Some(b.to_string()), shown(&newer)), "the one Herdr reports");
@@ -723,6 +782,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_runner_without_a_window_lists_the_agents_herdr_core_knows() {
         let dir = tempfile::tempdir().unwrap();
         let ls = json!({"terminals": [
@@ -743,7 +803,7 @@ mod tests {
         script += "*) exit 1 ;;\nesac\n";
         let hc = dir.path().join("hc");
         std::fs::write(&hc, script).unwrap();
-        std::fs::set_permissions(&hc, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        cockpit_core::platform::set_mode(&hc, 0o755).unwrap();
         // SAFETY: the only test of this crate that reads HC_BIN.
         unsafe { std::env::set_var("HC_BIN", &hc) };
         let lives = core_list();
@@ -761,6 +821,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_tui_tab_is_named_by_its_own_label_never_by_its_agent_s_terminal_title() {
         let dir = tempfile::tempdir().unwrap();
         let pane = |id: &str, tab: &str| {
@@ -776,7 +837,7 @@ mod tests {
         );
         let herdr = dir.path().join("herdr");
         std::fs::write(&herdr, script).unwrap();
-        std::fs::set_permissions(&herdr, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        cockpit_core::platform::set_mode(&herdr, 0o755).unwrap();
         // SAFETY: the only test of this crate that reads HERDR_BIN_PATH.
         unsafe { std::env::set_var("HERDR_BIN_PATH", &herdr) };
         let lives = tui_list();
@@ -790,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_session_that_closed_its_turn_rests_while_its_background_shells_run() {
+    fn a_claude_session_that_closed_its_turn_works_on_while_its_background_shells_run() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s.jsonl");
         let lines = |last: &str| {
@@ -802,14 +863,14 @@ mod tests {
         };
         let claude = agent::builtin().into_iter().find(|x| x.id == "claude").unwrap();
         let shells = json!({"status": {"app": "claude-code", "msg": "1 shell still running", "state": "working"}});
-        let rests = |got: &Value| background(Some(&claude), path.to_str(), got, "working".into());
+        let works_on = |got: &Value| background(Some(&claude), path.to_str(), got, "working");
         std::fs::write(&path, lines(r#"{"type": "system", "subtype": "turn_duration"}"#)).unwrap();
-        assert_eq!(rests(&shells), "idle", "its turn closed: it only waits on what it left running");
-        assert_eq!(rests(&json!({"status": {"app": "claude-code", "state": "working"}})), "working", "a /compact closes no turn yet says nothing more");
-        assert_eq!(background(Some(&claude), path.to_str(), &shells, "blocked".into()), "blocked", "only a working word rests");
+        assert_eq!(works_on(&shells).as_deref(), Some("1 shell still running"), "its turn closed: it works on what it left running");
+        assert_eq!(works_on(&json!({"status": {"app": "claude-code", "state": "working"}})), None, "a /compact closes no turn yet says nothing more");
+        assert_eq!(background(Some(&claude), path.to_str(), &shells, "blocked"), None, "only a working agent works in the background");
         std::fs::write(&path, lines(r#"{"type": "assistant", "message": {"role": "assistant", "content": "On it"}}"#)).unwrap();
-        assert_eq!(rests(&shells), "working", "a turn under way works, shells or not");
-        assert_eq!(background(None, path.to_str(), &shells, "working".into()), "working", "no agent, nothing to read");
+        assert_eq!(works_on(&shells), None, "a turn under way is its own work, shells or not");
+        assert_eq!(background(None, path.to_str(), &shells, "working"), None, "no agent, nothing to read");
     }
 
     #[test]

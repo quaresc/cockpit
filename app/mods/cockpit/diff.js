@@ -1,7 +1,8 @@
 // A diff to read and comment on, shared by the show view's diff blocks and the review view: files that fold, lines in
 // syntax colours with changed words marked, unified or side by side, a cursor moved by keys or clicks, and line
 // comments drawn as rows of their own under their line, written in a composer that floats over the list. A rename shows
-// its old path, a binary file a row of its own, and a large file's lines wait until asked for (`onLoad`).
+// its old path, a binary file a row of its own, and a large file's lines wait until asked for (`onLoad`). With `onHunk`
+// and `hunkLabel`, a click on a hunk's header acts on that hunk (the Git panel stages it).
 
 import { div } from "gpui-kit";
 import { h_flex, v_flex, v_virtual_list, Scrollbar, VirtualListScrollHandle, Input } from "gpui-base";
@@ -40,6 +41,22 @@ export class DiffView {
     this.scroll = VirtualListScrollHandle.new();
     this.range = { start: 0, end: 0 };
     this.seq = 0;
+    // How far the code is moved left to read long lines, in px, and the list's width it is measured against.
+    this.hx = 0;
+    this.boxW = 0;
+    this.longest = 0;
+  }
+
+  /** The furthest the code can move left: the longest line drawn past the width the list gives it. */
+  maxHx() {
+    const charW = TEXT.sm * 0.62;
+    const room = (this.boxW || 600) / (this.split ? 2 : 1) - 80;
+    return Math.max(0, Math.ceil(this.longest * charW - room + 24));
+  }
+
+  /** Moves the code sideways by `dx` px, positive toward the end of the lines. */
+  shift(dx) {
+    this.hx = Math.max(0, Math.min(this.maxHx(), this.hx + dx));
   }
 
   /** A new read of the diff: comments stay on the lines that still exist, the cursor on its file. */
@@ -47,6 +64,9 @@ export class DiffView {
     const path = this.cursor && this.model?.files?.[this.cursor.f]?.path;
     this.model = model;
     const files = model?.files ?? [];
+    // The longest line in characters, tabs as four, which bounds how far the code moves sideways.
+    this.longest = 0;
+    for (const file of files) for (const line of file.lines ?? []) this.longest = Math.max(this.longest, codeOf(line).replace(/\t/g, "    ").length);
     for (const c of this.comments) {
       const f = files.findIndex((x) => x.path === c.path);
       const l = f < 0 ? -1 : files[f].lines.findIndex((ln) => lineNo(ln) === c.line && (ln[0] === "-") === c.old);
@@ -222,7 +242,9 @@ export class DiffView {
       case "shift-g": case "end": this.step(1e9); return true;
       case "]": this.jumpFile(true); return true;
       case "[": this.jumpFile(false); return true;
-      case "s": this.split = !this.split; return true;
+      case "s": this.split = !this.split; this.shift(0); return true;
+      case "shift-l": case "shift-right": this.shift(120); return true;
+      case "shift-h": case "shift-left": this.shift(-120); return true;
       case "z": this.foldAll(); return true;
       case "enter":
         if (this.cursor?.l === null && held(this.files()[this.cursor.f]) && this.onLoad) this.onLoad(this.files()[this.cursor.f].path);
@@ -239,7 +261,10 @@ export class DiffView {
     const [kind, a, b] = key.split(":");
     if (kind === "g" && this.onLoad) this.onLoad(this.files()[Number(a)]?.path);
     else if (kind === "f") this.fold(Number(a));
-    else if (kind === "l") {
+    else if (kind === "l" && this.onHunk && this.files()[Number(a)]?.lines?.[Number(b)]?.[0] === "@") {
+      const lines = this.files()[Number(a)].lines;
+      this.onHunk(Number(a), lines.slice(0, Number(b)).filter((ln) => ln[0] === "@").length);
+    } else if (kind === "l") {
       const f = Number(a), l = Number(b);
       if (this.cursor?.f === f && this.cursor?.l === l) this.compose(f, l);
       else this.cursor = { f, l };
@@ -294,8 +319,9 @@ export class DiffView {
         .when(commented, (e) => e.child(div().size(6).mr(4).rounded_full().bg(k.ring)))
         .child(line ? String(lineNo(line) ?? "") : ""))
       .child(div().w(16).flex_none().text_center().text_size(TEXT.sm).font_family(mono()).text_color(tint ?? k.dim).child(kind === "-" ? "−" : kind === "+" ? "+" : ""))
-      .child(h_flex().flex_1().min_w(0).overflow_hidden().whitespace_nowrap().text_size(TEXT.sm).font_family(mono()).text_color(k.foreground)
-        .children(line ? this.pieces(line, tint) : []));
+      .child(div().flex_1().min_w(0).h_full().overflow_hidden()
+        .child(h_flex().h_full().flex_none().items_center().ml(-this.hx).whitespace_nowrap().text_size(TEXT.sm).font_family(mono()).text_color(k.foreground)
+          .children(line ? this.pieces(line, tint) : [])));
   }
 
   lineRow(r, k) {
@@ -304,7 +330,9 @@ export class DiffView {
     let row = h_flex().h(H.line).w_full().relative();
     if (r.kind === "hunk") {
       const text = file.lines[r.l][3]?.[0]?.[0] ?? "";
-      return row.px(10).items_center().bg(alpha(k.info, 0.07)).text_size(TEXT.xs).font_family(mono()).text_color(k.mutedFg).h(H.hunk).child(div().truncate().child(text));
+      return row.px(10).gap(8).items_center().bg(alpha(k.info, 0.07)).text_size(TEXT.xs).font_family(mono()).text_color(k.mutedFg).h(H.hunk)
+        .child(div().flex_1().min_w(0).truncate().child(text))
+        .when(Boolean(this.onHunk && this.hunkLabel), (e) => e.cursor_pointer().child(h_flex().h(18).px(6).flex_none().items_center().rounded(RADIUS.sm).border_1().border_color(k.border).bg(k.background).text_color(k.foreground).child(this.hunkLabel)));
     }
     if (r.kind === "pair") {
       row = row.child(this.half(r.left !== null ? file.lines[r.left] : null, r.left, r.f, k, 44, on))
@@ -395,7 +423,19 @@ export class DiffView {
         r.kind === "file" ? this.fileRow(r, k) : r.kind === "comment" ? this.commentRow(r, k) : r.kind === "more" ? this.moreRow(r, k)
           : r.kind === "binary" ? this.binaryRow(r, k) : r.kind === "large" ? this.largeRow(r, k) : this.lineRow(r, k));
     }).track_scroll(this.scroll).size_full().on_item_click((key, cx) => this.click(key, cx));
-    let box = div().relative().w_full().overflow_hidden().child(list).child(Scrollbar.vertical(`${this.id}-rows`).viewport_from_layout().absolute().inset_0());
+    // A sideways swipe, or the wheel with Shift, moves the code; the line numbers and file headers stay.
+    this.hx = Math.min(this.hx, this.maxHx());
+    let box = div().id(`${this.id}-hbox`).relative().w_full().overflow_hidden()
+      .on_size_change((size) => { this.boxW = size.width / (settings().zoom || 1); })
+      .on_scroll_wheel((e, cx) => {
+        const dx = e.delta?.x ?? 0, dy = e.delta?.y ?? 0;
+        const sideways = Math.abs(dx) > Math.abs(dy) ? -dx : e.modifiers?.shift ? -dy : 0;
+        if (!sideways) return;
+        const before = this.hx;
+        this.shift(sideways);
+        if (this.hx !== before) cx.notify();
+      })
+      .child(list).child(Scrollbar.vertical(`${this.id}-rows`).viewport_from_layout().absolute().inset_0());
     box = height === null ? box.flex_1().min_h(0) : box.h(Math.min(height, rows.reduce((s, r) => s + r.h, 0) + 2));
     const composer = this.composer ? this.composerCard(k, cx, narrow) : null;
     if (!composer) return box;

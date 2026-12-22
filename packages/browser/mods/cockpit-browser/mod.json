@@ -1,0 +1,12 @@
+{
+  "place": "right",
+  "size": 640,
+  "title": "Cockpit browser",
+  "focusable": true,
+  "link_handlers": [
+    {
+      "kind": "url",
+      "pattern": "(?i)^https?://"
+    }
+  ]
+}

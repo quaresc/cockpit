@@ -8,6 +8,7 @@ import { h_flex, v_flex, InputState } from "gpui-base";
 import { props, closeOverlay, notify } from "herdr";
 import { tokens, alpha, TEXT, RADIUS, Icon, Kbd, Button, Chip, CountPill, StageHeading, SearchField, KeyHints, Table, Empty, Spinner, Toaster, dur, AgentLogo } from "./ui.js";
 import { AgentsModel, QuestionCard, QuotaBars, StageMark, Chips, STAGES, stageColor, stageAge, hours, dismissable } from "./agentsui.js";
+import { forAccount } from "./usage.js";
 
 export default class Recap {
   init(_props, cx) {
@@ -162,7 +163,7 @@ export default class Recap {
     const head = h_flex()
       .gap(10)
       .items_center()
-      .child(h_flex().w(16).flex_none().justify_center().child(StageMark(id, r.stage, { size: 9, status: r.status })))
+      .child(h_flex().w(16).flex_none().justify_center().child(StageMark(id, r.stage, { size: 9, status: r.status, background: r.background })))
       .child(AgentLogo(r, { size: 16, tooltip: r.agent_name, id: `${id}-logo` }))
       .child(div().flex_shrink_1().min_w(0).truncate().text_size(TEXT.lg).font_semibold().text_color(k.foreground).child(r.title || r.tab?.name || r.address))
       .child(Chip(`${r.space?.name ?? ""} · ${r.tab?.name ?? ""}`, { mono: true, icon: "terminal" }))
@@ -309,7 +310,7 @@ export default class Recap {
               })
               .child(SearchField(this.filter, { active: this.filtering, kbd: "/" })),
           )
-          .when(Boolean(this.agents.value?.quota?.length || this.agents.rows.length), (e) => e.child(div().w(220).flex_none().child(QuotaBars(this.agents.value?.quota, { id: "recap-quota", compact: true, tightest: true, rows: this.agents.rows }))))
+          .when(Boolean(this.agents.value?.quota?.length || this.agents.rows.length), (e) => e.child(div().w(220).flex_none().child(QuotaBars(forAccount(this.agents.value?.quota, null), { id: "recap-quota", compact: true, tightest: true, rows: this.agents.rows }) ?? div())))
           .child(Button("recap-close", { icon: "x", variant: "ghost", size: "icon-sm", tooltip: "Close  esc", onClick: () => this.dismiss() })),
       )
       .child(

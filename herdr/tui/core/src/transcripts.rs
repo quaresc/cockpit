@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use serde::Deserialize;
@@ -11,6 +12,7 @@ use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 pub use crate::agent::Transcripts;
+use crate::agent::{Plan, Tasks};
 use crate::files;
 
 /// The most of one message kept: a pasted log or a long answer says what it is in far less.
@@ -42,12 +44,72 @@ pub struct Message {
 /// A tool call, as a chat shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tool {
+    /// The agent's own id for the call (`toolu_…`), empty where its format gives none.
+    pub id: String,
     /// What the agent calls it: `Bash`, `Edit`, `Read`.
     pub name: String,
     /// The command, path or pattern it was given, on one line.
     pub summary: String,
     /// Whether it worked, when the transcript says.
     pub ok: Option<bool>,
+    /// What the agent said the call is for (a command's description), when it said.
+    pub about: Option<String>,
+}
+
+/// What a task started beside the turn is: a subagent with a conversation of its own, a background job, a workflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskKind {
+    Subagent,
+    Background,
+    Workflow,
+}
+
+impl TaskKind {
+    pub fn word(self) -> &'static str {
+        match self {
+            TaskKind::Subagent => "subagent",
+            TaskKind::Background => "background",
+            TaskKind::Workflow => "workflow",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    Running,
+    Done,
+    Failed,
+}
+
+impl TaskState {
+    pub fn word(self) -> &'static str {
+        match self {
+            TaskState::Running => "running",
+            TaskState::Done => "done",
+            TaskState::Failed => "failed",
+        }
+    }
+}
+
+/// Work an agent started beside its turn, as its transcript tells it: the call that started it, what it is for, and
+/// how it stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Task {
+    /// The agent's id for it (a subagent's `agentId`, a background job's task id), its call's id until the result says.
+    pub id: String,
+    pub kind: TaskKind,
+    pub name: String,
+    pub state: TaskState,
+    /// RFC 3339, when its call was made and when its result or notification came.
+    pub started: String,
+    pub ended: Option<String>,
+    pub tool_use_id: String,
+    /// What it reported when it ended, when the transcript holds a notification.
+    pub summary: Option<String>,
+    /// A subagent's own transcript, once found beside its parent's.
+    pub transcript: Option<PathBuf>,
+    /// The file a background job writes what it prints to, when its result names one.
+    pub output: Option<PathBuf>,
 }
 
 /// How much of a transcript a read keeps. Tool calls cost a second pass over records the other readers skip, so only
@@ -99,6 +161,11 @@ pub struct Transcript {
     pub effort: Option<String>,
     /// The speed its last reply was served at ("fast", "standard"), where the transcript says.
     pub speed: Option<String>,
+    /// The permission mode its last turn ran in, in Claude Code's words (`default`, `acceptEdits`, `plan`, `auto`,
+    /// `bypassPermissions`, `dontAsk`), where the transcript says.
+    pub mode: Option<String>,
+    /// Whether the agent showed the person only its last words (Claude Code's focus mode), where the transcript says.
+    pub focus: Option<bool>,
     pub branch: Option<String>,
     pub messages: Vec<Message>,
     pub usage: Usage,
@@ -108,6 +175,8 @@ pub struct Transcript {
     pub titled: Option<String>,
     /// The first thing the person typed, a slash command as "name args".
     pub opening: Option<String>,
+    /// The subagents, background jobs and workflows its turns started, read with the tool calls.
+    pub tasks: Vec<Task>,
 }
 
 impl Transcript {
@@ -411,6 +480,11 @@ fn codex_subagent(meta: &Value) -> bool {
     meta["source"].get("subagent").is_some()
 }
 
+/// Whether a rollout is a conversation of its own, not a session Codex started itself.
+pub fn codex_own(path: &Path) -> bool {
+    codex_meta(path).is_some_and(|meta| !codex_subagent(&meta))
+}
+
 /// Thread names Codex keeps beside its sessions, by session id; the latest wins.
 fn codex_titles() -> HashMap<String, String> {
     let text = std::fs::read_to_string(codex_home().join("session_index.jsonl")).unwrap_or_default();
@@ -430,10 +504,20 @@ pub fn read(kind: Transcripts, path: &Path) -> Option<Transcript> {
 
 /// The same, keeping the tool calls between the messages when `detail` asks for them.
 pub fn read_detail(kind: Transcripts, path: &Path, detail: Detail) -> Option<Transcript> {
+    read_in(kind, path, detail, false)
+}
+
+/// A subagent's own transcript, which the plain readers leave out: Claude's `agent-*.jsonl` beside its parent, a
+/// Codex rollout its parent spawned.
+pub fn read_subagent(kind: Transcripts, path: &Path, detail: Detail) -> Option<Transcript> {
+    read_in(kind, path, detail, true)
+}
+
+fn read_in(kind: Transcripts, path: &Path, detail: Detail, child: bool) -> Option<Transcript> {
     let mut t = match kind {
         Transcripts::None => return None,
-        Transcripts::Claude => read_claude(path, detail)?,
-        Transcripts::Codex => read_codex(path, detail)?,
+        Transcripts::Claude => read_claude_in(path, detail, child)?,
+        Transcripts::Codex => read_codex_in(path, detail, child)?,
         Transcripts::Pi | Transcripts::Omp => read_pi(path, detail)?,
         Transcripts::Qwen => read_qwen(path, detail)?,
         Transcripts::Copilot => read_copilot(path, detail)?,
@@ -540,6 +624,130 @@ pub fn turn(kind: Transcripts, path: &Path) -> Option<Turn> {
     }
 }
 
+/// The input of a `tool` call the agent made and nothing answered yet, read off the transcript's end: what its prompt
+/// asks about in full. Only when that call is the one thing left unanswered in its last message, so the prompt on its
+/// screen can be about nothing else. Formats that write the call before asking: Claude Code's, Qwen Code's, Gemini's.
+pub fn pending_input(kind: Transcripts, path: &Path, tool: &str) -> Option<Value> {
+    let calls = match kind {
+        Transcripts::Claude => pending_claude(path)?,
+        Transcripts::Qwen => pending_qwen(path)?,
+        Transcripts::Gemini => pending_gemini(path)?,
+        _ => return None,
+    };
+    match calls.as_slice() {
+        [(name, input)] if name == tool => Some(input.clone()),
+        _ => None,
+    }
+}
+
+/// Claude Code: the last assistant line's `tool_use` blocks without a `tool_result` after them, as (name, input).
+fn pending_claude(path: &Path) -> Option<Vec<(String, Value)>> {
+    let tail = tail(path, TAIL)?;
+    let mut answered: Vec<String> = Vec::new();
+    for l in tail.split(|b| *b == b'\n').rev() {
+        let Ok(v) = serde_json::from_slice::<Value>(l) else { continue };
+        if v["isSidechain"] == true {
+            continue;
+        }
+        let blocks = v["message"]["content"].as_array().into_iter().flatten();
+        match v["type"].as_str().unwrap_or_default() {
+            "user" => answered.extend(blocks.filter(|b| b["type"] == "tool_result").filter_map(|b| b["tool_use_id"].as_str().map(str::to_string))),
+            "assistant" => {
+                let open = blocks.filter(|b| b["type"] == "tool_use" && !answered.iter().any(|id| b["id"] == id.as_str()));
+                return Some(open.map(|b| (b["name"].as_str().unwrap_or_default().to_string(), b["input"].clone())).collect());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Qwen Code (Gemini's chat format): the last assistant line's `functionCall` parts without a `functionResponse` after
+/// them, by id when the parts carry one, else by name.
+fn pending_qwen(path: &Path) -> Option<Vec<(String, Value)>> {
+    let tail = tail(path, TAIL)?;
+    let mut answered: Vec<Value> = Vec::new();
+    for l in tail.split(|b| *b == b'\n').rev() {
+        let Ok(v) = serde_json::from_slice::<Value>(l) else { continue };
+        if v["isSidechain"] == true {
+            continue;
+        }
+        let parts = v["message"]["parts"].as_array().into_iter().flatten();
+        match v["type"].as_str().unwrap_or_default() {
+            "user" => answered.extend(parts.map(|p| p["functionResponse"].clone()).filter(Value::is_object)),
+            "assistant" => {
+                let calls = parts.map(|p| &p["functionCall"]).filter(|c| c.is_object());
+                let open = calls.filter(|c| {
+                    !answered.iter().any(|r| match (c["id"].as_str(), r["id"].as_str()) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => r["name"] == c["name"],
+                    })
+                });
+                return Some(open.map(|c| (c["name"].as_str().unwrap_or_default().to_string(), c["args"].clone())).collect());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Gemini CLI: the last message's tool calls still without an outcome (no `result`, and a `status` that is neither
+/// success, error nor cancelled).
+fn pending_gemini(path: &Path) -> Option<Vec<(String, Value)>> {
+    let (messages, _, _) = gemini_replay(path)?;
+    let last = messages.iter().rev().find(|m| matches!(m["type"].as_str(), Some("gemini" | "user")))?;
+    if last["type"] != "gemini" {
+        return Some(Vec::new());
+    }
+    let calls = last["toolCalls"].as_array().into_iter().flatten();
+    let open = calls.filter(|c| c["result"].is_null() && !matches!(c["status"].as_str(), Some("success" | "error" | "cancelled")));
+    Some(open.map(|c| (c["name"].as_str().unwrap_or_default().to_string(), c["args"].clone())).collect())
+}
+
+/// The last message of an agent writing in its plan mode, read off the transcript's end: Codex's, when the turn's
+/// collaboration mode is plan. None in any other mode: a message of its own is no plan.
+pub fn plan_message(kind: Transcripts, path: &Path) -> Option<String> {
+    if kind != Transcripts::Codex {
+        return None;
+    }
+    let tail = tail(path, TAIL)?;
+    let mut message: Option<String> = None;
+    for l in tail.split(|b| *b == b'\n').rev() {
+        let Ok(v) = serde_json::from_slice::<Value>(l) else { continue };
+        let p = &v["payload"];
+        match (v["type"].as_str().unwrap_or_default(), p["type"].as_str().unwrap_or_default()) {
+            ("turn_context", _) => return message.filter(|_| p["collaboration_mode"]["mode"] == "plan"),
+            ("response_item", "message") if message.is_none() && p["role"] == "assistant" => {
+                let text = p["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+                if !text.trim().is_empty() {
+                    message = Some(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The plan an agent asks to carry out, whole, as `plan` says it is kept: a call's argument, the file that argument
+/// names (read when it is a readable file), or its last message in plan mode. Empty text is no plan.
+pub fn plan(plan: Plan, kind: Transcripts, path: &Path) -> Option<String> {
+    let text = match plan {
+        Plan::Argument { tool, arg } => pending_input(kind, path, tool)?[arg].as_str().map(str::to_string)?,
+        Plan::File { tool, arg } => {
+            let named = pending_input(kind, path, tool)?[arg].as_str()?.to_string();
+            let file = named.strip_prefix("~/").map(|rest| files::home().join(rest)).unwrap_or_else(|| PathBuf::from(&named));
+            let bytes = std::fs::read(file).ok().filter(|b| b.len() <= PLAN_FILE_MAX)?;
+            String::from_utf8_lossy(&bytes).into_owned()
+        }
+        Plan::LastMessage => plan_message(kind, path)?,
+    };
+    Some(text).filter(|t| !t.trim().is_empty())
+}
+
+/// How large a plan file is read: a plan is pages, not a dump.
+const PLAN_FILE_MAX: usize = 1024 * 1024;
+
 /// Claude Code's note that the person stopped the turn, as a user message's text.
 fn interruption(content: &Value) -> bool {
     let said = |t: &str| t.trim_start().starts_with("[Request interrupted");
@@ -585,7 +793,20 @@ fn is_typed(text: &str) -> bool {
             && tag.chars().any(|c| c == '-' || c == '_' || c.is_ascii_lowercase())
             && rest.trim_start_matches('/')[tag.len()..].starts_with(['>', ' ', '\n'])
     });
-    !text.is_empty() && !tagged && !text.starts_with("[Request interrupted") && !text.starts_with("# AGENTS.md instructions")
+    let pasted = text.starts_with("<pasted_content");
+    !text.is_empty() && (pasted || !tagged) && !text.starts_with("[Request interrupted") && !text.starts_with("# AGENTS.md instructions")
+}
+
+/// What the person typed with the wrappers Claude Code puts around a paste taken off, the pasted words kept.
+fn unwrap_pasted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<pasted_content") {
+        out.push_str(&rest[..at]);
+        rest = rest[at..].find('>').map_or("", |end| &rest[at + end + 1..]);
+    }
+    out.push_str(rest);
+    out.replace("</pasted_content>", "").trim().to_string()
 }
 
 /// A slash command the person ran, as its transcript wraps it (`<command-name>/review</command-name>
@@ -606,8 +827,13 @@ fn command_of(text: &str) -> Option<String> {
 }
 
 /// A tool call where a message would be: `summary` is already one line.
-fn tool_message(at: &str, name: &str, summary: String, ok: Option<bool>) -> Message {
-    Message { role: Role::Assistant, text: String::new(), at: at.to_string(), tool: Some(Tool { name: name.to_string(), summary, ok }) }
+fn tool_message(at: &str, id: &str, name: &str, summary: String, ok: Option<bool>, about: Option<String>) -> Message {
+    Message {
+        role: Role::Assistant,
+        text: String::new(),
+        at: at.to_string(),
+        tool: Some(Tool { id: id.to_string(), name: name.to_string(), summary, ok, about }),
+    }
 }
 
 fn message(role: Role, text: &str, at: &str) -> Message {
@@ -693,7 +919,31 @@ struct ClaudeLine {
     is_sidechain: Option<bool>,
     is_compact_summary: Option<bool>,
     effort: Option<String>,
+    permission_mode: Option<String>,
     message: Option<ClaudeMessage>,
+    /// What a tool result says beside its text: the subagent or background job it started.
+    tool_use_result: Option<ToolUseResult>,
+    /// What Claude Code hands its agent beside a turn, such as a task notification that came in while a tool ran.
+    attachment: Option<ClaudeAttachment>,
+}
+
+/// An attachment's kind and the prompt it carries, its other fields skipped unread.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ClaudeAttachment {
+    #[serde(rename = "type")]
+    kind: String,
+    prompt: Value,
+}
+
+/// The telling fields of a tool's result record; its output is skipped unread.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct ToolUseResult {
+    agent_id: Option<String>,
+    background_task_id: Option<String>,
+    background_output_path: Option<String>,
+    is_async: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -719,8 +969,70 @@ struct ClaudeUsage {
 /// A content block, kept only where it says something: words, a tool call, or how one ended.
 enum Chunk {
     Text(String),
-    Call { id: String, name: String, summary: String },
-    Result { id: String, ok: bool },
+    Call {
+        id: String,
+        name: String,
+        summary: String,
+        about: Option<String>,
+        task: CallTask,
+    },
+    /// How a call ended, and the head of what it answered.
+    Result {
+        id: String,
+        ok: bool,
+        head: String,
+    },
+}
+
+/// What of a call's input says which task it starts: its description, the subagent type, whether it runs in the
+/// background.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct CallTask {
+    description: Option<String>,
+    subagent_type: Option<String>,
+    background: bool,
+}
+
+/// The most of a result's text kept: enough to read the id a background job answers with.
+const HEAD_CAP: usize = 200;
+
+/// The first `HEAD_CAP` characters of a string, or of the text blocks of a list, the rest left unread.
+struct Head(String);
+
+impl<'de> Deserialize<'de> for Head {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Head;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string or a list of content blocks")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Head, E> {
+                Ok(Head(s.chars().take(HEAD_CAP).collect()))
+            }
+            fn visit_unit<E>(self) -> Result<Head, E> {
+                Ok(Head(String::new()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Head, A::Error> {
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct TextBlock {
+                    text: Option<Head>,
+                }
+                let mut out = String::new();
+                while let Some(block) = seq.next_element::<TextBlock>()? {
+                    if out.chars().count() >= HEAD_CAP {
+                        continue;
+                    }
+                    if let Some(Head(t)) = block.text {
+                        out.push_str(&t);
+                    }
+                }
+                Ok(Head(out.chars().take(HEAD_CAP).collect()))
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// The telling fields of a tool call's input; the rest is skipped unread.
@@ -734,12 +1046,26 @@ struct ToolInput {
     url: Option<String>,
     description: Option<String>,
     prompt: Option<String>,
+    subagent_type: Option<String>,
+    run_in_background: Option<bool>,
 }
 
 impl ToolInput {
-    /// The first of its fields that says what the call did.
-    fn summary(self) -> Option<String> {
-        [self.command, self.file_path, self.path, self.pattern, self.url, self.description, self.prompt].into_iter().flatten().find(|s| !s.trim().is_empty())
+    /// The first of its fields that says what the call did, its description when that is not it already, and what
+    /// says which task it starts.
+    fn summary(self) -> (Option<String>, Option<String>, CallTask) {
+        let about = self.description.clone().filter(|d| !d.trim().is_empty());
+        let task = CallTask {
+            description: about.as_deref().map(tool_line),
+            subagent_type: self.subagent_type.filter(|t| !t.trim().is_empty()),
+            background: self.run_in_background == Some(true),
+        };
+        let summary = [self.command, self.file_path, self.path, self.pattern, self.url, self.description, self.prompt]
+            .into_iter()
+            .flatten()
+            .find(|s| !s.trim().is_empty());
+        let about = about.filter(|d| summary.as_ref() != Some(d)).map(|d| tool_line(&d));
+        (summary, about, task)
     }
 }
 
@@ -767,7 +1093,8 @@ fn chunks<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Chunk>, D::Error> {
                 }
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Block, A::Error> {
                     let (mut kind, mut text, mut name) = (None::<String>, None::<String>, None::<String>);
-                    let (mut id, mut used, mut error, mut summary) = (None::<String>, None::<String>, false, None::<String>);
+                    let (mut id, mut used, mut error, mut summary, mut about) = (None::<String>, None::<String>, false, None::<String>, None::<String>);
+                    let (mut task, mut head) = (CallTask::default(), None::<Head>);
                     while let Some(key) = map.next_key::<String>()? {
                         match key.as_str() {
                             "type" => kind = Some(map.next_value()?),
@@ -776,7 +1103,9 @@ fn chunks<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Chunk>, D::Error> {
                             "id" => id = map.next_value()?,
                             "tool_use_id" => used = map.next_value()?,
                             "is_error" => error = map.next_value::<Option<bool>>()?.unwrap_or(false),
-                            "input" => summary = map.next_value::<ToolInput>()?.summary(),
+                            "input" => (summary, about, task) = map.next_value::<ToolInput>()?.summary(),
+                            // A result's content is read only for its head: the rest is the tool's output.
+                            "content" if kind.as_deref() == Some("tool_result") || kind.is_none() => head = map.next_value::<Option<Head>>()?,
                             _ => {
                                 map.next_value::<IgnoredAny>()?;
                             }
@@ -788,8 +1117,10 @@ fn chunks<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Chunk>, D::Error> {
                             id: id.unwrap_or_default(),
                             name: name.unwrap_or_default(),
                             summary: summary.map(|s| tool_line(&s)).unwrap_or_default(),
+                            about,
+                            task,
                         }),
-                        Some("tool_result") => used.map(|id| Chunk::Result { id, ok: !error }),
+                        Some("tool_result") => used.map(|id| Chunk::Result { id, ok: !error, head: head.map(|h| h.0).unwrap_or_default() }),
                         _ => None,
                     }))
                 }
@@ -819,8 +1150,9 @@ fn chunks<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Chunk>, D::Error> {
     d.deserialize_any(Chunks)
 }
 
-fn read_claude(path: &Path, detail: Detail) -> Option<Transcript> {
-    let mut fold = ClaudeFold::new(detail);
+/// A Claude transcript read whole; a subagent's file is read with `child`, its sidechain lines kept.
+fn read_claude_in(path: &Path, detail: Detail, child: bool) -> Option<Transcript> {
+    let mut fold = ClaudeFold::new_in(detail, child);
     let mut lines = lines_of(path)?;
     while let Some(line) = lines.next() {
         fold.feed(line);
@@ -829,6 +1161,73 @@ fn read_claude(path: &Path, detail: Detail) -> Option<Transcript> {
     fold.t.title = title;
     fold.name();
     Some(fold.t)
+}
+
+/// What a task notification says: the task, how it ended, its words, and the file holding its output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notice {
+    pub id: String,
+    pub status: String,
+    pub summary: Option<String>,
+    pub output_file: Option<String>,
+}
+
+/// The notification Claude Code gives its agent when a task ends, as a user message starting `<task-notification>`;
+/// None for any other text.
+pub fn task_notification(text: &str) -> Option<Notice> {
+    let text = text.trim_start();
+    if !text.starts_with("<task-notification>") {
+        return None;
+    }
+    let inside = |tag: &str| -> Option<String> {
+        let open = format!("<{tag}>");
+        let from = text.find(&open)? + open.len();
+        let to = text[from..].find(&format!("</{tag}>"))? + from;
+        Some(text[from..to].trim().to_string())
+    };
+    let id = inside("task-id").filter(|id| !id.is_empty())?;
+    Some(Notice { id, status: inside("status").unwrap_or_default(), summary: inside("summary"), output_file: inside("output-file") })
+}
+
+/// The task a call starts, by the agent table: its kind and its name (what it is for, else the subagent's type, else
+/// the call's own line). None when the tool starts none, or a background tool was not asked to.
+pub fn call_task(
+    tasks: &Tasks,
+    tool: &str,
+    description: Option<&str>,
+    subagent_type: Option<&str>,
+    background: bool,
+    summary: &str,
+) -> Option<(TaskKind, String)> {
+    let named = |fallback: Option<&str>| description.filter(|d| !d.trim().is_empty()).or(fallback).unwrap_or(summary).trim().to_string();
+    let is = |list: &[String]| list.iter().any(|t| t == tool);
+    if is(&tasks.spawn) {
+        return Some((TaskKind::Subagent, named(subagent_type)));
+    }
+    if is(&tasks.workflow) {
+        return Some((TaskKind::Workflow, named(None)));
+    }
+    if background && is(&tasks.background) {
+        return Some((TaskKind::Background, named(None)));
+    }
+    None
+}
+
+/// The id a background job answers with ("Command running in background with ID: b7k2m9xq1."), when its text says.
+pub fn background_id(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let at = lower.find("in background with id:")? + "in background with id:".len();
+    let id: String = text[at..].trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// The file a background job says it writes to ("Output is being written to: /tmp/tasks/b7k2m9xq1.output."), when its
+/// text says.
+pub fn background_output(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let at = lower.find("output is being written to:")? + "output is being written to:".len();
+    let path = text[at..].split_whitespace().next()?.trim_end_matches('.');
+    path.starts_with('/').then(|| path.to_string())
 }
 
 /// A Claude transcript folded one line at a time, so a reader following it feeds only the lines added since.
@@ -843,10 +1242,14 @@ struct ClaudeFold {
     counted: Option<String>,
     /// Where each tool call landed in the messages, so its result can say whether it worked.
     calls: HashMap<String, usize>,
+    /// The tools that start a task, from the agent table.
+    tasks: Option<Tasks>,
+    /// A subagent's own file: its lines are sidechain ones, kept rather than skipped.
+    child: bool,
 }
 
 impl ClaudeFold {
-    fn new(detail: Detail) -> Self {
+    fn new_in(detail: Detail, child: bool) -> Self {
         ClaudeFold {
             t: Transcript::default(),
             detail,
@@ -857,7 +1260,57 @@ impl ClaudeFold {
             opening: None,
             counted: None,
             calls: HashMap::new(),
+            tasks: (detail == Detail::Tools).then(|| crate::agent::tasks_of(Transcripts::Claude)).flatten(),
+            child,
         }
+    }
+
+    /// Starts the task a call begins, when its tool is one of the table's.
+    fn call_started(&mut self, id: &str, name: &str, summary: &str, task: &CallTask, at: &str) {
+        let Some(table) = self.tasks.as_ref() else { return };
+        let Some((kind, title)) = call_task(table, name, task.description.as_deref(), task.subagent_type.as_deref(), task.background, summary) else { return };
+        self.t.tasks.push(Task {
+            id: id.to_string(),
+            kind,
+            name: title,
+            state: TaskState::Running,
+            started: at.to_string(),
+            ended: None,
+            tool_use_id: id.to_string(),
+            summary: None,
+            transcript: None,
+            output: None,
+        });
+    }
+
+    /// How a call's result moves its task: a subagent or job launched gets its id and stays running, anything else
+    /// is over.
+    fn call_ended(&mut self, id: &str, ok: bool, head: &str, result: Option<&ToolUseResult>, at: &str) {
+        let Some(task) = self.t.tasks.iter_mut().find(|t| t.tool_use_id == id) else { return };
+        let launched = match task.kind {
+            TaskKind::Background => result.and_then(|r| r.background_task_id.clone()).or_else(|| background_id(head)),
+            TaskKind::Subagent | TaskKind::Workflow => result.and_then(|r| r.agent_id.clone()).filter(|_| result.is_some_and(|r| r.is_async == Some(true))),
+        };
+        match launched {
+            Some(launched) => {
+                task.id = launched;
+                if task.kind == TaskKind::Background {
+                    task.output = result.and_then(|r| r.background_output_path.clone()).or_else(|| background_output(head)).map(PathBuf::from);
+                }
+            }
+            None => {
+                task.state = if ok { TaskState::Done } else { TaskState::Failed };
+                task.ended = Some(at.to_string());
+            }
+        }
+    }
+
+    /// A task notification the agent got: the task it names ends as it says.
+    fn notified(&mut self, notice: &Notice, at: &str) {
+        let Some(task) = self.t.tasks.iter_mut().find(|t| t.id == notice.id) else { return };
+        task.state = if notice.status == "completed" { TaskState::Done } else { TaskState::Failed };
+        task.ended = Some(at.to_string());
+        task.summary = notice.summary.clone().filter(|s| !s.trim().is_empty());
     }
 
     /// Lays what names the session on the transcript: the person's rename, the agent's title, the opening words.
@@ -870,13 +1323,36 @@ impl ClaudeFold {
 
     /// Its title: the name given to it, its summary, the agent's own, else the first thing typed. None before that.
     fn title(&self) -> Option<String> {
-        let prompt = self.prompt.clone()?;
-        Some(self.named.clone().or_else(|| self.summary.clone()).or_else(|| self.ai_title.clone()).unwrap_or(prompt))
+        let first = self.first()?;
+        Some(self.named.clone().or_else(|| self.summary.clone()).or_else(|| self.ai_title.clone()).unwrap_or(first))
+    }
+
+    /// What it opened with: the first thing typed, else a slash command the agent answered. None before that.
+    fn first(&self) -> Option<String> {
+        let answered = || self.t.messages.iter().any(|m| m.role == Role::Assistant);
+        self.prompt.clone().or_else(|| self.opening.clone().filter(|_| answered()))
     }
 
     fn feed(&mut self, line: &[u8]) {
+        // The system prompt the agent ran with says whether focus mode is on; the snapshot is read for nothing else.
+        if contains(line, b"\"type\":\"prompt_snapshot\"") {
+            self.t.focus = Some(contains(line, b"# Focus mode"));
+            return;
+        }
+        // `/focus` typed in its terminal says so at once, before the next request's snapshot.
+        if contains(line, b"\"subtype\":\"local_command\"") {
+            if contains(line, b"local-command-stdout>Focus view enabled") {
+                self.t.focus = Some(true);
+            } else if contains(line, b"local-command-stdout>Focus view disabled") {
+                self.t.focus = Some(false);
+            }
+            return;
+        }
         let Ok(line) = serde_json::from_slice::<ClaudeLine>(line) else { return };
         let t = &mut self.t;
+        if let Some(mode) = line.permission_mode.clone().filter(|m| !m.is_empty()) {
+            t.mode = Some(mode);
+        }
         let at = line.timestamp.filter(|t| !t.is_empty()).unwrap_or_default();
         if !at.is_empty() {
             if t.first.is_empty() {
@@ -901,66 +1377,74 @@ impl ClaudeFold {
             "summary" => self.summary = line.summary.or(self.summary.take()),
             "custom-title" => self.named = line.custom_title.or(self.named.take()),
             "ai-title" => self.ai_title = line.ai_title.or(self.ai_title.take()),
-            "user" | "assistant" if ![line.is_sidechain, line.is_compact_summary, line.is_meta].contains(&Some(true)) => {
+            // A task that ends while a tool runs is told as a queued command, never as a user message.
+            "attachment" if self.detail == Detail::Tools => {
+                let Some(a) = line.attachment.filter(|a| a.kind == "queued_command") else { return };
+                if let Some(notice) = a.prompt.as_str().and_then(task_notification) {
+                    self.notified(&notice, &at);
+                }
+            }
+            "user" | "assistant" if ![line.is_compact_summary, line.is_meta].contains(&Some(true)) && (self.child || line.is_sidechain != Some(true)) => {
                 let Some(m) = line.message else { return };
+                let result = line.tool_use_result;
                 let role = if line.kind == "user" { Role::User } else { Role::Assistant };
                 if role == Role::Assistant {
                     if let Some(model) = m.model.filter(|m| !m.is_empty() && !m.starts_with('<')) {
-                        t.model = Some(model);
+                        self.t.model = Some(model);
                     }
                     if let Some(effort) = line.effort.filter(|e| !e.is_empty()) {
-                        t.effort = Some(effort);
+                        self.t.effort = Some(effort);
                     }
                     if let Some(speed) = m.usage.as_ref().and_then(|u| u.speed.clone()).filter(|s| !s.is_empty()) {
-                        t.speed = Some(speed);
+                        self.t.speed = Some(speed);
                     }
                     // A reply streamed over several lines repeats its usage on each.
                     if let Some(u) = m.usage
                         && (m.id.is_none() || m.id != self.counted)
                     {
                         self.counted = m.id.clone();
-                        t.usage.input += u.input_tokens;
-                        t.usage.output += u.output_tokens;
-                        t.usage.cache_read += u.cache_read_input_tokens;
-                        t.usage.cache_write += u.cache_creation_input_tokens;
-                        t.usage.context = Some(u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens);
-                    }
-                }
-                if role == Role::Assistant
-                    && !m.content.is_empty()
-                    && self.prompt.is_none()
-                    && let Some(command) = self.opening.clone()
-                {
-                    self.prompt = Some(command.clone());
-                    if self.detail != Detail::Names {
-                        t.messages.push(message(Role::User, &format!("/{command}"), &at));
+                        self.t.usage.input += u.input_tokens;
+                        self.t.usage.output += u.output_tokens;
+                        self.t.usage.cache_read += u.cache_read_input_tokens;
+                        self.t.usage.cache_write += u.cache_creation_input_tokens;
+                        self.t.usage.context = Some(u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens);
                     }
                 }
                 for chunk in m.content {
                     match chunk {
                         Chunk::Text(text) => {
+                            if role == Role::User
+                                && self.detail == Detail::Tools
+                                && let Some(notice) = task_notification(&text)
+                            {
+                                self.notified(&notice, &at);
+                                continue;
+                            }
                             if role == Role::User && !is_typed(&text) {
                                 if self.opening.is_none() {
                                     self.opening = command_of(&text);
                                 }
                                 continue;
                             }
+                            let text = if role == Role::User { unwrap_pasted(&text) } else { text };
                             if role == Role::User && self.prompt.is_none() {
                                 self.prompt = Some(text.clone());
                                 self.opening.get_or_insert_with(|| text.clone());
                             }
                             if self.detail != Detail::Names {
-                                t.messages.push(message(role, &text, &at));
+                                self.t.messages.push(message(role, &text, &at));
                             }
                         }
-                        Chunk::Call { id, name, summary } if self.detail == Detail::Tools => {
-                            self.calls.insert(id, t.messages.len());
-                            t.messages.push(tool_message(&at, &name, summary, None));
+                        Chunk::Call { id, name, summary, about, task } if self.detail == Detail::Tools => {
+                            self.calls.insert(id.clone(), self.t.messages.len());
+                            self.t.messages.push(tool_message(&at, &id, &name, summary.clone(), None, about));
+                            self.call_started(&id, &name, &summary, &task, &at);
                         }
-                        Chunk::Result { id, ok } if self.detail == Detail::Tools => {
-                            if let Some(tool) = self.calls.get(&id).and_then(|i| t.messages.get_mut(*i)).and_then(|m| m.tool.as_mut()) {
+                        Chunk::Result { id, ok, head } if self.detail == Detail::Tools => {
+                            if let Some(tool) = self.calls.get(&id).and_then(|i| self.t.messages.get_mut(*i)).and_then(|m| m.tool.as_mut()) {
                                 tool.ok = Some(ok);
                             }
+                            self.call_ended(&id, ok, &head, result.as_ref(), &at);
                         }
                         _ => {}
                     }
@@ -985,11 +1469,27 @@ pub struct Follow {
     fold: Option<ClaudeFold>,
     /// Any other format's transcript, as last read whole.
     read: Option<Transcript>,
+    /// A subagent's file, read as `read_subagent` reads it.
+    child: bool,
 }
 
 impl Follow {
     pub fn new(kind: Transcripts, path: &Path, detail: Detail) -> Self {
-        Follow { kind, path: path.to_path_buf(), detail, stamp: None, ident: None, offset: 0, fold: None, read: None }
+        Follow { kind, path: path.to_path_buf(), detail, stamp: None, ident: None, offset: 0, fold: None, read: None, child: false }
+    }
+
+    /// Follows a subagent's own transcript, which `new` would read as empty.
+    pub fn subagent(kind: Transcripts, path: &Path, detail: Detail) -> Self {
+        Follow { child: true, ..Follow::new(kind, path, detail) }
+    }
+
+    /// About how much the transcript it holds weighs in memory: its words and its calls' summaries.
+    pub fn bytes(&self) -> usize {
+        let held = match self.kind {
+            Transcripts::Claude => self.fold.as_ref().map(|f| &f.t),
+            _ => self.read.as_ref(),
+        };
+        held.map_or(0, |t| t.messages.iter().map(|m| m.text.len() + m.tool.as_ref().map_or(0, |c| c.summary.len())).sum())
     }
 
     /// The transcript as the file now holds it, as `read_detail` gives it; None when it cannot be read or holds
@@ -997,7 +1497,10 @@ impl Follow {
     pub fn read(&mut self) -> Option<&Transcript> {
         let meta = std::fs::metadata(&self.path).ok()?;
         let now = stamp(&meta);
+        #[cfg(unix)]
         let ident = identity(&meta);
+        #[cfg(windows)]
+        let ident = crate::platform::file_identity(&self.path);
         if self.ident != ident {
             (self.ident, self.stamp) = (ident, None);
         }
@@ -1005,7 +1508,7 @@ impl Follow {
             self.update(now)?;
         }
         match self.kind {
-            Transcripts::Claude => self.fold.as_ref().filter(|f| f.prompt.is_some() && !f.t.id.is_empty()).map(|f| &f.t),
+            Transcripts::Claude => self.fold.as_ref().filter(|f| f.first().is_some() && !f.t.id.is_empty()).map(|f| &f.t),
             _ => self.read.as_ref(),
         }
     }
@@ -1015,12 +1518,12 @@ impl Follow {
         let grown = self.stamp.is_some_and(|(len, _)| now.0 >= len);
         self.stamp = None;
         if self.kind != Transcripts::Claude {
-            self.read = read_detail(self.kind, &self.path, self.detail);
+            self.read = read_in(self.kind, &self.path, self.detail, self.child);
             self.stamp = Some(now);
             return Some(());
         }
         if !grown || self.fold.is_none() {
-            (self.offset, self.fold) = (0, Some(ClaudeFold::new(self.detail)));
+            (self.offset, self.fold) = (0, Some(ClaudeFold::new_in(self.detail, self.child)));
         }
         let fold = self.fold.as_mut()?;
         self.offset = feed_from(&self.path, self.offset, fold)?;
@@ -1039,6 +1542,7 @@ impl Follow {
 }
 
 /// A file's device and inode, where the system has them.
+#[cfg(unix)]
 fn identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     #[cfg(unix)]
     {
@@ -1084,6 +1588,85 @@ fn feed_from(path: &Path, offset: u64, fold: &mut ClaudeFold) -> Option<u64> {
     }
 }
 
+/// A subagent's transcript found beside its parent's: the id in its name, and its file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub id: String,
+    pub path: PathBuf,
+}
+
+/// The subagent transcripts a session's agent wrote beside it: Claude Code's `<session>/subagents/agent-<id>.jsonl`
+/// (listed again only when that folder changed), Codex's rollouts spawned in the parent's folder.
+pub fn subagents_of(kind: Transcripts, path: &Path, parent: &Transcript) -> Vec<Found> {
+    match kind {
+        Transcripts::Claude => {
+            let Some(stem) = path.file_stem().map(|s| s.to_os_string()) else { return Vec::new() };
+            let dir = path.with_file_name(stem).join("subagents");
+            type Listed = HashMap<PathBuf, (Stamp, Vec<Found>)>;
+            static LISTED: Mutex<Option<Listed>> = Mutex::new(None);
+            let Ok(meta) = std::fs::metadata(&dir) else { return Vec::new() };
+            let now = stamp(&meta);
+            let mut listed = LISTED.lock().unwrap_or_else(|e| e.into_inner());
+            let listed = listed.get_or_insert_with(HashMap::new);
+            if let Some((at, found)) = listed.get(&dir)
+                && *at == now
+            {
+                return found.clone();
+            }
+            let found: Vec<Found> = children(&dir)
+                .into_iter()
+                .filter_map(|p| {
+                    let name = p.file_name()?.to_str()?;
+                    let id = name.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+                    (!id.is_empty() && p.is_file()).then(|| Found { id: id.to_string(), path: p.clone() })
+                })
+                .collect();
+            if listed.len() > 256 {
+                listed.clear();
+            }
+            listed.insert(dir, (now, found.clone()));
+            found
+        }
+        Transcripts::Codex => {
+            let Some(root) = root(kind) else { return Vec::new() };
+            let since = chrono::DateTime::parse_from_rfc3339(&parent.first).map(|t| t.timestamp_millis().max(0) as u64).unwrap_or(0);
+            let here = canonical(&parent.cwd);
+            let mut found: Vec<(u64, Found)> = codex_days(&root, since)
+                .iter()
+                .flat_map(|d| children(d))
+                .filter(|p| is_rollout(p) && *p != path)
+                .filter_map(|p| {
+                    let meta = codex_meta(&p)?;
+                    let spawned = codex_subagent(&meta) && canonical(meta["cwd"].as_str().unwrap_or_default()) == here;
+                    let id = id_of(kind, &p)?;
+                    spawned.then(|| (modified_ms(&p), Found { id, path: p.clone() }))
+                })
+                .collect();
+            found.sort_by_key(|(at, _)| *at);
+            found.into_iter().map(|(_, f)| f).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Lays the files found on the subagent tasks: by the id a result named, else in order, the first task without a
+/// file getting the first file no task claims.
+pub fn match_subagents(tasks: &mut [Task], found: &[Found]) {
+    let subagents = |t: &Task| t.kind == TaskKind::Subagent;
+    for task in tasks.iter_mut().filter(|t| subagents(t) && t.transcript.is_none()) {
+        if let Some(f) = found.iter().find(|f| f.id == task.id) {
+            task.transcript = Some(f.path.clone());
+        }
+    }
+    let mut free: Vec<&Found> = found.iter().filter(|f| !tasks.iter().any(|t| t.transcript.as_deref() == Some(f.path.as_path()))).collect();
+    for task in tasks.iter_mut().filter(|t| subagents(t) && t.transcript.is_none()) {
+        if free.is_empty() {
+            break;
+        }
+        task.transcript = Some(free.remove(0).path.clone());
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Codex: $CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl, a record per line ({timestamp, type, payload});
 // thread names in $CODEX_HOME/session_index.jsonl
@@ -1106,10 +1689,12 @@ fn codex_usage(info: &Value) -> Option<Usage> {
     })
 }
 
-fn read_codex(path: &Path, detail: Detail) -> Option<Transcript> {
+/// A rollout read whole; one Codex spawned itself is read only with `child`.
+fn read_codex_in(path: &Path, detail: Detail, child: bool) -> Option<Transcript> {
     let mut t = Transcript::default();
     let mut prompt: Option<String> = None;
     let mut window = None;
+    let tasks = (detail == Detail::Tools).then(|| crate::agent::tasks_of(Transcripts::Codex)).flatten();
     let mut lines = lines_of(path)?;
     let mut first_line = true;
     while let Some(raw) = lines.next() {
@@ -1118,6 +1703,7 @@ fn read_codex(path: &Path, detail: Detail) -> Option<Transcript> {
         let mut names: Vec<&[u8]> = vec![&b"\"type\":\"message\""[..], b"token_count", b"turn_context", b"task_started", b"session_meta"];
         if detail == Detail::Tools {
             names.push(b"function_call");
+            names.push(b"function_call_output");
         }
         let wanted = first || names.iter().any(|n| contains(raw, n));
         if !wanted {
@@ -1139,7 +1725,7 @@ fn read_codex(path: &Path, detail: Detail) -> Option<Transcript> {
         }
         match (kind, p["type"].as_str().unwrap_or_default()) {
             ("session_meta", _) => {
-                if codex_subagent(p) {
+                if codex_subagent(p) && !child {
                     return None;
                 }
                 t.id = p["id"].as_str().unwrap_or_default().to_string();
@@ -1156,6 +1742,7 @@ fn read_codex(path: &Path, detail: Detail) -> Option<Transcript> {
                 if let Some(e) = p["effort"].as_str().filter(|e| !e.is_empty()) {
                     t.effort = Some(e.to_string());
                 }
+                t.mode = codex_mode(p).or(t.mode.take());
             }
             ("event_msg", "task_started") => window = p["model_context_window"].as_u64().or(window),
             ("event_msg", "token_count") => {
@@ -1164,7 +1751,31 @@ fn read_codex(path: &Path, detail: Detail) -> Option<Transcript> {
                 }
             }
             ("response_item", "function_call") if detail == Detail::Tools => {
-                t.messages.extend(json_call(p).as_ref().and_then(|c| chunk_message(c, &at)));
+                let call = json_call(p);
+                t.messages.extend(call.as_ref().and_then(|c| chunk_message(c, &at)));
+                if let (Some(table), Some(Chunk::Call { id, name, summary, task, .. })) = (tasks.as_ref(), call.as_ref())
+                    && let Some((kind, title)) = call_task(table, name, task.description.as_deref(), task.subagent_type.as_deref(), task.background, summary)
+                {
+                    t.tasks.push(Task {
+                        id: id.clone(),
+                        kind,
+                        name: title,
+                        state: TaskState::Running,
+                        started: at.clone(),
+                        ended: None,
+                        tool_use_id: id.clone(),
+                        summary: None,
+                        transcript: None,
+                        output: None,
+                    });
+                }
+            }
+            ("response_item", "function_call_output") if detail == Detail::Tools => {
+                let id = p["call_id"].as_str().unwrap_or_default();
+                if let Some(task) = t.tasks.iter_mut().find(|task| task.tool_use_id == id) {
+                    task.state = TaskState::Done;
+                    task.ended = Some(at.clone());
+                }
             }
             ("response_item", "message") => {
                 let role = match p["role"].as_str() {
@@ -1199,6 +1810,21 @@ fn read_codex(path: &Path, detail: Detail) -> Option<Transcript> {
     Some(t)
 }
 
+/// A Codex turn's approval and sandbox policies as the permission mode Claude Code would name them.
+fn codex_mode(p: &Value) -> Option<String> {
+    if p["collaboration_mode"]["mode"] == "plan" {
+        return Some("plan".into());
+    }
+    let full = p["sandbox_policy"]["type"] == "danger-full-access";
+    let mode = match p["approval_policy"].as_str()? {
+        "never" if full => "bypassPermissions",
+        "never" => "dontAsk",
+        _ if p["approvals_reviewer"] == "auto_review" => "auto",
+        _ => "default",
+    };
+    Some(mode.into())
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // pi and oh-my-pi: <agent dir>/sessions/<folder of the cwd>/<time>_<session>.jsonl, a header then one entry per line
 // (badlogic/pi-mono `session-manager.ts`). Entries form a tree; every branch's messages are read.
@@ -1227,7 +1853,18 @@ fn json_chunks(content: &Value, detail: Detail) -> Vec<Chunk> {
 fn json_call(v: &Value) -> Option<Chunk> {
     let name = ["name", "toolName", "tool"].iter().find_map(|k| v[*k].as_str()).filter(|n| !n.is_empty())?;
     let args = ["input", "arguments", "args", "parameters"].iter().map(|k| &v[*k]).find(|a| !a.is_null());
-    Some(Chunk::Call { id: String::new(), name: name.to_string(), summary: args.map(arg_line).unwrap_or_default() })
+    let summary = args.map(arg_line).unwrap_or_default();
+    let parsed = args.and_then(|a| a.as_str()).and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let args = parsed.as_ref().or(args);
+    let description = args.and_then(|a| a["description"].as_str()).map(tool_line).filter(|d| !d.is_empty());
+    let about = description.clone().filter(|d| *d != summary);
+    let id = ["call_id", "id", "toolCallId"].iter().find_map(|k| v[*k].as_str()).unwrap_or_default().to_string();
+    let task = CallTask {
+        description,
+        subagent_type: args.and_then(|a| a["subagent_type"].as_str().or(a["agent_type"].as_str())).map(str::to_string),
+        background: args.is_some_and(|a| a["run_in_background"] == true),
+    };
+    Some(Chunk::Call { id, name: name.to_string(), summary, about, task })
 }
 
 /// The telling field of a call's arguments, on one line; arguments written as a JSON string are read first.
@@ -1252,7 +1889,7 @@ pub fn arg_line(args: &Value) -> String {
 /// A chunk as a message, when it is a call.
 fn chunk_message(chunk: &Chunk, at: &str) -> Option<Message> {
     match chunk {
-        Chunk::Call { name, summary, .. } => Some(tool_message(at, name, summary.clone(), None)),
+        Chunk::Call { id, name, summary, about, .. } => Some(tool_message(at, id, name, summary.clone(), None, about.clone())),
         _ => None,
     }
 }
@@ -1478,61 +2115,11 @@ fn read_copilot(path: &Path, detail: Detail) -> Option<Transcript> {
 // (google-gemini/gemini-cli `chatRecordingService.ts`, `chatRecordingTypes.ts`)
 
 /// The project folder Gemini CLI keeps in `<project>/.project_root`, beside the session's `chats`.
-fn gemini_root(path: &Path) -> Option<String> {
-    let project = path.parent()?.parent()?;
-    let text = std::fs::read_to_string(project.join(".project_root")).ok()?;
-    let cwd = text.trim();
-    (!cwd.is_empty()).then(|| cwd.to_string())
-}
-
-/// A message's words: its content when a string, else its text parts.
-fn gemini_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
-        _ => String::new(),
-    }
-}
-
-/// What the person typed: never a command (`/…`, `?`) or the context the CLI adds itself (gemini-cli `sessionUtils.ts`).
-fn gemini_typed(text: &str) -> bool {
-    let t = text.trim_start();
-    is_typed(t) && !t.starts_with(['/', '?']) && !t.starts_with("<session_context>") && !t.starts_with("<hook_context>")
-}
-
-/// Applies the mutable content and tool results of one Gemini message patch.
-fn gemini_patch(kept: &mut HashMap<String, Value>, patch: &Value) {
-    let Some(message) = patch["id"].as_str().and_then(|id| kept.get_mut(id)) else { return };
-    if let Some(content) = patch.get("content") {
-        message["content"] = content.clone();
-    }
-    for update in patch["toolCalls"].as_array().into_iter().flatten() {
-        if let Some(result) = update.get("result")
-            && let Some(call) = message["toolCalls"].as_array_mut().and_then(|calls| calls.iter_mut().find(|c| c["id"] == update["id"]))
-        {
-            call["result"] = result.clone();
-        }
-    }
-}
-
-/// Replaces the message checkpoint while preserving the order and latest version of each id.
-fn gemini_checkpoint(order: &mut Vec<String>, kept: &mut HashMap<String, Value>, messages: &[Value]) {
-    order.clear();
-    kept.clear();
-    for message in messages {
-        if let Some(id) = message["id"].as_str() {
-            if !kept.contains_key(id) {
-                order.push(id.to_string());
-            }
-            kept.insert(id.to_string(), message.clone());
-        }
-    }
-}
-
-fn read_gemini(path: &Path, detail: Detail) -> Option<Transcript> {
-    let mut t = Transcript { cwd: gemini_root(path).unwrap_or_default(), ..Transcript::default() };
+/// A Gemini session as last written: each message once, at its first place, with `$set` checkpoints, `$patch` updates
+/// and `$rewindTo` replayed; then the summary and the session id the file states.
+fn gemini_replay(path: &Path) -> Option<(Vec<Value>, Option<String>, String)> {
     let mut summary: Option<String> = None;
-    // Each message once, at its first place, as last written.
+    let mut id_of_session = String::new();
     let mut order: Vec<String> = Vec::new();
     let mut kept: HashMap<String, Value> = HashMap::new();
     let mut lines = lines_of(path)?;
@@ -1576,8 +2163,8 @@ fn read_gemini(path: &Path, detail: Detail) -> Option<Transcript> {
             continue;
         }
         let Some(id) = v["id"].as_str().map(str::to_string) else {
-            if t.id.is_empty() {
-                t.id = v["sessionId"].as_str().unwrap_or_default().to_string();
+            if id_of_session.is_empty() {
+                id_of_session = v["sessionId"].as_str().unwrap_or_default().to_string();
             }
             summary = v["summary"].as_str().map(str::to_string).or(summary);
             if let Some(messages) = v["messages"].as_array() {
@@ -1590,8 +2177,68 @@ fn read_gemini(path: &Path, detail: Detail) -> Option<Transcript> {
         }
         kept.insert(id, v);
     }
+    let messages = order.iter().filter_map(|id| kept.remove(id)).collect();
+    Some((messages, summary, id_of_session))
+}
+
+fn gemini_root(path: &Path) -> Option<String> {
+    let project = path.parent()?.parent()?;
+    let text = std::fs::read_to_string(project.join(".project_root")).ok()?;
+    let cwd = text.trim();
+    (!cwd.is_empty()).then(|| cwd.to_string())
+}
+
+/// A message's words: its content when a string, else its text parts.
+fn gemini_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// What the person typed: never a command (`/…`, `?`) or the context the CLI adds itself (gemini-cli `sessionUtils.ts`).
+fn gemini_typed(text: &str) -> bool {
+    let t = text.trim_start();
+    is_typed(t) && !t.starts_with(['/', '?']) && !t.starts_with("<session_context>") && !t.starts_with("<hook_context>")
+}
+
+/// Applies the mutable content and tool results of one Gemini message patch.
+fn gemini_patch(kept: &mut HashMap<String, Value>, patch: &Value) {
+    let Some(message) = patch["id"].as_str().and_then(|id| kept.get_mut(id)) else { return };
+    if let Some(content) = patch.get("content") {
+        message["content"] = content.clone();
+    }
+    for update in patch["toolCalls"].as_array().into_iter().flatten() {
+        let Some(call) = message["toolCalls"].as_array_mut().and_then(|calls| calls.iter_mut().find(|c| c["id"] == update["id"])) else { continue };
+        for field in ["result", "status"] {
+            if let Some(value) = update.get(field) {
+                call[field] = value.clone();
+            }
+        }
+    }
+}
+
+/// Replaces the message checkpoint while preserving the order and latest version of each id.
+fn gemini_checkpoint(order: &mut Vec<String>, kept: &mut HashMap<String, Value>, messages: &[Value]) {
+    order.clear();
+    kept.clear();
+    for message in messages {
+        if let Some(id) = message["id"].as_str() {
+            if !kept.contains_key(id) {
+                order.push(id.to_string());
+            }
+            kept.insert(id.to_string(), message.clone());
+        }
+    }
+}
+
+fn read_gemini(path: &Path, detail: Detail) -> Option<Transcript> {
+    let mut t = Transcript { cwd: gemini_root(path).unwrap_or_default(), ..Transcript::default() };
+    let (messages, summary, id) = gemini_replay(path)?;
+    t.id = id;
     let mut prompt: Option<String> = None;
-    for v in order.iter().filter_map(|id| kept.get(id)) {
+    for v in &messages {
         let at = v["timestamp"].as_str().unwrap_or_default().to_string();
         if !at.is_empty() {
             if t.first.is_empty() {
@@ -1630,7 +2277,7 @@ fn read_gemini(path: &Path, detail: Detail) -> Option<Transcript> {
                             _ => None,
                         };
                         let name = call["displayName"].as_str().or(call["name"].as_str()).unwrap_or("tool");
-                        t.messages.push(tool_message(&at, name, summary, ok));
+                        t.messages.push(tool_message(&at, call["id"].as_str().unwrap_or_default(), name, summary, ok, None));
                     }
                 }
             }
@@ -1670,7 +2317,7 @@ mod tests {
     }
 
     fn write(dir: &Path, rel: &str, lines: &[Value]) -> PathBuf {
-        let path = dir.join(rel);
+        let path = rel.split('/').fold(dir.to_path_buf(), |path, part| path.join(part));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
         path
@@ -1687,6 +2334,110 @@ mod tests {
         assert!(!is_typed("</image>"));
         assert!(!is_typed("# AGENTS.md instructions for /r/api"));
         assert!(!is_typed("[Request interrupted by user]"));
+    }
+
+    #[test]
+    fn a_pending_call_is_read_off_the_transcript_end_until_its_result_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = json!({"type": "assistant", "timestamp": "2026-11-03T10:00:06Z", "message": {"id": "m1", "content": [{"type": "text", "text": "The plan is written."}, {"type": "tool_use", "id": "t1", "name": "ExitPlanMode", "input": {"plan": "# Daily quota\n\n1. Add the column"}}]}});
+        let path = write(
+            dir.path(),
+            "-r-api/c-pending.jsonl",
+            &[json!({"type": "user", "cwd": "/r/api", "sessionId": "c-pending", "message": {"role": "user", "content": "Plan the quota"}}), plan.clone()],
+        );
+        assert_eq!(pending_input(Transcripts::Claude, &path, "ExitPlanMode"), Some(json!({"plan": "# Daily quota\n\n1. Add the column"})));
+        assert_eq!(pending_input(Transcripts::Claude, &path, "Bash"), None, "another tool's call is not pending");
+        assert_eq!(pending_input(Transcripts::Codex, &path, "ExitPlanMode"), None, "only a format that writes the call before asking");
+        // Answered: its result follows, and nothing is pending any more.
+        let answered = json!({"type": "user", "timestamp": "2026-11-03T10:00:07Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "approved"}]}});
+        let done = write(dir.path(), "-r-api/c-done.jsonl", &[plan.clone(), answered]);
+        assert_eq!(pending_input(Transcripts::Claude, &done, "ExitPlanMode"), None);
+        // A sidechain's call is not the agent's own.
+        let aside = json!({"type": "assistant", "isSidechain": true, "message": {"id": "m2", "content": [{"type": "tool_use", "id": "t2", "name": "ExitPlanMode", "input": {"plan": "not mine"}}]}});
+        let main = write(dir.path(), "-r-api/c-aside.jsonl", &[plan.clone(), aside]);
+        assert_eq!(pending_input(Transcripts::Claude, &main, "ExitPlanMode"), Some(json!({"plan": "# Daily quota\n\n1. Add the column"})));
+        // Two calls open at once: the prompt on the screen could be about either, so neither is the one.
+        let two = json!({"type": "assistant", "message": {"id": "m3", "content": [{"type": "tool_use", "id": "t3", "name": "Bash", "input": {"command": "ls"}}, {"type": "tool_use", "id": "t4", "name": "ExitPlanMode", "input": {"plan": "x"}}]}});
+        let both = write(dir.path(), "-r-api/c-two.jsonl", &[plan.clone(), two]);
+        assert_eq!(pending_input(Transcripts::Claude, &both, "ExitPlanMode"), None);
+        assert_eq!(plan_of_claude(&main), Some("# Daily quota\n\n1. Add the column".into()));
+        assert_eq!(plan_of_claude(&both), None);
+    }
+
+    fn plan_of_claude(path: &Path) -> Option<String> {
+        plan(Plan::Argument { tool: "ExitPlanMode", arg: "plan" }, Transcripts::Claude, path)
+    }
+
+    #[test]
+    fn qwens_pending_plan_call_is_read_until_its_response_lands() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = json!({"type": "assistant", "sessionId": "q-2", "message": {"role": "model", "parts": [{"text": "Here is the plan."}, {"functionCall": {"id": "f1", "name": "exit_plan_mode", "args": {"plan": "## Steps\n\n1. Add the column"}}}]}});
+        let open = write(
+            dir.path(),
+            "-r-api/chats/q-2.jsonl",
+            &[json!({"type": "user", "sessionId": "q-2", "message": {"role": "user", "parts": [{"text": "Plan it"}]}}), call.clone()],
+        );
+        let plan_call = Plan::Argument { tool: "exit_plan_mode", arg: "plan" };
+        assert_eq!(plan(plan_call, Transcripts::Qwen, &open), Some("## Steps\n\n1. Add the column".into()));
+        assert_eq!(pending_input(Transcripts::Qwen, &open, "write_file"), None);
+        let reply = json!({"type": "user", "sessionId": "q-2", "message": {"role": "user", "parts": [{"functionResponse": {"id": "f1", "name": "exit_plan_mode", "response": {"output": "approved"}}}]}});
+        let done = write(dir.path(), "-r-api/chats/q-2-done.jsonl", &[call.clone(), reply]);
+        assert_eq!(plan(plan_call, Transcripts::Qwen, &done), None);
+        // Parts without ids answer by name.
+        let unnamed =
+            json!({"type": "assistant", "message": {"role": "model", "parts": [{"functionCall": {"name": "exit_plan_mode", "args": {"plan": "p"}}}]}});
+        let by_name = json!({"type": "user", "message": {"role": "user", "parts": [{"functionResponse": {"name": "exit_plan_mode", "response": {}}}]}});
+        let named = write(dir.path(), "-r-api/chats/q-3.jsonl", &[unnamed.clone(), by_name]);
+        assert_eq!(plan(plan_call, Transcripts::Qwen, &named), None);
+        let still = write(dir.path(), "-r-api/chats/q-4.jsonl", &[unnamed]);
+        assert_eq!(plan(plan_call, Transcripts::Qwen, &still), Some("p".into()));
+    }
+
+    #[test]
+    fn geminis_pending_plan_call_names_the_plan_file_which_is_read_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let plans = dir.path().join("plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        let file = plans.join("daily-quota.md");
+        std::fs::write(&file, "# Daily quota\n\n1. Add the column\n").unwrap();
+        let path = dir.path().join("session-2026-11-03T10-00-9d2e0000.jsonl");
+        let asking = json!({"id": "m2", "type": "gemini", "content": "The plan is ready.", "toolCalls": [{"id": "c1", "name": "exit_plan_mode", "displayName": "Exit Plan Mode", "args": {"plan_path": file.to_string_lossy()}, "status": "awaiting_approval"}]});
+        std::fs::write(
+            &path,
+            lines(&[json!({"sessionId": "9d2e0000", "projectHash": "ab12"}), json!({"id": "m1", "type": "user", "content": "Plan the quota"}), asking.clone()]),
+        )
+        .unwrap();
+        let plan_file = Plan::File { tool: "exit_plan_mode", arg: "plan_path" };
+        assert_eq!(plan(plan_file, Transcripts::Gemini, &path), Some("# Daily quota\n\n1. Add the column\n".into()));
+        // Approved: the call's status lands through a patch, and the plan is no longer asked about.
+        std::fs::write(
+            &path,
+            lines(&[
+                json!({"id": "m1", "type": "user", "content": "Plan the quota"}),
+                asking.clone(),
+                json!({"$patch": {"id": "m2", "toolCalls": [{"id": "c1", "status": "success", "result": "ok"}]}}),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(plan(plan_file, Transcripts::Gemini, &path), None);
+        // A file it names that is not there is no plan.
+        let gone = json!({"id": "m2", "type": "gemini", "content": "", "toolCalls": [{"id": "c2", "name": "exit_plan_mode", "args": {"plan_path": plans.join("missing.md").to_string_lossy()}}]});
+        std::fs::write(&path, lines(&[gone])).unwrap();
+        assert_eq!(plan(plan_file, Transcripts::Gemini, &path), None);
+    }
+
+    #[test]
+    fn codexs_plan_is_its_last_message_in_plan_mode_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let turn = |mode: Value| json!({"timestamp": "2026-11-03T10:00:00.400Z", "type": "turn_context", "payload": {"cwd": "/r/api", "model": "gpt-acme-1", "collaboration_mode": mode}});
+        let said = json!({"timestamp": "2026-11-03T10:01:00.000Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": "final_answer", "content": [{"type": "output_text", "text": "## Plan\n\n1. Add the column"}]}});
+        let planning = write(dir.path(), "sessions/2026/11/03/rollout-plan.jsonl", &[turn(json!({"mode": "plan"})), said.clone()]);
+        assert_eq!(plan(Plan::LastMessage, Transcripts::Codex, &planning), Some("## Plan\n\n1. Add the column".into()));
+        let coding = write(dir.path(), "sessions/2026/11/03/rollout-code.jsonl", &[turn(json!({"mode": "default"})), said.clone()]);
+        assert_eq!(plan(Plan::LastMessage, Transcripts::Codex, &coding), None, "a message in another mode is no plan");
+        let unsaid = write(dir.path(), "sessions/2026/11/03/rollout-quiet.jsonl", &[turn(json!({"mode": "plan"}))]);
+        assert_eq!(plan(Plan::LastMessage, Transcripts::Codex, &unsaid), None);
+        assert_eq!(plan(Plan::LastMessage, Transcripts::Claude, &planning), None, "only a format whose plan mode is written down");
     }
 
     #[test]
@@ -1732,6 +2483,199 @@ mod tests {
             "the call sits where it was made, and its result says it failed"
         );
         assert_eq!(told.text(4096), t.text(4096), "a call is not words");
+    }
+
+    /// A parent's turn that spawns a subagent (launched async, its result naming the agent), runs a job in the
+    /// background, and gets both notifications.
+    fn claude_task_lines() -> Vec<Value> {
+        let call = |at: &str, id: &str, name: &str, input: Value| json!({"type": "assistant", "timestamp": at, "message": {"id": id, "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}});
+        vec![
+            json!({"type": "user", "cwd": "/r/api", "sessionId": "c-9", "timestamp": "2026-11-03T10:00:00Z", "message": {"role": "user", "content": "Find the slow quota test and run the suite meanwhile"}}),
+            call(
+                "2026-11-03T10:00:05Z",
+                "toolu_agent",
+                "Agent",
+                json!({"description": "Find the slow test", "subagent_type": "Explore", "prompt": "Find the slowest test under test/quotas"}),
+            ),
+            json!({"type": "user", "timestamp": "2026-11-03T10:00:06Z", "message": {"role": "user", "content": [{"tool_use_id": "toolu_agent", "type": "tool_result", "content": [{"type": "text", "text": "Async agent launched successfully.\nagentId: a1f2e3d4 (internal ID)"}]}]},
+                   "toolUseResult": {"isAsync": true, "status": "async_launched", "agentId": "a1f2e3d4", "description": "Find the slow test", "outputFile": "/tmp/tasks/a1f2e3d4.output"}}),
+            call(
+                "2026-11-03T10:00:07Z",
+                "toolu_bash",
+                "Bash",
+                json!({"command": "mix test test/quotas", "description": "Run the quota tests", "run_in_background": true}),
+            ),
+            json!({"type": "user", "timestamp": "2026-11-03T10:00:08Z", "message": {"role": "user", "content": [{"tool_use_id": "toolu_bash", "type": "tool_result", "content": "Command running in background with ID: b7k2m9xq1. Output is being written to: /tmp/tasks/b7k2m9xq1.output.", "is_error": false}]},
+                   "toolUseResult": {"stdout": "", "stderr": "", "interrupted": false, "backgroundTaskId": "b7k2m9xq1"}}),
+            call("2026-11-03T10:00:09Z", "toolu_ls", "Bash", json!({"command": "ls test/quotas"})),
+            json!({"type": "user", "timestamp": "2026-11-03T10:00:10Z", "message": {"role": "user", "content": [{"tool_use_id": "toolu_ls", "type": "tool_result", "content": "daily_test.exs", "is_error": false}]}}),
+            json!({"type": "assistant", "timestamp": "2026-11-03T10:00:11Z", "message": {"id": "m3", "content": [{"type": "text", "text": "Both run in the background; I will report when they finish."}]}}),
+            json!({"type": "user", "timestamp": "2026-11-03T10:02:00Z", "message": {"role": "user", "content": "<task-notification>\n<task-id>a1f2e3d4</task-id>\n<status>completed</status>\n<summary>The slowest test is daily_test.exs:41, at 3.2 s.</summary>\n<output-file>/tmp/tasks/a1f2e3d4.output</output-file>\n</task-notification>"}}),
+            json!({"type": "attachment", "timestamp": "2026-11-03T10:02:30Z", "attachment": {"type": "queued_command", "commandMode": "task-notification", "prompt": "<task-notification>\n<task-id>b7k2m9xq1</task-id>\n<status>failed</status>\n<summary>Background command \"Run the quota tests\" failed (exit code 1)</summary>\n</task-notification>"}}),
+        ]
+    }
+
+    #[test]
+    fn a_claude_transcript_lists_the_subagents_and_background_jobs_its_turns_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lines = claude_task_lines();
+        let path = write(dir.path(), "-r-api/c-9.jsonl", &lines[..8]);
+        let t = read_detail(Transcripts::Claude, &path, Detail::Tools).unwrap();
+        fn shown(t: &Transcript) -> Vec<(TaskKind, &str, &str, TaskState, &str)> {
+            t.tasks.iter().map(|x| (x.kind, x.id.as_str(), x.name.as_str(), x.state, x.tool_use_id.as_str())).collect()
+        }
+        assert_eq!(
+            shown(&t),
+            [
+                (TaskKind::Subagent, "a1f2e3d4", "Find the slow test", TaskState::Running, "toolu_agent"),
+                (TaskKind::Background, "b7k2m9xq1", "Run the quota tests", TaskState::Running, "toolu_bash"),
+            ],
+            "the results name each task's id; a plain call starts none"
+        );
+        assert_eq!(t.tasks[0].started, "2026-11-03T10:00:05Z");
+        assert_eq!(
+            t.tasks.iter().map(|x| x.output.as_deref().and_then(Path::to_str)).collect::<Vec<_>>(),
+            [None, Some("/tmp/tasks/b7k2m9xq1.output")],
+            "a job's result says which file it writes to"
+        );
+        assert_eq!(
+            t.messages.iter().filter_map(|m| m.tool.as_ref()).map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["toolu_agent", "toolu_bash", "toolu_ls"],
+            "each call carries its id"
+        );
+
+        let path = write(dir.path(), "-r-api/c-9.jsonl", &lines);
+        let t = read_detail(Transcripts::Claude, &path, Detail::Tools).unwrap();
+        assert_eq!(shown(&t).iter().map(|x| x.3).collect::<Vec<_>>(), [TaskState::Done, TaskState::Failed], "the notifications end each task by its id");
+        assert_eq!(
+            (t.tasks[0].ended.as_deref(), t.tasks[0].summary.as_deref()),
+            (Some("2026-11-03T10:02:00Z"), Some("The slowest test is daily_test.exs:41, at 3.2 s."))
+        );
+        assert_eq!(t.messages.iter().filter(|m| m.role == Role::User).count(), 1, "a notification is no message of the person's");
+        assert!(read(Transcripts::Claude, &path).unwrap().tasks.is_empty(), "tasks are read with the tool calls only");
+
+        // A spawn whose result comes back whole, and a background job that was not asked for.
+        lines[2]["toolUseResult"] = json!({"status": "completed"});
+        lines[2]["message"]["content"][0]["content"] = json!("The slowest test is daily_test.exs:41");
+        lines[3]["message"]["content"][0]["input"]["run_in_background"] = json!(false);
+        let path = write(dir.path(), "-r-api/c-10.jsonl", &lines[..6]);
+        let t = read_detail(Transcripts::Claude, &path, Detail::Tools).unwrap();
+        assert_eq!(
+            shown(&t),
+            [(TaskKind::Subagent, "toolu_agent", "Find the slow test", TaskState::Done, "toolu_agent")],
+            "a synchronous spawn is over with its result"
+        );
+        assert_eq!(
+            task_notification("<task-notification>\n<task-id>x1</task-id>\n<status>killed</status>\n</task-notification>"),
+            Some(Notice { id: "x1".into(), status: "killed".into(), summary: None, output_file: None })
+        );
+        assert_eq!(task_notification("Fix the rounding"), None);
+        assert_eq!(background_id("Command running in background with ID: b7k2m9xq1. Output is being written to: /tmp/x").as_deref(), Some("b7k2m9xq1"));
+        assert_eq!(
+            background_output("Command running in background with ID: b7k2m9xq1. Output is being written to: /tmp/x.output. You will be notified.").as_deref(),
+            Some("/tmp/x.output")
+        );
+        assert_eq!(background_output("Command running in background with ID: b7k2m9xq1."), None);
+    }
+
+    #[test]
+    fn a_subagent_s_file_reads_when_asked_and_is_found_beside_its_parent() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = write(dir.path(), "-r-api/c-9.jsonl", &claude_task_lines()[..8]);
+        let child_lines = [
+            json!({"type": "user", "isSidechain": true, "agentId": "a1f2e3d4", "sessionId": "c-9", "cwd": "/r/api", "timestamp": "2026-11-03T10:00:06Z", "message": {"role": "user", "content": "Find the slowest test under test/quotas"}}),
+            json!({"type": "assistant", "isSidechain": true, "agentId": "a1f2e3d4", "timestamp": "2026-11-03T10:00:07Z", "message": {"id": "s1", "model": "claude-haiku-5-5", "content": [{"type": "tool_use", "id": "toolu_sub", "name": "Bash", "input": {"command": "mix test --slowest 1"}}]}}),
+            json!({"type": "user", "isSidechain": true, "agentId": "a1f2e3d4", "timestamp": "2026-11-03T10:00:09Z", "message": {"role": "user", "content": [{"tool_use_id": "toolu_sub", "type": "tool_result", "content": "daily_test.exs:41 3.2s"}]}}),
+            json!({"type": "assistant", "isSidechain": true, "agentId": "a1f2e3d4", "timestamp": "2026-11-03T10:00:10Z", "message": {"id": "s2", "content": [{"type": "text", "text": "The slowest test is daily_test.exs:41, at 3.2 s."}]}}),
+        ];
+        let child = write(dir.path(), "-r-api/c-9/subagents/agent-a1f2e3d4.jsonl", &child_lines);
+        // A followed file reads whole lines only: the agent ends each with a newline.
+        std::fs::OpenOptions::new().append(true).open(&child).unwrap().write_all(b"\n").unwrap();
+        assert_eq!(read_detail(Transcripts::Claude, &child, Detail::Tools), None, "the plain reader skips sidechain lines: nothing typed");
+        let t = read_subagent(Transcripts::Claude, &child, Detail::Tools).unwrap();
+        assert_eq!(t.title, "Find the slowest test under test/quotas");
+        assert_eq!(
+            t.messages.iter().map(|m| (m.role, m.text.as_str(), m.tool.as_ref().map(|c| c.name.as_str()))).collect::<Vec<_>>(),
+            [
+                (Role::User, "Find the slowest test under test/quotas", None),
+                (Role::Assistant, "", Some("Bash")),
+                (Role::Assistant, "The slowest test is daily_test.exs:41, at 3.2 s.", None)
+            ]
+        );
+        assert_eq!(t.model.as_deref(), Some("claude-haiku-5-5"));
+        let mut follow = Follow::subagent(Transcripts::Claude, &child, Detail::Tools);
+        assert_eq!(follow.read().map(|t| t.messages.len()), Some(3), "followed, the same");
+        let all = all_in(Transcripts::Claude, dir.path());
+        assert_eq!(all.len(), 1, "the session index lists the parent alone");
+        assert!(all.contains_key(parent.to_string_lossy().as_ref()));
+
+        let parent_t = read_detail(Transcripts::Claude, &parent, Detail::Tools).unwrap();
+        let found = subagents_of(Transcripts::Claude, &parent, &parent_t);
+        assert_eq!(found, [Found { id: "a1f2e3d4".into(), path: child.clone() }]);
+        let mut tasks = parent_t.tasks.clone();
+        match_subagents(&mut tasks, &found);
+        assert_eq!(tasks[0].transcript.as_deref(), Some(child.as_path()), "matched by the id the result named");
+        assert_eq!(tasks[1].transcript, None, "a background job has no file");
+        // A spawn whose result named no id gets the file in order.
+        let mut unnamed = parent_t.tasks.clone();
+        unnamed[0].id = "toolu_agent".into();
+        match_subagents(&mut unnamed, &found);
+        assert_eq!(unnamed[0].transcript.as_deref(), Some(child.as_path()));
+        assert!(
+            subagents_of(Transcripts::Claude, &write(dir.path(), "-r-api/c-11.jsonl", &claude_task_lines()[..1]), &parent_t).is_empty(),
+            "no folder, none found"
+        );
+    }
+
+    #[test]
+    fn a_codex_rollout_codex_spawned_reads_when_asked_and_is_found_in_its_parent_s_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("codex");
+        let today = chrono::Local::now().format("%Y/%m/%d").to_string();
+        let parent_id = "0aa1b2c3-d4e5-7f60-8a9b-0c1d2e3f4a5b";
+        let child_id = "0aa1b2c3-d4e5-7f60-8a9b-0c1d2e3f4a5c";
+        let mut parent_lines = codex_lines(parent_id, "/r/api", "main");
+        parent_lines[7] = json!({"timestamp": "2026-11-03T10:00:11.000Z", "type": "response_item", "payload": {"type": "function_call", "name": "spawn_agent", "arguments": "{\"description\":\"Find the slow test\",\"prompt\":\"Find it\"}", "call_id": "c1"}});
+        parent_lines[8] = json!({"timestamp": "2026-11-03T10:00:12.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "spawned"}});
+        let parent = write(&codex, &format!("sessions/{today}/rollout-2026-11-03T10-00-00-{parent_id}.jsonl"), &parent_lines);
+        let mut child_lines = codex_lines(child_id, "/r/api", "main");
+        child_lines[0]["payload"]["source"] = json!({"subagent": {"thread_spawn": {"parent_thread_id": parent_id, "depth": 1}}});
+        let child = write(&codex, &format!("sessions/{today}/rollout-2026-11-03T10-00-05-{child_id}.jsonl"), &child_lines);
+        let _homes = Homes::set(&[("CODEX_HOME", &codex)]);
+        assert_eq!(read_detail(Transcripts::Codex, &child, Detail::Tools), None, "the plain reader leaves it out");
+        let t = read_subagent(Transcripts::Codex, &child, Detail::Tools).unwrap();
+        assert_eq!((t.id.as_str(), t.messages.len()), (child_id, 3));
+        let parent_t = read_detail(Transcripts::Codex, &parent, Detail::Tools).unwrap();
+        assert_eq!(
+            parent_t.tasks.iter().map(|x| (x.kind, x.name.as_str(), x.state, x.tool_use_id.as_str())).collect::<Vec<_>>(),
+            [(TaskKind::Subagent, "Find the slow test", TaskState::Done, "c1")]
+        );
+        let found = subagents_of(Transcripts::Codex, &parent, &parent_t);
+        assert_eq!(found.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), [child_id], "the rollout it spawned in the same folder, not itself");
+        assert_eq!(all(Transcripts::Codex).len(), 2, "the index lists both files as before");
+    }
+
+    #[test]
+    fn a_claude_transcript_keeps_a_paste_and_says_its_mode_focus_and_what_a_call_is_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(
+            dir.path(),
+            "-r-api/c-2.jsonl",
+            &[
+                json!({"type": "attachment", "attachment": {"type": "prompt_snapshot", "systemPrompt": ["You are Claude Code.\n\n# Focus mode\nThe user has focus mode enabled."]}}),
+                json!({"type": "user", "cwd": "/r/api", "sessionId": "c-2", "permissionMode": "plan", "timestamp": "2026-11-03T10:00:00Z", "message": {"role": "user", "content": "Fix it"}}),
+                json!({"type": "permission-mode", "permissionMode": "auto", "sessionId": "c-2"}),
+                json!({"type": "system", "subtype": "local_command", "content": "<local-command-stdout>Focus view disabled</local-command-stdout>"}),
+                json!({"type": "system", "subtype": "local_command", "content": "<local-command-stdout>Focus view enabled</local-command-stdout>"}),
+                json!({"type": "user", "timestamp": "2026-11-03T10:01:00Z", "message": {"role": "user", "content": "\n\n<pasted_content id=\"cb5e\">\n## Design Feedback\nPlaceholder is cropped\n</pasted_content>"}}),
+                json!({"type": "assistant", "timestamp": "2026-11-03T10:01:05Z", "message": {"id": "m1", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "git diff", "description": "Show the diff"}}]}}),
+            ],
+        );
+        let t = read_detail(Transcripts::Claude, &path, Detail::Tools).unwrap();
+        assert_eq!(t.messages[1].text, "## Design Feedback\nPlaceholder is cropped", "a paste is what the person sent, its wrapper off");
+        assert_eq!((t.mode.as_deref(), t.focus), (Some("auto"), Some(true)));
+        assert_eq!(t.messages[2].tool.as_ref().and_then(|c| c.about.as_deref()), Some("Show the diff"));
     }
 
     #[test]
@@ -1880,7 +2824,7 @@ mod tests {
     #[test]
     fn transcripts_are_found_by_id_and_by_the_folder_a_terminal_works_in() {
         let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join("work/api");
+        let work = dir.path().join("work").join("api");
         std::fs::create_dir_all(&work).unwrap();
         let cwd = work.to_string_lossy().into_owned();
         let codex = dir.path().join("codex");
@@ -1917,7 +2861,10 @@ mod tests {
         std::fs::create_dir_all(&work).unwrap();
         let cwd = work.to_string_lossy().into_owned();
         let pi_home = dir.path().join("pi");
-        let pi = pi_home.join(format!("sessions/--{}--/2026-11-03T10-00-00-000Z_p-1.jsonl", cwd.trim_start_matches('/').replace('/', "-")));
+        let folder = cwd.trim_start_matches('/').replace('/', "-");
+        #[cfg(windows)]
+        let folder = folder.replace(['\\', ':'], "-");
+        let pi = pi_home.join("sessions").join(format!("--{folder}--")).join("2026-11-03T10-00-00-000Z_p-1.jsonl");
         std::fs::create_dir_all(pi.parent().unwrap()).unwrap();
         let spent = json!({"input": 10, "output": 5, "cacheRead": 9000, "cacheWrite": 0, "totalTokens": 9015, "cost": {"total": 0.004}});
         std::fs::write(&pi, lines(&[
@@ -1928,7 +2875,7 @@ mod tests {
             json!({"type": "session_info", "id": "a3", "timestamp": "2026-11-03T10:00:10.000Z", "name": "Quota rename"}),
         ])).unwrap();
         let qwen_home = dir.path().join("qwen");
-        let qwen = qwen_home.join("projects/-r-api/chats/q-1.jsonl");
+        let qwen = qwen_home.join("projects").join("-r-api").join("chats").join("q-1.jsonl");
         std::fs::create_dir_all(qwen.parent().unwrap()).unwrap();
         std::fs::write(&qwen, lines(&[
             json!({"uuid": "u1", "sessionId": "q-1", "timestamp": "2026-11-03T10:00:00Z", "type": "user", "cwd": cwd, "gitBranch": "me/eng-412-quotas", "message": {"role": "user", "parts": [{"text": "Add tests for the limiter"}]}}),
@@ -1937,7 +2884,7 @@ mod tests {
             json!({"uuid": "u3", "sessionId": "q-1", "timestamp": "2026-11-03T10:00:08Z", "type": "system", "subtype": "custom_title", "cwd": cwd, "systemPayload": {"customTitle": "Limiter tests"}}),
         ])).unwrap();
         let copilot_home = dir.path().join("copilot");
-        let copilot = copilot_home.join("session-state/5c1e0000-0000-4000-8000-000000000412/events.jsonl");
+        let copilot = copilot_home.join("session-state").join("5c1e0000-0000-4000-8000-000000000412").join("events.jsonl");
         std::fs::create_dir_all(copilot.parent().unwrap()).unwrap();
         std::fs::write(&copilot, lines(&[
             json!({"id": "e1", "timestamp": "2026-11-03T10:00:00.000Z", "type": "session.start", "data": {"sessionId": "5c1e0000-0000-4000-8000-000000000412", "selectedModel": "acme-mini", "context": {"cwd": cwd, "branch": "main"}}}),
@@ -2058,24 +3005,6 @@ mod tests {
     }
 
     #[test]
-    fn a_claude_slash_command_with_an_answer_is_a_conversation() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write(
-            dir.path(),
-            "-r-api/c-command.jsonl",
-            &[
-                json!({"type": "user", "sessionId": "c-command", "message": {"content": "<command-name>/review</command-name><command-args>412</command-args>"}}),
-                json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "The quota check looks correct."}]}}),
-            ],
-        );
-        let transcript = read(Transcripts::Claude, &path).unwrap();
-        assert_eq!(transcript.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["/review 412", "The quota check looks correct."]);
-        assert_eq!(read_detail(Transcripts::Claude, &path, Detail::Names).unwrap().title, "review 412");
-        std::fs::write(&path, format!("{}\n", std::fs::read_to_string(&path).unwrap())).unwrap();
-        assert_eq!(Follow::new(Transcripts::Claude, &path, Detail::Tools).read().unwrap().messages.len(), 2);
-    }
-
-    #[test]
     fn a_session_with_nothing_typed_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let mut guardian = codex_lines("0aa1b2c3-d4e5-7f60-8a9b-0c1d2e3f4a5f", "/r/api", "main");
@@ -2088,6 +3017,22 @@ mod tests {
     }
 
     #[test]
+    fn a_slash_command_session_shows_once_the_agent_answers_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let command = json!({"type": "user", "cwd": "/r/api", "sessionId": "c-3", "timestamp": "2026-11-03T10:00:00Z", "message": {"role": "user", "content": "<command-name>/cockpit:setup</command-name>"}});
+        let path = write(dir.path(), "-r-api/c-3.jsonl", std::slice::from_ref(&command));
+        std::fs::write(&path, format!("{command}\n")).unwrap();
+        let mut follow = Follow::new(Transcripts::Claude, &path, Detail::Tools);
+        assert!(follow.read().is_none(), "a command nothing answered yet");
+        let reply =
+            json!({"type": "assistant", "timestamp": "2026-11-03T10:00:05Z", "message": {"id": "m1", "content": [{"type": "text", "text": "Set up."}]}});
+        std::fs::write(&path, format!("{command}\n{reply}\n")).unwrap();
+        let read = follow.read().unwrap();
+        assert_eq!(read.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["Set up."]);
+        assert_eq!(read.title, "cockpit:setup");
+    }
+
+    #[test]
     fn a_line_too_long_is_skipped_and_the_next_one_read() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s-big.jsonl");
@@ -2095,5 +3040,26 @@ mod tests {
         let small = json!({"type": "user", "message": {"content": "after the picture"}}).to_string();
         std::fs::write(&path, format!("{big}\n{small}")).unwrap();
         assert_eq!(read(Transcripts::Claude, &path).unwrap().text(1000), "after the picture");
+    }
+
+    #[test]
+    fn terminal_focus_commands_update_crlf_transcripts_in_both_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        for (word, focus) in [("enabled", true), ("disabled", false)] {
+            let path = write(
+                dir.path(),
+                &format!("acme/api/{word}.jsonl"),
+                &[
+                    json!({"type": "user", "cwd": "C:\\acme\\api", "sessionId": "c-2", "permissionMode": "plan", "timestamp": "2026-11-03T10:00:00Z", "message": {"role": "user", "content": "Fix ENG-412"}}),
+                    json!({"type": "system", "subtype": "local_command", "content": format!("<local-command-stdout>Focus view {word}</local-command-stdout>")}),
+                ],
+            );
+            let text = std::fs::read_to_string(&path).unwrap().replace('\n', "\r\n");
+            std::fs::write(&path, format!("{text}\r\n")).unwrap();
+            let t = read_detail(Transcripts::Claude, &path, Detail::Tools).unwrap();
+            assert_eq!(t.focus, Some(focus), "{word}");
+            assert_eq!(t.mode.as_deref(), Some("plan"));
+            assert_eq!(t.cwd, "C:\\acme\\api");
+        }
     }
 }

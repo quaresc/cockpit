@@ -14,8 +14,8 @@ export const DRAWING_SECTION = {
 export type Turn = { page: boolean; artifact: boolean; shown: boolean }
 
 export const freshTurn = (text = ''): Turn => ({
-  page: /\b(html|web ?page|terminal[- ]browser|browser pane)\b/i.test(text),
-  artifact: /\b(artifacts?|claude\.ai|shareable|share (it|this|that|the)|publish)\b/i.test(text),
+  page: /\b(html|web ?page|page web|terminal[- ]browser|browser pane)\b/i.test(text),
+  artifact: /\b(artifacts?|art[eé]facts?|claude\.ai|shareable|share (it|this|that|the)|publish|publie[rsz]?|partage[rz]?-(la|le|les)|(la|le|les) partager|(fais|dessine|cr[ée]e|construis)-moi une page)\b|à partager/i.test(text),
   shown: false,
 })
 
@@ -23,6 +23,21 @@ export const freshTurn = (text = ''): Turn => ({
 export function subagentTurn(parent: Turn, brief: string): Turn {
   const own = freshTurn(brief)
   return { ...parent, page: parent.page || own.page, artifact: parent.artifact || own.artifact }
+}
+
+// Origins whose text the person wrote. A notification, a peer or another plugin may still ask, but clears nothing.
+const WRITTEN = new Set(['composer', 'bridge', 'sdk', 'scheduled-trigger', 'channel', 'slack-ping'])
+
+export type Prompt = { text: string; origin?: { kind: string; name?: string; asUser?: true }; turnId?: string }
+
+const writtenByPerson = ({ origin }: Prompt) =>
+  !origin || WRITTEN.has(origin.kind) || (origin.kind === 'plugin' && (origin.asUser === true || origin.name === 'cockpit'))
+
+/** The turn a prompt starts: fresh when the person wrote it, else the last one with what this prompt asks added. */
+export const nextTurn = (previous: Turn, prompt: Prompt): Turn => {
+  const asked = freshTurn(prompt.text)
+  if (writtenByPerson(prompt) && prompt.turnId === undefined) return asked
+  return { page: previous.page || asked.page, artifact: previous.artifact || asked.artifact, shown: previous.shown }
 }
 
 const FALLBACK = /\bCOCKPIT_SHOW_FALLBACK=("[^"]+"|'[^']+'|\S+)/
@@ -52,12 +67,19 @@ export function pageRefusal(command: string, turn: Turn): string | undefined {
   )
 }
 
-/** The verdict on an Artifact call: only a publish is held back, as the fallback it is. */
-export function artifactRefusal(input: Record<string, unknown>, turn: Turn): string | undefined {
+/** The verdict on an Artifact call: a new publish is held back as the fallback it is, an update of an existing
+ * artifact goes through. */
+export function artifactRefusal(
+  input: Record<string, unknown>,
+  turn: Turn,
+  published: ReadonlySet<string> = new Set(),
+): string | undefined {
   const action = input.action ?? 'publish'
-  if (action !== 'publish' || input.asset === true || turn.artifact || turn.shown) return undefined
+  if (action !== 'publish' || input.asset === true || input.url || turn.artifact || turn.shown) return undefined
+  if (typeof input.file_path === 'string' && published.has(input.file_path)) return undefined
   return (
     `Draw results with ${SHOW_TOOL_FULL} in the pane beside the session, not as a claude.ai artifact. Publish one only ` +
-    'when the person asks for an artifact or a link to share, or for what no show block can draw, after showing what it can.'
+    'when the person asks for an artifact or a link to share, or for what no show block can draw, after showing what it can. ' +
+    'To update one, publish with its url.'
   )
 }

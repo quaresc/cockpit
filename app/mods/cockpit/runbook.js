@@ -11,7 +11,7 @@ import { take, holds, MOVE_FIRST } from "./person.js";
 import { sharing } from "./feed.js";
 import {
   tokens, TEXT, RADIUS, Icon, Badge, Button, Kbd, ListRow, PageHeader, SearchField, TextField, KeyHints, Empty,
-  Skeleton, Command, Toaster, Flashes, Scroller, Hover, Progress, Ring, Section, SidePanel, AlertDialog, Spinner, openMenu, alpha, HubDownBody,
+  Skeleton, Command, Toaster, Flashes, Scroller, Hover, Progress, Ring, Section, SectionHeader, SidePanel, AlertDialog, Spinner, Markdown, openMenu, alpha, HubDownBody,
 } from "./ui.js";
 
 // The agents view, followed once per window whichever copies ask (feed.js).
@@ -36,6 +36,42 @@ const PRESETS = [
   ["❌ blocked", "blocked"],
 ];
 const COLUMN = { command: "Command", status: "Status", step: "Step", where: "Where" };
+const STATE_WORD = { done: "Done", live: "Live", progress: "In progress", waiting: "Waiting", todo: "To do", blocked: "Blocked", other: "Open" };
+const GROUPS = [
+  ["now", "Now"],
+  ["next", "Next"],
+  ["done", "Done"],
+];
+const LEAD = /^(done|live|in progress|waiting|to do|todo|blocked)\b[\s:,;·-]*/i;
+// Wide enough for the runbooks listed beside the steps, else a switcher above them.
+const RAIL_FROM = 1180;
+
+/** What a status says past its state: "9 Dec 15:21: p50 56 ms" from "done 9 Dec 15:21: p50 56 ms". */
+export function statusDetail(step) {
+  return String(step.label ?? step.status ?? "").trim().replace(LEAD, "").trim();
+}
+
+/** Where a step stands: under way (now), still to start (next), or behind (done). */
+export function groupOf(step) {
+  if (!step.open) return "done";
+  return ["progress", "waiting", "blocked"].includes(step.tone) ? "now" : "next";
+}
+
+/** A runbook's ticket and its own words, from a title written "SOU-3119 · Split …"; its slug when the title has none. */
+export function bookParts(book) {
+  const title = String(book?.title ?? "");
+  const slug = String(book?.slug ?? "");
+  const at = title.indexOf(" · ");
+  // A title led by its own slug keeps only its words.
+  if (at > 0 && title.slice(0, at).toLowerCase() === slug.toLowerCase()) return { tag: "", name: title.slice(at + 3) };
+  if (at > 0 && at <= 24) return { tag: title.slice(0, at), name: title.slice(at + 3) };
+  // A title that only repeats the slug reads as words.
+  if (!title || title.toLowerCase() === slug.toLowerCase()) {
+    const words = slug.replace(/[-_]+/g, " ").trim();
+    return { tag: "", name: words ? words[0].toUpperCase() + words.slice(1) : String(book?.name ?? "") };
+  }
+  return { tag: "", name: title };
+}
 
 /** A model action's key ("R") as gpui spells the keystroke ("shift-r"). */
 const stroke = (key) => (key && key !== key.toLowerCase() ? `shift-${key.toLowerCase()}` : key);
@@ -61,6 +97,7 @@ export default class Runbook {
     this.palette = null; // { at }
     this.notesOpen = true;
     this.showDetails = true;
+    this.doneOpen = new Set();
     this.width = 1000;
     this.lastTerminal = null;
     this.polling = false;
@@ -162,8 +199,21 @@ export default class Runbook {
     return this.words().length ? this.shown(book).length : null;
   }
 
+  /** Whether a runbook's done steps are folded away: while some are left, until opened. */
+  doneFolded(book = this.book()) {
+    return !this.panel && !this.filter && (book?.steps ?? []).some((s) => s.open) && !this.doneOpen?.has(book?.slug);
+  }
+
+  /** The steps shown, in the order they are drawn: under way, then to start, then done. */
+  ordered(book = this.book()) {
+    const shown = this.shown(book);
+    if (this.panel) return shown;
+    const folded = this.doneFolded(book);
+    return GROUPS.flatMap(([g]) => (g === "done" && folded ? [] : shown.filter((s) => groupOf(s) === g)));
+  }
+
   selectable() {
-    const keys = this.shown().map((s) => s.key);
+    const keys = this.ordered().map((s) => s.key);
     return this.panel || this.filter ? keys : [...keys, ADDER];
   }
 
@@ -180,9 +230,9 @@ export default class Runbook {
     this.sel = all[Math.max(0, Math.min(i, all.length - 1))] ?? null;
   }
 
-  /** The first open step of the book, else its first. */
+  /** The first open step of the book as drawn, else its first. */
   firstOf(book) {
-    const steps = this.shown(book);
+    const steps = this.ordered(book);
     return (steps.find((s) => s.open) ?? steps[0])?.key ?? null;
   }
 
@@ -247,7 +297,10 @@ export default class Runbook {
     if (!book) return;
     this.slug = slug;
     const steps = ns.length ? ns : book.steps.filter((s) => !s.open).map((s) => s.n);
-    if (steps.length) this.sel = `${slug}#${steps[0]}`;
+    if (steps.length) {
+      this.doneOpen?.add(slug);
+      this.sel = `${slug}#${steps[0]}`;
+    }
     this.cascade(book, steps, cx);
     cx.notify();
   }
@@ -294,6 +347,7 @@ export default class Runbook {
     this.slug = slug;
     const step = n ? this.stepOf(key) : null;
     if (step && !this.matches(step)) this.clearFilter();
+    if (step && !step.open) this.doneOpen?.add(slug);
     this.sel = step ? step.key : this.firstOf(this.bookOf(slug));
     if (step) this.flashes.start(cx, step.key, tokens().ring);
     this.handle.focus();
@@ -542,6 +596,7 @@ export default class Runbook {
   menuAction(action, key, extra, cx, person = false) {
     const step = this.stepOf(key);
     const book = this.bookOf(key?.split("#")[0]);
+    if (action === "select") return this.bookOf(key) && this.selectBook(cx, key);
     if (!person && action !== "edit" && action !== "add") return;
     // A step a window command opened for editing is not the person's pick: its keys wait for a move.
     if (!person) this.pointed = true;
@@ -772,7 +827,9 @@ export default class Runbook {
   // Drawing
 
   /** The text with the filter's words tinted where they occur. */
-  marked(text, k, { color, size } = {}) {
+  marked(text, k, { color, size, code = false } = {}) {
+    // On one line, a span of code reads as its words: its backticks are for the side panel's Markdown.
+    if (!code) text = String(text ?? "").replace(/`([^`]*)`/g, "$1");
     const words = this.words();
     let el = h_flex().min_w(0).overflow_hidden().whitespace_nowrap();
     if (color) el = el.text_color(color);
@@ -798,12 +855,14 @@ export default class Runbook {
     return el.children(spans);
   }
 
+  /** Where the step stands in a word; its whole status on hover, a click to change it. */
   statusBadge(step, { id } = {}) {
     const [variant, icon] = TONE[step.tone] ?? TONE.other;
-    return Badge(step.label || step.status || "—", variant, {
+    const full = step.label || step.status || "No status";
+    return Badge(STATE_WORD[step.tone] ?? STATE_WORD.other, variant, {
       icon,
       id,
-      tooltip: id ? "Set the status" : undefined,
+      tooltip: id ? `${full}\n\nClick to change the status` : undefined,
       onClick: id ? () => this.menu(step) : undefined,
     });
   }
@@ -817,6 +876,7 @@ export default class Runbook {
       .px(6)
       .gap(5)
       .flex_none()
+      .max_w(240)
       .items_center()
       .rounded(RADIUS.md)
       .border_1()
@@ -829,14 +889,27 @@ export default class Runbook {
         cx.spawn(async (cx) => this.hubAct(cx, "open_pr", [pr.repo, pr.number]));
       })
       .child(Icon("git-pull-request", { size: 12, color: k.mutedFg }))
-      .child(div().font_family(mono()).text_size(TEXT.xs).child(step.where))
+      .child(div().min_w(0).truncate().font_family(mono()).text_size(TEXT.xs).child(step.where))
       .when(Boolean(pr.badge), (e) => e.child(div().size(6).rounded(3).bg(tone === "destructive" ? k.destructive : tone === "warning" ? k.warning : tone === "success" ? k.success : k.info)).child(div().text_size(TEXT.xs).text_color(k.mutedFg).child(pr.badge.text)));
   }
 
   whereChip(step, k, id) {
     if (step.pr) return this.prChip(step, k, id);
     if (!step.where) return div();
-    return h_flex().h(22).px(6).flex_none().items_center().rounded(RADIUS.md).bg(k.muted).font_family(mono()).text_size(TEXT.xs).text_color(k.mutedFg).child(step.where);
+    return h_flex()
+      .id(id)
+      .h(22)
+      .px(6)
+      .flex_none()
+      .max_w(200)
+      .items_center()
+      .rounded(RADIUS.md)
+      .bg(k.muted)
+      .font_family(mono())
+      .text_size(TEXT.xs)
+      .text_color(k.mutedFg)
+      .tooltip(step.where)
+      .child(div().min_w(0).truncate().child(step.where));
   }
 
   sessionLine(step, k) {
@@ -854,7 +927,7 @@ export default class Runbook {
   rowHeight(step) {
     if (this.editing?.key === step.key) return 44;
     if (this.panel) return 34 + (step.session?.text ? 18 : 0);
-    return 40 + (step.command ? 22 : 0) + (step.session?.text ? 20 : 0);
+    return 40 + (statusDetail(step) ? 20 : 0) + (step.command ? 22 : 0) + (step.session?.text ? 20 : 0);
   }
 
   stepRow(step, k) {
@@ -906,12 +979,13 @@ export default class Runbook {
         .gap(10)
         .items_center()
         .child(div().w(26).flex_none().text_size(TEXT.sm).font_family(mono()).text_color(k.mutedFg).child(step.n))
-        .child(h_flex().w(150).flex_none().overflow_hidden().child(this.statusBadge(step, { id: `${id}-status` }))),
+        .child(h_flex().w(104).flex_none().child(this.statusBadge(step, { id: `${id}-status` }))),
       title: v_flex()
         .flex_1()
         .min_w(0)
         .gap(3)
         .child(this.marked(step.step, k, { color: muted }))
+        .when(Boolean(statusDetail(step)), (e) => e.child(this.marked(statusDetail(step), k, { color: k.mutedFg, size: TEXT.sm })))
         .when(Boolean(step.command), (e) =>
           e.child(
             h_flex()
@@ -925,11 +999,13 @@ export default class Runbook {
               .font_family(mono())
               .text_size(TEXT.xs)
               .child(div().flex_none().text_color(k.mutedFg).child("$"))
-              .child(this.marked(step.command, k, { color: done ? k.mutedFg : k.warning })),
+              .child(this.marked(step.command, k, { color: done ? k.mutedFg : k.warning, code: true })),
           ),
         )
         .when(Boolean(step.session?.text), (e) => e.child(this.sessionLine(step, k))),
-      meta: this.whereChip(step, k, `${id}-where`),
+      // The row's buttons take the place of where it runs while they show: the title keeps its room.
+      meta: sel || this.hover.is(id) ? null : this.whereChip(step, k, `${id}-where`),
+      tooltip: `${step.step}\n\n${step.label || step.status || "No status"}${step.command ? `\n\n$ ${step.command}` : ""}`,
       hover: this.hover,
       actions: hoverActs.map((a) =>
         Button(`${id}-${a.id}`, { icon: ACT_ICON[a.id], variant: "ghost", size: "icon-sm", tooltip: `${cap(a.label)}  ${a.key}`, onClick: (_e, cx) => (cx.stop_propagation(), (this.sel = step.key), this.stepAct(cx, a, step)) }),
@@ -977,95 +1053,216 @@ export default class Runbook {
       );
   }
 
+  /** A group's head: its name and count; the done steps' folds and unfolds. */
+  groupHead(g, title, count, folded, book, k) {
+    const done = g === "done";
+    return h_flex()
+      .id(`${this.scope}-group-${g}`)
+      .h(30)
+      .px(10)
+      .gap(6)
+      .items_center()
+      .text_size(TEXT.xs)
+      .font_semibold()
+      .text_color(k.mutedFg)
+      .when(done, (e) =>
+        e
+          .rounded(RADIUS.md)
+          .cursor_pointer()
+          .hover((s) => s.text_color(k.foreground))
+          .tooltip(folded ? "Show the steps done" : "Hide the steps done")
+          .on_click((_e, cx) => this.toggleDone(cx, book)),
+      )
+      .when(done, (e) => e.child(Icon(folded ? "chevron-right" : "chevron-down", { size: 13 })))
+      .child(title.toUpperCase())
+      .child(div().font_medium().text_color(k.dim).child(String(count)));
+  }
+
+  toggleDone(cx, book) {
+    if (!this.doneOpen.delete(book.slug)) this.doneOpen.add(book.slug);
+    if (!this.selectable().includes(this.sel)) this.sel = this.firstOf(book);
+    cx.notify();
+  }
+
   rows(k) {
-    const rows = this.shown().map((s) => ({ height: this.rowHeight(s), el: this.stepRow(s, k) }));
+    const book = this.book();
+    const shown = this.shown(book);
+    const rows = [];
+    if (this.panel) for (const s of shown) rows.push({ key: s.key, height: this.rowHeight(s), el: this.stepRow(s, k) });
+    else {
+      const folded = this.doneFolded(book);
+      for (const [g, title] of GROUPS) {
+        const steps = shown.filter((s) => groupOf(s) === g);
+        if (!steps.length) continue;
+        const fold = g === "done" && folded;
+        rows.push({ height: 30, el: this.groupHead(g, title, steps.length, fold, book, k) });
+        if (!fold) for (const s of steps) rows.push({ key: s.key, height: this.rowHeight(s), el: this.stepRow(s, k) });
+      }
+    }
     if (!this.panel && !this.filter && !this.adding)
       rows.push({
+        key: ADDER,
         height: 36,
         el: ListRow(`${this.scope}-adder`, { selected: this.sel === ADDER, muted: true, leading: Icon("plus", { size: 16 }), title: "Add a step", meta: Kbd("a"), tooltip: "Add a step  a", onClick: (_e, cx) => this.startAdd(cx) }),
       });
     return rows;
   }
 
-  tabs(k) {
-    return h_flex()
-      .px(24)
-      .py(10)
-      .gap(6)
+  /** The steps as drawn, the selected one kept in view. */
+  list(k, opts) {
+    const rows = this.rows(k);
+    return this.scroller.view(`${this.scope}-list`, rows, rows.findIndex((r) => r.key === this.sel), opts);
+  }
+
+  /** What a runbook shows in the list of runbooks: how much is left, or how many steps the search found. */
+  bookCount(b, k) {
+    const found = this.global ? this.matchCount(b) : null;
+    if (found !== null) return Badge(`${found} found`, found ? "warning" : "outline");
+    if (b.refresh?.running) return Spinner({ size: 12, color: k.working });
+    return b.todo ? div().flex_none().text_size(TEXT.xs).text_color(k.mutedFg).child(`${b.todo} left`) : Icon("check", { size: 14, color: k.success });
+  }
+
+  /** Every runbook beside the steps: its ticket, its words and how far along it is. */
+  rail(k) {
+    const books = this.books();
+    return v_flex()
+      .id(`${this.scope}-rail`)
+      .w(264)
       .flex_none()
-      .flex_wrap()
+      .h_full()
+      .px(8)
+      .py(10)
+      .gap(2)
+      .border_r_1()
+      .border_color(k.border)
+      .overflow_y_scrollbar()
+      .child(SectionHeader("Runbooks", { count: books.length }))
       .children(
-        this.books().map((b) => {
+        books.map((b) => {
           const on = b.slug === this.book()?.slug;
+          const { tag, name } = bookParts(b);
           const found = this.global ? this.matchCount(b) : null;
-          return h_flex()
+          return v_flex()
             .id(`${this.scope}-tab-${b.slug}`)
-            .h(32)
-            .pl(8)
-            .pr(10)
-            .gap(8)
-            .items_center()
+            .flex_none()
+            .px(10)
+            .py(8)
+            .gap(5)
             .rounded(RADIUS.md)
-            .border_1()
-            .border_color(on ? k.ring : k.border)
-            .bg(on ? k.selected : k.background)
             .cursor_pointer()
-            .hover((s) => s.bg(k.accent))
-            .tooltip(`${b.title}\n${b.done} of ${b.total} done · updated ${b.updated}`)
+            .when(on, (e) => e.bg(k.selected))
+            .when(!on, (e) => e.hover((s) => s.bg(k.accent)))
             .when(found === 0, (e) => e.opacity(0.45))
+            .tooltip(`${b.title}\n${b.done} of ${b.total} done · updated ${b.updated || "never"}`)
             .on_click((_e, cx) => this.selectBook(cx, b.slug))
-            .child(Ring(b.total ? b.done / b.total : 0, { size: 18, stroke: 2.5, color: b.todo ? k.ring : k.success, label: " " }))
-            .child(div().text_size(TEXT.sm).font_semibold().text_color(on ? k.foreground : k.mutedFg).child(b.name))
-            .when(Boolean(b.refresh?.running), (e) => e.child(Spinner({ size: 12, color: k.working })))
-            .child(
-              found !== null
-                ? Badge(`${found} found`, found ? "warning" : "outline")
-                : b.todo
-                  ? div().text_size(TEXT.xs).text_color(k.mutedFg).child(`${b.todo} to do`)
-                  : Icon("check", { size: 14, color: k.success }),
-            );
+            .child(h_flex().gap(8).items_center().child(div().flex_1().min_w(0).truncate().font_family(mono()).text_size(TEXT.xs).text_color(k.mutedFg).child(tag)).child(this.bookCount(b, k)))
+            .child(div().truncate().text_size(TEXT.sm).font_medium().text_color(on ? k.foreground : k.mutedFg).child(name))
+            .child(Progress(b.total ? b.done / b.total : 0, { h: 3, color: b.todo ? k.ring : k.success }));
         }),
       );
   }
 
+  /** Narrow, the runbook shown names itself above its steps, and opens the list of the others. */
+  switcher(book, k) {
+    const { tag, name } = bookParts(book);
+    const s = this.scope;
+    return h_flex()
+      .px(24)
+      .pt(10)
+      .flex_none()
+      .child(
+        h_flex()
+          .id(`${s}-switch`)
+          .h(32)
+          .pl(10)
+          .pr(8)
+          .gap(8)
+          .max_w_full()
+          .items_center()
+          .rounded(RADIUS.md)
+          .border_1()
+          .border_color(k.border)
+          .cursor_pointer()
+          .hover((st) => st.bg(k.accent))
+          .tooltip("Other runbooks  [ ]")
+          .on_click(() =>
+            openMenu(
+              this.books().map((b) => ({ label: `${[bookParts(b).tag, bookParts(b).name].filter(Boolean).join(" · ")}${b.todo ? ` · ${b.todo} left` : " · done"}`, icon: b.slug === book.slug ? "check" : "book", command: `${s}:select:${b.slug}` })),
+              { width: 420 },
+            ),
+          )
+          .child(Icon("book", { size: 14, color: k.mutedFg }))
+          .when(Boolean(tag), (e) => e.child(div().flex_none().font_family(mono()).text_size(TEXT.xs).text_color(k.mutedFg).child(tag)))
+          .child(div().min_w(0).truncate().text_size(TEXT.sm).font_medium().child(name))
+          .child(this.bookCount(book, k))
+          .child(Icon("chevron-down", { size: 14, color: k.mutedFg })),
+      );
+  }
+
+  /** The runbook shown: its words, how far along it is, and how many steps stand where. */
   bookHead(book, k) {
     const r = book.refresh ?? {};
     const secs = r.running && r.since ? Math.max(0, Math.round((Date.now() - r.since) / 1000)) : null;
     const act = (id) => book.acts.find((a) => a.id === id);
-    const btn = (id, icon, variant) => {
+    const btn = (id, icon, variant, iconOnly = false) => {
       const a = act(id);
-      return a ? Button(`${this.scope}-book-${id}`, { label: cap(a.label), icon, variant, size: "sm", kbd: a.key, onClick: (_e, cx) => this.bookAct(cx, a, book) }) : div();
+      if (!a) return div();
+      return Button(`${this.scope}-book-${id}`, { label: iconOnly ? undefined : cap(a.label), icon, variant, size: iconOnly ? "icon-sm" : "sm", kbd: a.key, tooltip: iconOnly ? cap(a.label) : undefined, onClick: (_e, cx) => this.bookAct(cx, a, book) });
     };
+    const { tag, name } = bookParts(book);
+    const count = (tone) => book.steps.filter((st) => st.tone === tone).length;
+    const left = book.steps.filter((st) => st.open && !["progress", "waiting", "blocked"].includes(st.tone)).length;
+    const tally = [
+      ["progress", count("progress"), "in progress"],
+      ["waiting", count("waiting"), "waiting"],
+      ["blocked", count("blocked"), "blocked"],
+      ["todo", left, "to do"],
+      ["done", book.done, "done"],
+    ].filter(([, n]) => n > 0);
     return v_flex()
       .px(24)
-      .pt(4)
+      .pt(14)
       .pb(12)
       .gap(10)
       .flex_none()
       .child(
         h_flex()
           .gap(12)
-          .items_center()
+          .items_start()
           .child(
             v_flex()
               .flex_1()
               .min_w(0)
               .gap(2)
-              .child(div().truncate().text_size(TEXT.lg).font_semibold().child(book.title))
-              .child(
-                h_flex()
-                  .gap(8)
-                  .items_center()
-                  .text_size(TEXT.sm)
-                  .text_color(k.mutedFg)
-                  .child(`${book.done} of ${book.total} done · updated ${book.updated || "never"}`)
-                  .when(Boolean(r.running), (e) => e.child(Badge(`refreshing${secs !== null ? ` · ${secs}s` : ""}`, "warning", { icon: "loader" })))
-                  .when(!r.running && r.code !== null && r.code !== undefined && r.code !== 0, (e) => e.child(Badge("last refresh failed", "destructive", { id: `${this.scope}-refresh-failed`, tooltip: r.log }))),
-              ),
+              .when(Boolean(tag), (e) => e.child(div().font_family(mono()).text_size(TEXT.xs).text_color(k.mutedFg).child(tag)))
+              .child(div().id(`${this.scope}-title`).truncate().text_size(TEXT.lg).font_semibold().tooltip(book.title).child(name)),
           )
-          .child(h_flex().gap(6).flex_none().child(btn("refresh", "refresh", "outline")).child(btn("talk", "message", "outline")).child(btn("delete", "trash", "ghost"))),
+          .child(h_flex().gap(6).flex_none().child(btn("refresh", "refresh", "outline")).child(btn("talk", "message", "outline")).child(btn("delete", "trash", "ghost", true))),
       )
-      .child(Progress(book.total ? book.done / book.total : 0, { color: book.todo ? k.ring : k.success }));
+      .child(
+        h_flex()
+          .gap(10)
+          .items_center()
+          .child(div().flex_1().child(Progress(book.total ? book.done / book.total : 0, { color: book.todo ? k.ring : k.success })))
+          .child(div().flex_none().text_size(TEXT.sm).font_medium().child(`${book.done} of ${book.total} done`)),
+      )
+      .child(
+        h_flex()
+          .gap(14)
+          .items_center()
+          .flex_wrap()
+          .text_size(TEXT.sm)
+          .children(
+            tally.map(([tone, n, words]) => {
+              const [, icon, color] = TONE[tone];
+              return h_flex().gap(5).items_center().text_color(tone === "todo" || tone === "done" ? k.mutedFg : color(k)).child(Icon(icon, { size: 13, color: color(k) })).child(`${n} ${words}`);
+            }),
+          )
+          .child(div().flex_1())
+          .child(div().text_color(k.dim).child(`updated ${book.updated || "never"}`))
+          .when(Boolean(r.running), (e) => e.child(Badge(`refreshing${secs !== null ? ` · ${secs}s` : ""}`, "warning", { icon: "loader" })))
+          .when(!r.running && r.code !== null && r.code !== undefined && r.code !== 0, (e) => e.child(Badge("last refresh failed", "destructive", { id: `${this.scope}-refresh-failed`, tooltip: r.log }))),
+      );
   }
 
   notes(book, k) {
@@ -1088,13 +1285,7 @@ export default class Runbook {
               .items_start()
               .text_size(TEXT.sm)
               .child(div().mt(6).size(4).rounded(2).flex_none().bg(k.mutedFg))
-              .child(
-                h_flex()
-                  .flex_1()
-                  .flex_wrap()
-                  .gap(0)
-                  .children(parts.map((p) => (p.code ? div().px(4).mx(1).rounded(RADIUS.sm).bg(k.muted).font_family(mono()).text_size(TEXT.xs).text_color(k.warning).child(p.text) : div().child(p.text)))),
-              ),
+              .child(div().flex_1().min_w(0).child(Markdown(`${this.scope}-note-${book.slug}-${i}`, parts.map((p) => (p.code ? `\`${p.text}\`` : p.text)).join("")))),
           ),
         }),
       );
@@ -1104,19 +1295,34 @@ export default class Runbook {
   details(step, book, k) {
     const id = `${this.scope}-side`;
     const s = step.session;
+    const detail = statusDetail(step);
+    const heading = (text) => div().text_size(TEXT.xs).font_medium().text_color(k.mutedFg).child(text);
     return SidePanel(id, {
       title: `Step ${step.n}`,
-      description: book.title.startsWith(book.name) ? book.title : `${book.name} · ${book.title}`,
+      description: bookParts(book).tag || bookParts(book).name,
       width: 340,
       onClose: (_e, cx) => ((this.showDetails = false), cx.notify()),
       children: [
-        div().whitespace_normal().text_size(TEXT.base).font_medium().child(step.step),
-        h_flex()
-          .gap(8)
-          .items_center()
-          .flex_wrap()
-          .child(this.statusBadge(step, { id: `${id}-status` }))
-          .child(this.whereChip(step, k, `${id}-where`)),
+        div().font_medium().child(Markdown(`${id}-step-${step.key}`, step.step, { size: TEXT.base })),
+        v_flex()
+          .gap(6)
+          .child(heading("STATUS"))
+          .child(
+            h_flex()
+              .gap(8)
+              .items_center()
+              .child(this.statusBadge(step, { id: `${id}-status` }))
+              .child(Button(`${id}-set`, { label: "Change", variant: "ghost", size: "sm", kbd: "E", onClick: () => this.menu(step) })),
+          )
+          .when(Boolean(detail), (e) => e.child(Markdown(`${id}-status-${step.key}`, detail))),
+        ...(step.where
+          ? [
+              v_flex()
+                .gap(6)
+                .child(heading("WHERE"))
+                .child(step.pr ? h_flex().child(this.prChip(step, k, `${id}-where`)) : Markdown(`${id}-where-${step.key}`, step.where)),
+            ]
+          : []),
         ...(step.command
           ? [
               v_flex()
@@ -1328,7 +1534,7 @@ export default class Runbook {
           .child(Button("panel-refresh", { icon: "refresh", variant: "ghost", size: "icon-sm", tooltip: "Refresh  R", onClick: (_e, cx) => this.bookAct(cx, book.acts.find((a) => a.id === "refresh"), book) }))
           .child(Button("panel-open", { icon: "external", variant: "ghost", size: "icon-sm", tooltip: "Open in Runbooks", onClick: () => hub.go({ app: "runbook", key: this.sel ?? book.slug }).catch(() => {}) })),
       )
-      .child(v_flex().flex_1().min_h(0).px(4).child(this.scroller.view(`${this.scope}-list`, this.rows(k), keys.indexOf(this.sel), { padding: 6 })))
+      .child(v_flex().flex_1().min_h(0).px(4).child(this.list(k, { padding: 6 })))
       .child(this.actionBar(k, cx));
     return this.overlays(root, k, cx);
   }
@@ -1370,12 +1576,13 @@ export default class Runbook {
     const list =
       this.filter && !shown.length
         ? Empty({ icon: "search", title: "No step matches", description: this.global ? `No runbook has a step with every word of “${this.filter}”.` : `No step of ${book.name} has every word of “${this.filter}”.` })
-        : this.scroller.view(`${this.scope}-list`, this.rows(k), keys.indexOf(this.sel));
+        : this.list(k);
+    const railed = this.width >= RAIL_FROM;
     const main = v_flex()
       .flex_1()
       .min_w(0)
       .h_full()
-      .child(this.tabs(k))
+      .when(!railed, (e) => e.child(this.switcher(book, k)))
       .child(this.bookHead(book, k))
       .child(
         h_flex()
@@ -1400,7 +1607,7 @@ export default class Runbook {
       .child(v_flex().flex_1().min_h(0).px(14).child(list))
       .child(this.notes(book, k));
     root = root
-      .child(h_flex().flex_1().min_h(0).child(main).when(wide && this.showDetails && Boolean(step) && !this.picked.size, (e) => e.child(this.details(step, book, k))))
+      .child(h_flex().flex_1().min_h(0).when(railed, (e) => e.child(this.rail(k))).child(main).when(wide && this.showDetails && Boolean(step) && !this.picked.size, (e) => e.child(this.details(step, book, k))))
       .when(!wide || !this.showDetails || this.picked.size > 0 || !step, (e) => e.child(this.actionBar(k, cx)))
       .child(
         KeyHints(

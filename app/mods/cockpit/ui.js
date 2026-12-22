@@ -5,12 +5,14 @@
 // 1px borders; muted-foreground for what is secondary; color only for state.
 
 import { div, svg, image, PathBuilder, Background } from "gpui-kit";
-import { h_flex, v_flex, Input, HoverCard as BaseHoverCard } from "gpui-base";
-import { theme, settings, openOverlay, shared, setShared, knownAgents, notify as notice } from "herdr";
+import { h_flex, v_flex, Input, TextView, HoverCard as BaseHoverCard } from "gpui-base";
+import { theme, settings, openOverlay, shared, setShared, knownAgents, notify as notice, window as herdrWindow } from "herdr";
+import { option } from "./config.js";
 import * as hub from "./hub.js";
 import * as fresh from "./fresh.js";
 import { keyedItems } from "./person.js";
 import { layoutName } from "./screens.js";
+import { MOD } from "./mod.js";
 
 /** When this desk first drew each list of sources, to word ages by the hub's clock. */
 const SEEN = new WeakMap();
@@ -51,6 +53,22 @@ export function tokens() {
 }
 
 /** `color` at this opacity, for tints (a 15% destructive behind its text). */
+/**
+ * A drag that follows the pointer anywhere in the window once pressed on the element (Herdr 0.1.18), else only while
+ * over it. `up` ends it: on release, on leaving the element in an older Herdr, or on a move with no button held.
+ */
+export function followDrag(el, move, up) {
+  if (typeof el.on_window_mouse_move === "function") {
+    return el.on_window_mouse_move((e, cx) => (e.pressed_button === "left" ? move(e, cx) : up(cx))).on_window_mouse_up("left", (_e, cx) => up(cx));
+  }
+  return el.on_mouse_move(move).on_mouse_up("left", (_e, cx) => up(cx)).on_hover((on, cx) => on || up(cx));
+}
+
+/** The element as a drag source of these files into a terminal, which types their paths; a Herdr older than 0.1.16 has none. */
+export function dragPaths(el, paths) {
+  return typeof el.drag_paths === "function" && paths.length ? el.drag_paths(paths) : el;
+}
+
 export function alpha(color, a) {
   if (!color?.startsWith("#")) return color;
   const hex = color.length === 9 ? color.slice(0, 7) : color.slice(0, 7);
@@ -62,7 +80,7 @@ export function alpha(color, a) {
 
 /** A lucide icon from icons/, tinted with `color` (else the text color). */
 export function Icon(name, { size = 16, color } = {}) {
-  const el = svg(`mods/cockpit/icons/${name}.svg`).size(size).flex_none();
+  const el = svg(`mods/${MOD}/icons/${name}.svg`).size(size).flex_none();
   return color ? el.text_color(color) : el;
 }
 
@@ -99,7 +117,7 @@ export function agentLogoSpec(x, { mono = layoutName() === "cockpit-chat" && CHA
   const name = iconOf(x);
   const own = x?.program;
   const program = programIcon(own) === name ? own : programs.find((p) => programIcon(p) === name);
-  return { name, path: mono && MONO_LOGOS.has(name) ? `mods/cockpit/icons/agents/${name}.svg` : `icons/${name}.svg`, picture: !mono && program?.tint === false };
+  return { name, path: mono && MONO_LOGOS.has(name) ? `mods/${MOD}/icons/agents/${name}.svg` : `icons/${name}.svg`, picture: !mono && program?.tint === false };
 }
 
 /** The providers among these agents, each once in their order, with Herdr's drawing metadata. */
@@ -132,15 +150,83 @@ export function Separator({ vertical = false, my = 0, mx = 0 } = {}) {
   return vertical ? div().w(1).h_full().flex_none().mx(mx).bg(k.border) : div().h(1).w_full().flex_none().my(my).bg(k.border);
 }
 
-const MODIFIER = { ctrl: "⌃", cmd: "⌘", alt: "⌥", opt: "⌥", shift: "⇧" };
+// Keys are written the Mac's way (⌘⇧P) or a PC keyboard's (Ctrl+⇧+P): `keyboard` in config.json picks, and by default
+// the platform does. The same option picks the keymap `cockpit app install` binds (app/keys.json or app/keys.pc.json),
+// so what is written is what is bound. Herdr's `cmd` is the Windows key (⊞) on Windows and Super on Linux.
+const MAC = { cmd: "⌘", ctrl: "⌃", alt: "⌥", shift: "⇧" };
+const PC = { ctrl: "Ctrl", alt: "Alt", shift: "⇧" };
+const PC_ORDER = ["cmd", "ctrl", "alt", "shift"];
+const MODIFIER_NAME = { cmd: "cmd", super: "cmd", win: "cmd", ctrl: "ctrl", control: "ctrl", alt: "alt", opt: "alt", option: "alt", shift: "shift" };
+const GLYPH = { "⌘": "cmd", "⌃": "ctrl", "⌥": "alt", "⇧": "shift" };
+// Named keys: as caps on a Mac, and the few a PC keyboard writes out.
+const NAMED = { enter: "↵", escape: "Esc", esc: "Esc", backspace: "⌫", space: "Space", tab: "⇥", up: "↑", down: "↓", left: "←", right: "→" };
+const PC_NAMED = { enter: "Enter", backspace: "Backspace", tab: "Tab" };
+const PC_GLYPH = { "⏎": "Enter", "↵": "Enter", "⇥": "Tab", "⌫": "Backspace", "⎋": "Esc" };
 
-/** A key as the Mac writes it: "ctrl p", "ctrl-p" and "ctrl+p" read "⌃P", "cmd-shift-p" "⌘⇧P"; the rest as given. */
+let platform = null;
+const platformNow = () => (platform ??= herdrWindow()?.platform ?? "macos");
+
+/** How keys are written: "mac" or "pc", as the `keyboard` option says, else as the platform does. */
+export function keyStyle() {
+  const chosen = option("keyboard", "auto");
+  if (chosen === "mac" || chosen === "pc") return chosen;
+  return platformNow() === "macos" ? "mac" : "pc";
+}
+
+/** The cmd key on a PC keyboard: the Windows logo on Windows, Super elsewhere. */
+const superCap = () => (platformNow() === "windows" ? "⊞" : "Super");
+
+/**
+ * A key's modifiers (Herdr's names: cmd, ctrl, alt, shift) and its key, as caps the shown style writes: ["⌘", "⇧", "P"]
+ * on a Mac, ["Ctrl", "⇧", "P"] on a PC, its modifiers in the order that keyboard names them.
+ */
+export function modifierCaps(mods, key, style = keyStyle()) {
+  if (style === "mac") return [...mods.map((m) => MAC[m] ?? m), key];
+  const sorted = [...mods].sort((a, b) => PC_ORDER.indexOf(a) - PC_ORDER.indexOf(b));
+  return [...sorted.map((m) => (m === "cmd" ? superCap() : PC[m] ?? m)), PC_GLYPH[key] ?? key];
+}
+
+/** Caps as one string: "⌘⇧P" on a Mac, "Ctrl+⇧+P" on a PC. */
+export const joinCaps = (caps, style = keyStyle()) => caps.join(style === "mac" ? "" : "+");
+
+/** keys.json's "cmd-shift-p" as caps: ⌘ ⇧ P on a Mac, Super ⇧ P on a PC (⊞ ⇧ P on Windows); "ctrl-shift-f1" ⌃⇧F1. */
+export function specCaps(spec, style = keyStyle()) {
+  const k = String(spec);
+  const parts = k.endsWith("--") ? [...k.slice(0, -2).split("-"), "-"] : k.split("-");
+  const mods = parts.slice(0, -1).filter((p) => p in MAC);
+  const rest = parts.filter((p, i) => i === parts.length - 1 || !(p in MAC));
+  const word = (p) => (style === "pc" && PC_NAMED[p]) || NAMED[p] || (p.length === 1 ? p.toUpperCase() : p.charAt(0).toUpperCase() + p.slice(1));
+  const caps = modifierCaps(mods, word(rest.pop()), style);
+  return [...caps.slice(0, -1), ...rest.map(word), caps.at(-1)];
+}
+
+/** Keys written by hand in Mac glyphs ("⇧⏎ outside", "⌃R insert") as the shown style writes them; a lone ⏎ stays. */
+export function keysIn(text) {
+  const style = keyStyle();
+  if (style === "mac" || typeof text !== "string") return text;
+  return text.replace(/([⌘⌃⌥⇧]+)([^\s⌘⌃⌥⇧])/gu, (_m, mods, key) => joinCaps(modifierCaps([...mods].map((g) => GLYPH[g]), PC_GLYPH[key] ?? key.toUpperCase(), style), style));
+}
+
+/** A key as the shown style writes it: "ctrl p", "ctrl-p" and "ctrl+p" read "⌃P" (Ctrl+P), "⌘K" Super+K; the rest as given. */
 export function keyLabel(key) {
   const s = String(key);
-  if (!/^(ctrl|cmd|alt|opt|shift)[ +-]./i.test(s)) return s;
+  if (!/^(ctrl|control|cmd|super|win|alt|opt|option|shift)[ +-]./i.test(s)) return keysIn(s);
   const parts = s.split(/[ +-](?=.)/);
   const last = parts.pop();
-  return parts.map((p) => MODIFIER[p.toLowerCase()] ?? p).join("") + (last.length === 1 ? last.toUpperCase() : last);
+  return joinCaps(specCaps([...parts.map((p) => MODIFIER_NAME[p.toLowerCase()] ?? p), last.toLowerCase()].join("-")));
+}
+
+// A view's own keys (the editor's ⌘S, a list's ⌘⏎) are written in Mac terms, and a PC keyboard presses Ctrl for ⌘.
+const pcSpec = (mac) => mac.replace(/(^|-)cmd(?=-)/, "$1ctrl");
+
+/** A view's own key, written in Mac terms ("cmd-s"), as the shown style writes the key that does it: ⌘S, or Ctrl+S. */
+export const ownKey = (mac) => joinCaps(specCaps(keyStyle() === "pc" ? pcSpec(mac) : mac));
+
+/** A keystroke as a view's own keys are written (Mac terms): on a PC, Ctrl stands for ⌘ ("ctrl-s" reads "cmd-s"). */
+export function ownKeystroke(keystroke) {
+  const k = String(keystroke ?? "");
+  if (keyStyle() !== "pc" || !/^ctrl-/.test(k) || /^ctrl-(shift-)?tab$/.test(k) || k.startsWith("ctrl-cmd-")) return k;
+  return `cmd-${k.slice(5)}`;
 }
 
 /** Keys as shadcn's <Kbd>: "⌘K", ["⌘", "K"], or "ctrl-p" (written ⌃P); nothing in Cockpit Chat, which keeps keys to tooltips. */
@@ -223,7 +309,7 @@ export function Button(id, { label, icon, iconRight, variant = "default", size =
   // Cockpit Chat keeps key hints to tooltips: the key goes after two spaces, unless the tooltip says it already.
   if (kbd && layoutName() === "cockpit-chat") {
     const words = tooltip ?? (typeof label === "string" ? label : "");
-    tooltip = words.includes(kbd) ? words : words ? `${words}  ${kbd}` : kbd;
+    tooltip = words.includes(kbd) ? words : words ? `${words}  ${keyLabel(kbd)}` : keyLabel(kbd);
     kbd = undefined;
   }
   const v = (BUTTON[variant] ?? BUTTON.default)(k);
@@ -316,7 +402,7 @@ export function Card({ id, title, description, action, children = [], footer, pa
   return el;
 }
 
-/** shadcn tabs: a muted track with the active trigger raised. items: [{ value, label, count, icon }]. */
+/** shadcn tabs: a muted track with the active trigger raised. items: [{ value, label, count, icon, muted, tooltip }], a muted one faded, its tooltip saying why. */
 export function Tabs(id, { items, value, onChange }) {
   const k = tokens();
   return h_flex()
@@ -344,6 +430,8 @@ export function Tabs(id, { items, value, onChange }) {
           .text_color(on ? k.foreground : k.mutedFg)
           .when(on, (e) => e.bg(k.background).shadow_sm())
           .when(!on, (e) => e.hover((s) => s.text_color(k.foreground)))
+          .when(Boolean(item.muted), (e) => e.opacity(0.5))
+          .when(Boolean(item.tooltip), (e) => e.tooltip(item.tooltip))
           .on_click((ev, cx) => onChange(item.value, cx))
           .when(Boolean(item.icon), (e) => e.child(Icon(item.icon, { size: 14 })))
           .child(item.label)
@@ -980,7 +1068,80 @@ export function openMenu(items, { width = 220, at = null, clickOnly = false, byK
   const rows = keyedItems(items.filter(Boolean));
   const height = rows.reduce((h, i) => h + (i === "separator" ? 9 : 32), 10);
   // Opened from a key (`byKey`), the first item is already picked, so ↓ and ⏎ start from it; a click picks nothing.
-  openOverlay({ mod: "cockpit", props: { app: "menu", items: rows, ...(byKey ? { picked: 0 } : {}), ...(clickOnly ? { clickOnly: true } : {}) }, kind: "popup", at: menuAt(at, width, height), width, height, frame: "none" });
+  openOverlay({ mod: MOD, props: { app: "menu", items: rows, ...(byKey ? { picked: 0 } : {}), ...(clickOnly ? { clickOnly: true } : {}) }, kind: "popup", at: menuAt(at, width, height), width, height, frame: "none" });
+}
+
+/**
+ * No cockpit in this Herdr home (the layout or a mod copied on its own): what cockpit is and the two ways to install
+ * it. `what` is "layout" or "mod"; `onCopy(cx, text)` says a command was copied.
+ */
+export function installPanel(k, { what = "layout", onCopy = () => {} } = {}) {
+  const command = (id, text) =>
+    h_flex()
+      .id(id)
+      .gap(8)
+      .px(10)
+      .py(6)
+      .items_center()
+      .rounded(RADIUS.md)
+      .border_1()
+      .border_color(k.border)
+      .bg(k.muted)
+      .child(div().flex_1().min_w(0).font_family("JetBrains Mono").text_size(TEXT.xs).text_color(k.foreground).child(text))
+      .child(
+        Button(`${id}-copy`, {
+          icon: "copy",
+          variant: "ghost",
+          size: "icon-sm",
+          tooltip: "Copy",
+          onClick: (_e, cx) => {
+            cx.write_to_clipboard(text);
+            onCopy(cx, text);
+          },
+        }),
+      );
+  const way = (id, title, lines) =>
+    Card({ id, title, children: [v_flex().gap(6).children(lines.map((line, i) => command(`${id}-${i}`, line)))], padding: 14, gap: 10 });
+  return v_flex()
+    .id("home-install")
+    .size_full()
+    .overflow_y_scrollbar()
+    .items_center()
+    .child(
+      v_flex()
+        .w_full()
+        .max_w(620)
+        .px(28)
+        .py(48)
+        .gap(18)
+        .child(
+          h_flex()
+            .gap(14)
+            .items_center()
+            .child(image(`mods/${MOD}/cockpit.svg`).w(44).h(44).flex_none())
+            .child(
+              v_flex()
+                .gap(2)
+                .child(div().text_size(TEXT.xl).font_semibold().text_color(k.foreground).child("cockpit isn't installed"))
+                .child(div().text_size(TEXT.sm).text_color(k.mutedFg).child(`This ${what} is the front of cockpit, which needs its own install.`)),
+            ),
+        )
+        .child(
+          div()
+            .text_size(TEXT.base)
+            .text_color(k.foreground)
+            .child("cockpit puts every coding agent beside its work: whose move it is, its ticket, PR, CI and deploy, with your inbox, runbooks, meetings and releases one key away."),
+        )
+        .child(way("install-claude", "In Claude Code", ["/plugin install cockpit --marketplace quaresc/cockpit", "/cockpit:setup"]))
+        .child(way("install-shell", "With any other agent, in a shell", ["curl -fsSL https://raw.githubusercontent.com/quaresc/cockpit/main/install.sh | sh", "cockpit setup"]))
+        .child(
+          h_flex()
+            .gap(10)
+            .items_center()
+            .child(Button("install-guide", { label: "Install guide", icon: "external", variant: "outline", size: "sm", onClick: () => hub.openUrl("https://github.com/quaresc/cockpit#install").catch(() => {}) }))
+            .child(div().flex_1().text_size(TEXT.xs).text_color(k.dim).child(what === "layout" ? "Home fills in by itself once setup is done; your agents stay in the sidebar meanwhile." : "It fills in by itself once setup is done.")),
+        ),
+    );
 }
 
 /** The window's drawable size in px, or null outside a host call (tests, a closed window). */
@@ -1250,7 +1411,10 @@ export function Ring(value, { size = 48, stroke = 5, color, label } = {}) {
   let el = div().relative().size(size).flex_none().child(window.paint_path(track.build(), k.muted).absolute().inset_0());
   if (v > 0) {
     const a = Math.min(v, 0.9999) * 2 * Math.PI;
-    const arc = PathBuilder.stroke(stroke * z).move_to(c, c - r).arc_to(r, r, 0, a > Math.PI, true, c + r * Math.sin(a), c - r * Math.cos(a));
+    // One arc past half the circle draws wrong: such an arc goes as a half to the bottom, then the rest.
+    let arc = PathBuilder.stroke(stroke * z).move_to(c, c - r);
+    if (a > Math.PI) arc = arc.arc_to(r, r, 0, false, true, c, c + r);
+    arc = arc.arc_to(r, r, 0, false, true, c + r * Math.sin(a), c - r * Math.cos(a));
     el = el.child(window.paint_path(arc.build(), color ?? k.ring).absolute().inset_0());
   }
   return el.child(h_flex().absolute().inset_0().items_center().justify_center().text_size(TEXT.xs).font_semibold().text_color(k.foreground).child(label ?? `${Math.round(v * 100)}%`));
@@ -1306,6 +1470,11 @@ export function StatTile(id, { label, value, delta, deltaGood, hint, spark, spar
 // Boards: state chips, stage headings, metrics with mini bars, callouts (the Home board's pieces)
 
 /** Text in the mono face, for what you would type: branches, keys, numbers. */
+/** Markdown as cockpit draws it in a panel: selectable, links to the browser. */
+export function Markdown(id, text, { size = TEXT.sm } = {}) {
+  return TextView.markdown(id, String(text ?? "")).selectable(true).text_size(size).on_link_click((url) => hub.openUrl(url));
+}
+
 export function Mono(text, { size = TEXT.xs, color } = {}) {
   const k = tokens();
   return div().flex_none().font_family("JetBrains Mono").text_size(size).text_color(color ?? k.mutedFg).child(String(text ?? ""));
@@ -1508,7 +1677,7 @@ export function ToneButton(id, { label, tone, kbd, icon, onClick, tooltip, size 
     });
   if (icon) el = el.child(Icon(icon, { size: 14 }));
   if (label) el = el.child(label);
-  if (kbd) el = el.child(div().px(4).rounded(RADIUS.sm).bg(alpha(k.t.background, 0.18)).text_size(TEXT.xs).child(kbd));
+  if (kbd) el = el.child(div().px(4).rounded(RADIUS.sm).bg(alpha(k.t.background, 0.18)).text_size(TEXT.xs).child(keyLabel(kbd)));
   if (tooltip) el = el.tooltip(tooltip);
   return el;
 }

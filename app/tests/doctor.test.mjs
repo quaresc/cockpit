@@ -89,11 +89,13 @@ async function fixture(stdout = JSON.stringify(REPORT), answers = null, { entry 
       readTextFile: async (path) => state.files[path] ?? null,
       exec: async (...args) => (executed.push(args), { code: 0, stdout: "", stderr: "" }),
       window: () => ({ platform: "macos" }),
+      keys: () => [{ section: "layout:cockpit", keys: "cmd-shift-p", action: "cockpit.palette" }],
       theme: () => ({ foreground: "#eeeeee", muted: "#aaaaaa", dim: "#888888", background: "#101010", border: "#333333", hover: "#222222", accent: "#5555ff", ansi1: "#ff0000", ansi2: "#00ff00" }),
     },
     "gpui-kit": { ...d.primitives },
     "gpui-base": { ...d.primitives, InputState: { new: (o) => input(o) }, Input: { new: (s) => Object.assign(d.element("input"), { state: s }) } },
     "./hub.js": {
+      execCommand: async (...args) => (executed.push(args), { code: 0, stdout: "", stderr: "" }),
       cockpit: async (args) => (ran.push(args), answers ? answers.shift()(args) : { code: 0, stdout, stderr: "" }),
       act: async (...args) => {
         acts.push(args);
@@ -725,7 +727,7 @@ test("the header says the installed and published versions, and one click checks
   assert.ok(f.words(s.render(cx)).some((w) => w.startsWith("Cockpit 0.40.4 · 0.41.0 is out · checked ")), "the header's line");
   assert.ok(button("Check for updates"), "the check stays one click away");
   button("Update to 0.41.0").made.find(([name]) => name === "on_click")[1]({}, cx);
-  assert.deepEqual(plain(f.opened.at(-1).props), { app: "update", after: false, person: true });
+  assert.deepEqual(plain(f.opened.at(-1).props), { app: "update", after: false, person: true, known: { current: "0.40.4", latest: "0.41.0" }, out: true });
   assert.equal(f.acts.filter(([app]) => app !== "options" && app !== "update").length, 0, "nothing installs from the sheet");
 });
 

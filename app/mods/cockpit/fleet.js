@@ -1,7 +1,8 @@
 // The agents as the shell's views see them: Herdr's live agents (status, place, times) joined with the hub's `agents`
 // view (question, recap, branch, PR, CI, changes, cost), each placed in a stage: whose move it is.
 
-import { agents, spaces, panes, run, notify } from "herdr";
+import { agents, spaces, panes, terminals, run, notify } from "herdr";
+import * as herdr from "herdr";
 import * as hub from "./hub.js";
 import { showWork, pinChat, readInChat } from "./screens.js";
 
@@ -66,7 +67,7 @@ export function questionOf(row) {
   );
   const at = q.permission ? -1 : choices.findIndex((c) => c.n === q.cursor);
   const text = String(q.text ?? q.question ?? "").replace(/\n?>\s*$/, "").trim();
-  return { text, kind: q.kind ?? (choices.length ? "single" : "text"), choices, cursor: at, permission: Boolean(q.permission), ask: q.ask ?? null, asked: q.asked ?? null, preview: q.preview ?? "", cut: q.cut === true, unasked: Array.isArray(q.unasked) ? q.unasked : [], terminal_only: q.terminal_only || null };
+  return { text, kind: q.kind ?? (choices.length ? "single" : "text"), choices, cursor: at, permission: Boolean(q.permission), ask: q.ask ?? null, asked: q.asked ?? null, preview: q.preview ?? "", cut: q.cut === true, unasked: Array.isArray(q.unasked) ? q.unasked : [], terminal_only: q.terminal_only || null, markdown: q.markdown === true, view: q.view || null };
 }
 
 /**
@@ -135,6 +136,8 @@ export function fleet(rows, home) {
       // Herdr's word can stay blocked after the prompt went: the hub read the agent's screen and transcript since.
       status: a.status == null ? a.status : agentStatus(a.status) === "blocked" && r.status && r.status !== "blocked" ? agentStatus(r.status) : agentStatus(a.status),
       interrupted: Boolean(r.interrupted),
+      // Its turn closed, it works on what it left running ("1 shell still running"), as the hub reads it.
+      background: r.status === "working" ? r.background ?? null : null,
       error: r.error ?? null,
       // The hub names an agent (`names::pick`, its tab's label included); until it lists one, Herdr's title stands in.
       title: r.title ?? a.title ?? a.address,
@@ -162,6 +165,8 @@ export function fleet(rows, home) {
       checks: typeof r.ci === "object" && r.ci?.total ? { done: r.ci.done, total: r.ci.total } : null,
       changes: r.changes ? { added: r.changes.added ?? r.changes.add ?? 0, removed: r.changes.removed ?? r.changes.del ?? 0, files: r.changes.files ?? 0, ahead: r.changes.ahead ?? 0, behind: r.changes.behind ?? 0 } : null,
       cost: r.cost ?? null,
+      // CPU and memory of its process, {cpu, mem, history}: the chip on its Home card.
+      load: r.load ?? null,
       time: r.time ?? r.time_on_ticket ?? null,
       snoozed: r.snoozed ?? null,
       // Set aside by the person until it asks something new: {at}, or null.
@@ -185,6 +190,20 @@ export function needing(rows) {
   const asks = (r) => !r.dismissed && (r.stage === "needs_you" || Boolean(r.question));
   const failed = (r) => !asks(r) && !r.dismissed && (r.stage === "failed" || agentStatus(r.status) === "failed");
   return [...rows.filter(asks), ...rows.filter(failed)];
+}
+
+/** The Dock badge for this many agents that need you: their count, none at zero or when turned off. */
+export const badgeText = (n, on = true) => (on && n > 0 ? String(n) : null);
+
+/**
+ * Puts the count on the Herdr app's Dock icon when it changes, once for every copy that draws it; a Herdr older than
+ * 0.1.16 has no badge.
+ */
+export function showBadge(n, on = true) {
+  const text = badgeText(n, on);
+  if (globalThis.cockpitBadge === text) return;
+  globalThis.cockpitBadge = text;
+  herdr.setBadge?.(text);
 }
 
 /**
@@ -218,6 +237,12 @@ export function refuseRemoteAgent(agent) {
   if (!agent?.remote) return false;
   notify({ title: "Read-only remote desk", body: "Archiving a runner's agent needs a local cockpit installation.", level: "info" });
   return true;
+}
+
+/** The live terminals an agent started under its own (`hc run`), by their parent's address; none on a remote desk. */
+export function childTerminals(address) {
+  if (!address || String(address).includes("/")) return [];
+  return (terminals() ?? []).filter((t) => t.parent === address && t.state === "live");
 }
 
 /** The hub's agents actions, by the contract the agents view keeps: answer, recap, snooze, seen, dismiss, fork. */

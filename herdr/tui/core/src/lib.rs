@@ -4,12 +4,15 @@
 //! routines' files, and the palette, dialogs, toasts, text field, shared keys, a row pointed at from outside, widgets,
 //! animations and screen snapshots.
 
+pub mod accounts;
 pub mod actions;
 pub mod acts;
 pub mod agent;
 pub mod anim;
 pub mod bridge;
+pub mod browser;
 pub mod cleanup;
+pub mod commands;
 pub mod deliver;
 pub mod dialog;
 pub mod files;
@@ -23,11 +26,13 @@ pub mod input;
 pub mod jsonedit;
 pub mod keys;
 pub mod models;
+pub mod modes;
 pub mod names;
 pub mod notify;
 pub mod options;
 pub mod palette;
 pub mod peer;
+pub mod platform;
 pub mod pointed;
 pub mod resume;
 pub mod routines;
@@ -36,6 +41,7 @@ pub mod seen;
 pub mod sites;
 pub mod sources;
 pub mod started;
+pub mod switches;
 pub mod term;
 pub mod testing;
 pub mod text;

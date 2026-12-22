@@ -18,7 +18,7 @@ function find(node, id) {
   return null;
 }
 
-async function fixture({ layoutName = "cockpit-chat", shared: given = {}, native = {} } = {}) {
+async function fixture({ layoutName = "cockpit-chat", shared: given = {} } = {}) {
   const tree = JSON.parse(await readFile(new URL(`../layouts/${layoutName}.json`, import.meta.url), "utf8"));
   const calls = [];
   const state = new Map(Object.entries({ layout: layoutName, "cockpit.app": "chat", ...given }));
@@ -53,7 +53,6 @@ async function fixture({ layoutName = "cockpit-chat", shared: given = {}, native
       panes: () => [],
       notify: () => null,
       keys: () => [],
-      machines: () => [],
       window: () => ({ platform: "macos", titlebar: "none", fullscreen: false }),
       theme: () => ({ foreground: "#ededed", background: "#1e1e1e", hover: "#2a2a2a", muted: "#a0a0a0", dim: "#707070", border: "#333333" }),
     },
@@ -63,7 +62,6 @@ async function fixture({ layoutName = "cockpit-chat", shared: given = {}, native
     // The drawer's own `show`, standing for the real view: only whether it is held matters here.
     "./show.js": { default: class { init() {} close() {} tick() {} render() { return element(); } } },
   };
-  Object.assign(imports.herdr, native);
   const sources = new Map(), modules = new Map();
   for (const name of await readdir(MODS)) {
     if (!name.endsWith(".js")) continue;
@@ -88,7 +86,7 @@ async function fixture({ layoutName = "cockpit-chat", shared: given = {}, native
     modules.set(name, module);
     return module;
   }
-  const module = new SourceTextModule('export * as screens from "./screens.js"; export * as top from "./chat-top.js"; export * as commands from "./commands.js"; export { default as Sidebar } from "./sidebar.js"; export { default as SidePeek } from "./side-peek.js"; export { default as PanelPeek } from "./panel-peek.js"; export { default as Code, openCode } from "./code.js";', { context });
+  const module = new SourceTextModule('export * as screens from "./screens.js"; export * as top from "./chat-top.js"; export * as commands from "./commands.js"; export { default as SidePeek } from "./side-peek.js"; export { default as PanelPeek } from "./panel-peek.js"; export { default as Code, openCode } from "./code.js";', { context });
   await module.link(load);
   await module.evaluate();
   return { ...module.namespace, tree, state, calls, node: (id) => find(tree, id) };
@@ -213,49 +211,31 @@ test("⌘⌥B opens a closed panel at the first press, even when the other layou
   assert.equal(f.node("panel").hidden, false, "opened, not closed again");
   // On another child it switches to it; on the one it shows it closes.
   f.commands.togglePanel("files");
-  assert.equal(f.node("panel-body").active, "files");
+  assert.equal(f.node("panel-body").active, "project-files", "cockpit's Files, chat.projectPanels being on unless set off");
   assert.equal(f.node("panel").hidden, false);
   f.commands.togglePanel("files");
   assert.equal(f.node("panel").hidden, true);
 });
 
-test("the agent drawer lists working agents first, including before agents that need attention", async () => {
+test("the agent drawer's list keeps its rows' height and scrolls, its places and settings under it", async () => {
   const f = await fixture();
   f.node("sidebar").hidden = true;
   const drawer = Object.create(f.SidePeek.prototype);
-  const row = (id, stage, status = stage) => ({ terminal: `app:${id}`, address: id, title: id, stage, status });
-  drawer.rows = { agents: [
-    ...Array.from({ length: 10 }, (_, i) => row(`idle-${i}`, "idle")),
-    row("done-1", "done"), row("working-1", "working"), row("waiting-1", "needs_you", "blocked"),
-  ] };
+  drawer.rows = { agents: Array.from({ length: 30 }, (_, i) => ({ terminal: `app:t${i}`, address: `t${i}`, title: `Task ${i}`, stage: "idle", status: "idle" })) };
   drawer.update = null;
-  const ids = [];
-  const visit = (element) => {
-    for (const [method, ...args] of element?.made ?? []) {
-      if (method === "id") ids.push(args[0]);
-      for (const child of args.flat()) if (child?.made) visit(child);
-    }
+  const parent = new Map();
+  const seen = [];
+  const visit = (el, up) => {
+    parent.set(el, up);
+    seen.push(el);
+    for (const [, ...args] of el.made) for (const child of args.flat()) if (child?.made) visit(child, el);
   };
-  visit(drawer.render());
-  const groups = ids.filter((id) => id.startsWith("peek-stage-"));
-  assert.deepEqual(groups, ["peek-stage-working", "peek-stage-needs_you", "peek-stage-done", "peek-stage-idle"]);
-  for (const agent of drawer.rows.agents) assert.ok(ids.includes(`peek-${agent.terminal}`), `${agent.address} stays listed`);
-});
-
-test("space presence checks build no terminal elements for folded spaces and build expanded lines once", async () => {
-  const spaces = Array.from({ length: 30 }, (_, i) => ({ id: `space-${i}`, name: `demo-${i}`, tabs: [{ id: `tab-${i}` }] }));
-  const panes = spaces.map((s, i) => ({ terminal: `demo-${i}`, tab: s.tabs[0].id }));
-  const f = await fixture({ native: { spaces: () => spaces, panes: () => panes } });
-  const sidebar = Object.create(f.Sidebar.prototype);
-  sidebar.agents = { rows: [] };
-  sidebar.machineList = [];
-  sidebar.repoOf = () => null;
-  const rendered = [];
-  sidebar.termRows = (_k, s) => { rendered.push(s.id); return []; };
-  f.state.set("cockpit.spaces.folded", spaces.map((s) => s.id));
-  sidebar.spaceRows({}, {});
-  assert.equal(rendered.length, 0, "folded spaces never build hidden terminal rows");
-  f.state.set("cockpit.spaces.folded", []);
-  sidebar.spaceRows({}, {});
-  assert.deepEqual(rendered, spaces.map((s) => s.id), "each expanded space builds terminal rows just once");
+  visit(drawer.render(), null);
+  const has = (el, name) => el.made.some(([method]) => method === name);
+  const body = seen.find((el) => el.made.some(([method, id]) => method === "id" && id === "side-peek-body"));
+  assert.ok(has(body, "overflow_y_scroll") && has(body, "max_h"), "the list scrolls within the drawer's height");
+  let row = seen.find((el) => el.made.some(([method, id]) => method === "id" && id === "peek-app:t29"));
+  assert.ok(row, "the last agent is listed");
+  while (parent.get(row) !== body) row = parent.get(row);
+  assert.ok(has(row, "flex_none"), "its rows are never squeezed into that height");
 });

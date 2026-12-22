@@ -15,6 +15,7 @@ impl Fixture {
         sh(root, &["git", "init", "-q", "--bare", "-b", "main", "remote.git"]);
         sh(root, &["git", "clone", "-q", "remote.git", "repos/api"]);
         let api = root.join("repos/api");
+        sh(&api, &["git", "config", "core.autocrlf", "false"]);
         std::fs::write(api.join("README.md"), "acme api\n").expect("a file");
         commit(&api, "first");
         sh(&api, &["git", "push", "-q", "origin", "main"]);
@@ -41,7 +42,11 @@ impl Fixture {
 }
 
 fn sh(dir: &Path, argv: &[&str]) {
-    let out = Command::new(argv[0]).args(&argv[1..]).current_dir(dir).output().expect("the command runs");
+    let mut command = Command::new(argv[0]);
+    if argv[0] == "git" {
+        command.args(["-c", "core.autocrlf=false"]);
+    }
+    let out = command.args(&argv[1..]).current_dir(dir).output().expect("the command runs");
     assert!(out.status.success(), "{argv:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -54,7 +59,17 @@ fn stub(mode: bool) -> Agent {
     let mut a = agent::builtin()[0].clone();
     a.id = "stub".into();
     a.name = "Stub".into();
-    a.bin = "/bin/echo".into();
+    #[cfg(unix)]
+    {
+        a.bin = "/bin/echo".into();
+    }
+    #[cfg(windows)]
+    {
+        a.bin = cockpit_core::platform::shell().parent().unwrap().join("../usr/bin/echo.exe").to_string_lossy().into_owned();
+        if !Path::new(&a.bin).is_file() {
+            a.bin = cockpit_core::platform::shell().parent().unwrap().join("echo.exe").to_string_lossy().into_owned();
+        }
+    }
     a.aliases = vec![];
     a.models = vec![];
     a.start = vec!["{bin}".into(), "{prompt}".into()];
@@ -146,6 +161,8 @@ fn world<'a>(f: &Fixture, cfg: Config, desk: &'a Fake) -> World<'a> {
         github: &offline,
         tracker: &no_tracker,
         take: no_take,
+        accounts: Vec::new(),
+        own_account: String::new(),
     }
 }
 
@@ -253,7 +270,7 @@ fn a_prompt_plans_a_new_worktree_from_its_remote() {
         ("worktree", "me/fix-login-redirect", "main", "fix-login-redirect", "origin")
     );
     assert!(p.new_branch);
-    assert!(p.path.ends_with("home/.herdr/worktrees/api/me-fix-login-redirect"), "{}", p.path);
+    assert!(Path::new(&p.path).ends_with("home/.herdr/worktrees/api/me-fix-login-redirect"), "{}", p.path);
     let steps: Vec<&str> = p.steps.iter().map(|(s, _)| *s).collect();
     assert_eq!(steps, ["fetch", "worktree", "space", "agent"]);
     assert_eq!(p.prompt, "Fix the login redirect");
@@ -280,6 +297,15 @@ fn a_prompt_plans_a_new_worktree_from_its_remote() {
     let bare = plan_in(&w, &request(json!({"text": "", "repo": "api", "worktree": "here"})));
     assert!(bare.ok() && bare.prompt.is_empty(), "an agent with no prompt, in the checkout: {:?}", bare.blockers);
     assert!(bare.steps.iter().any(|(_, t)| t.ends_with("with no prompt")));
+}
+
+#[test]
+fn a_linked_worktree_beside_its_checkout_is_not_a_repo() {
+    let f = Fixture::new();
+    sh(&f.api(), &["git", "worktree", "add", "-q", "../api.feature-quotas", "-b", "feature-quotas"]);
+    let desk = Fake::default();
+    let w = world(&f, f.cfg(json!({})), &desk);
+    assert_eq!(plan_in(&w, &request(json!({"text": "Fix it"}))).repos, ["api"]);
 }
 
 #[test]
@@ -456,13 +482,20 @@ fn a_run_makes_one_worktree_one_space_and_one_agent() {
     assert_eq!(note, "started Stub in \u{201c}eng-415\u{201d}");
     let path = f.root().join("home/.herdr/worktrees/api/me-eng-415-quota-reset-midnight-utc");
     assert!(path.join("README.md").exists());
-    assert_eq!(desk.opened.borrow().as_slice(), [(path.to_string_lossy().into_owned(), "eng-415".to_string())]);
+    assert_eq!(
+        desk.opened.borrow().iter().map(|(folder, label)| (PathBuf::from(folder), label.clone())).collect::<Vec<_>>(),
+        [(path.clone(), "eng-415".to_string())]
+    );
     let line = desk.typed.borrow()[0].clone();
     assert!(line.starts_with("sh ") && !line.contains("ENG-415"), "nothing from the ticket is typed: {line}");
     let script = script_of(&line);
+    #[cfg(unix)]
     assert!(script.ends_with("exec /bin/echo ''\"$(cat \"$P\")\"'' --model fast\n"), "{script}");
     let file = script.lines().find_map(|l| l.strip_prefix("P=")).expect("the prompt's file").trim_matches('\'').to_string();
-    assert!(file.starts_with(&f.cache().join("start/t-run-").to_string_lossy().into_owned()) && file.ends_with(".prompt"), "a name of its own: {file}");
+    assert!(
+        file.replace('\\', "/").starts_with(&f.cache().join("start/t-run-").to_string_lossy().replace('\\', "/")) && file.ends_with(".prompt"),
+        "a name of its own: {file}"
+    );
     let prompt = std::fs::read_to_string(&file).expect("the prompt's file");
     assert!(prompt.starts_with("Start ENG-415") && prompt.contains("start with the cron"), "{prompt}");
     let run = shown("t-run");
@@ -620,6 +653,7 @@ fn cancel_removes_what_the_start_made_and_retry_runs_setup_again() {
 /// Cancel during a driven start's setup ends the setup's process group first, then removes the worktree, and the run
 /// stays cancelled whatever the setup's end says. The hub is kept alive meanwhile.
 #[test]
+#[cfg(unix)]
 fn cancel_ends_a_driven_setup_before_its_worktree_goes() {
     let f = Fixture::new();
     let desk = Fake::default();
@@ -755,4 +789,39 @@ fn an_agent_that_takes_no_prompt_as_it_starts_is_never_said_to_start_on_the_work
     assert!(step(&stub).starts_with("start Stub on "), "{}", step(&stub));
     assert_eq!(queue_first_prompt(&stub, "app:t9"), "", "an agent that took it on its command line queues nothing");
     assert_eq!(queue_first_prompt(&p, "app:t9"), " · the prompt was not queued: paste it once the agent is up", "no queue here: it says so");
+}
+
+#[test]
+fn an_agent_on_several_accounts_starts_on_the_one_picked_else_the_default() {
+    let f = Fixture::new();
+    let desk = Fake::default();
+    let mut w = world(&f, f.cfg(json!({})), &desk);
+    let account = |dir: &str, name: &str, default: bool| accounts::Account { dir: dir.into(), name: name.into(), default, signed_in: Value::Null };
+    w.accounts = vec![account("/home/me/.claude", "Personal", true), account("/home/me/.claude-work", "Work", false)];
+    w.own_account = "/home/me/.claude".into();
+    w.agents[0].account_env = Some("CLAUDE_CONFIG_DIR".into());
+    w.agents[1].account_env = None;
+    let names: Vec<Value> = choices(&w)["agents"].as_array().unwrap().iter().map(|a| json!(a["accounts"].as_array().unwrap().len())).collect();
+    assert_eq!(names, [json!(2), json!(0)], "only an agent with an account variable offers the accounts");
+
+    let default = plan_in(&w, &request(json!({"text": "Tidy the logs", "repo": "api"})));
+    assert_eq!((default.account.as_str(), default.json()["accountName"].as_str()), ("/home/me/.claude", Some("Personal")));
+    let work = plan_in(&w, &request(json!({"text": "Tidy the logs", "repo": "api", "account": "/home/me/.claude-work/"})));
+    assert!(work.ok() && work.steps.iter().any(|(_, t)| t.contains("(Work account)")), "{:?}", work.steps);
+    let script = script_for(&work, Path::new("/m"), Path::new("/p"));
+    assert!(script.contains("\nexport CLAUDE_CONFIG_DIR=/home/me/.claude-work\n"), "{script}");
+
+    let gone = plan_in(&w, &request(json!({"text": "Tidy the logs", "repo": "api", "account": "/home/me/.claude-gone"})));
+    assert_eq!(blocker_steps(&gone), ["agent"]);
+    assert_eq!(gone.blockers[0].fixes[0], ("Use the default account".to_string(), json!({"account": ""})));
+    // A session cockpit drives runs on the hub's own account: another one goes to a terminal.
+    let driven = plan_in(&w, &request(json!({"text": "Tidy the logs", "repo": "api", "account": "/home/me/.claude-work", "driven": true})));
+    assert_eq!(driven.blockers.iter().map(|b| (b.step, b.fixes[0].0.as_str())).collect::<Vec<_>>(), [("agent", "Start it in a terminal")]);
+    assert!(plan_in(&w, &request(json!({"text": "Tidy the logs", "repo": "api", "driven": true}))).ok());
+
+    let other = plan_in(&w, &request(json!({"text": "Tidy the logs", "repo": "api", "agent": "moded", "account": "/home/me/.claude-work"})));
+    assert!(other.account.is_empty() && other.notes.iter().any(|n| n.contains("one account")), "{:?}", other.notes);
+    assert!(!script_for(&other, Path::new("/m"), Path::new("/p")).contains("export"));
+    w.accounts.truncate(1);
+    assert!(plan_in(&w, &request(json!({"text": "Tidy the logs", "repo": "api"}))).account.is_empty(), "one account, nothing to pick");
 }

@@ -3,6 +3,13 @@
 
 import net from "net";
 import { exec, appHome, readTextFile, run, window as win } from "herdr";
+import * as herdr from "herdr";
+
+/** What `herdr-app check` gets in place of the hub: a check loads the mod for real, and must start or reach nothing. */
+const CHECKING = "herdr-app check is loading the mod: it starts and asks nothing";
+
+/** Whether `herdr-app check` loads the mod now; a Herdr older than 0.1.16 never says so. */
+export const checking = () => Boolean(herdr.checking?.());
 
 /** Closes a socket, already closed or not: a throw here would end the subscription that is tidying up. */
 const close = (socket) => {
@@ -67,6 +74,12 @@ export function within(cx, promise, ms, what) {
   return Promise.race([promise, late]).finally(() => timer?.cancel());
 }
 
+/**
+ * How often a subscription promises the hub a line, in seconds. A copy of the mod that Herdr reloads away keeps its
+ * sockets open but runs no more: the hub ends a subscription that breaks the promise three times over.
+ */
+const KEEPALIVE_SECS = 30;
+
 /** Waits `ms` on the context's timer (mods have no setTimeout). */
 export const sleep = (cx, ms) => new Promise((resolve) => cx.timer.after(ms, () => resolve()));
 
@@ -109,7 +122,8 @@ export const isNotInstalled = (e) => String(e?.message ?? e ?? "").includes(NOT_
 export function openUrl(url) {
   const platform = win()?.platform;
   if (platform === "macos") return exec("open", [url]);
-  if (platform === "windows") return exec("cmd", ["/c", "start", "", url]);
+  // Not cmd /c start: cmd runs whatever follows an `&` in the URL. Web links only, as a join link comes from a calendar invite.
+  if (platform === "windows") return /^https?:\/\//i.test(url) ? exec("rundll32", ["url.dll,FileProtocolHandler", url]) : Promise.reject(new Error(`not a web link: ${url}`));
   return exec("xdg-open", [url]);
 }
 
@@ -129,6 +143,35 @@ export async function install() {
   }
   installed = { at: Date.now(), value, text };
   return installed.value;
+}
+
+/** The saved space selection on the hub's machine, with the resolved copy for settings that need parsing or migration. */
+export async function pinnedSpaces() {
+  const { cache, home, machine } = await install();
+  const on = machine ? { on: machine } : undefined;
+  for (const path of [`${home}/.config/cockpit/config.json`, `${cache}/config.json`]) {
+    try {
+      const spaces = JSON.parse(await readTextFile(path, on))?.spaces;
+      if (Array.isArray(spaces)) return spaces.map((s) => (typeof s === "string" ? s : s?.name)).filter((s) => typeof s === "string" && s);
+    } catch {}
+  }
+  return null;
+}
+
+/** Reads the space selection at startup and on connection, keeping the last good selection during a failed read. */
+export function followPinnedSpaces(cx, onSpaces) {
+  let request = 0;
+  const refresh = (cx) => {
+    const attempt = ++request;
+    cx.spawn(async (cx) => {
+      const spaces = await pinnedSpaces().catch(() => null);
+      if (spaces !== null && attempt === request) onSpaces(spaces, cx);
+    });
+  };
+  refresh(cx);
+  return (state, cx) => {
+    if (state === "live") refresh(cx);
+  };
 }
 
 /** hub.json as written; a read the window never answers (a copy made in the middle of a layout switch) gives up. */
@@ -155,6 +198,7 @@ async function stoppedOnPurpose(cx) {
  * purpose, or a remote runner's: a window never restarts those by itself.
  */
 export async function startHub({ explicit = false, cx = null } = {}) {
+  if (checking()) throw new Error(CHECKING);
   const s = (globalThis.cockpitHubStart ??= { starting: null, failed: null, at: 0 });
   if (!explicit) {
     // A runner's hub is found again (its port and token) but never started from a desk by itself.
@@ -369,8 +413,25 @@ async function connect(state, cx) {
   }
 }
 
+/** The program to exec for `name`. On Windows exec() finds only .exe files on the app's PATH, so Git's tools (env, sh)
+ *  are named by the folder `cockpit app install` recorded. */
+export async function tool(name) {
+  if (win()?.platform !== "windows") return name;
+  const { unixbin } = await install();
+  if (!unixbin) throw new Error("cockpit.json does not name Git's tools: re-run `cockpit app install`");
+  return `${unixbin}/${name}.exe`;
+}
+
+/** A shell script with Git's utilities on PATH on Windows. */
+export const shellScript = (script) => win()?.platform === "windows" ? `PATH="/usr/bin:$PATH"; export PATH\n${script}` : script;
+
+/** exec() of a command that may be a .cmd shim (code, cursor). On Windows the shim is run by name, never through cmd /c, so the
+ *  arguments are escaped for a batch file by Herdr's Rust exec (1.77.2+ refuses what it cannot escape); an editor shipping an .exe is run as it is. */
+export const execCommand = (name, args) => (win()?.platform === "windows" ? exec(`${name}.cmd`, args).catch(() => exec(name, args)) : exec(name, args));
+
 /** Runs the cockpit binary on the install's HOME, driving this Herdr window: { code, stdout, stderr }. */
 export async function cockpit(args) {
+  if (checking()) throw new Error(CHECKING);
   const { bin, home, env = {}, machine, host } = await install();
   const vars = Object.entries(env).filter(([k]) => !machine || k !== "HERDR_APP_HOME").map(([k, v]) => `${k}=${v}`);
   if (machine) {
@@ -394,7 +455,10 @@ export async function cockpit(args) {
     if (args[0] !== "hub" || !(["start", "ping", "shown"].includes(args[1]) || runner)) throw new Error(READ_ONLY);
     return exec("env", [...vars, `HOME=${home}`, `COCKPIT_HUB_LISTEN=${host}`, "COCKPIT_FRONTEND=app", bin, ...args], { on: machine });
   }
-  return exec("env", [`HOME=${home}`, `HERDR_APP_HOME=${appHome()}`, "COCKPIT_FRONTEND=app", ...vars, bin, ...args]);
+  const own = [`HOME=${home}`, `HERDR_APP_HOME=${appHome()}`, "COCKPIT_FRONTEND=app", ...vars];
+  // Git's env.exe re-quotes and path-converts the arguments it hands a Windows program, so cockpit takes its environment itself.
+  if (win()?.platform === "windows") return exec(bin, [...own.flatMap((v) => ["--env", v]), ...args]);
+  return exec(await tool("env"), [...own, bin, ...args]);
 }
 
 /**
@@ -402,6 +466,7 @@ export async function cockpit(args) {
  * are bounded on its timer; one sent and never answered throws with `unconfirmed` (see `isUnconfirmed`).
  */
 export async function request(op, fields = {}, cx = null) {
+  if (checking()) throw new Error(CHECKING);
   // A page opens from the window itself: macOS keeps the browser behind when a background process (the hub) asks.
   if (op === "act" && fields.action === "open_url" && typeof fields.args?.[0] === "string") {
     const url = fields.args[0];
@@ -618,6 +683,7 @@ function beatFor(cx, state, tick) {
  *   subscribe(cx, { views: ["todo"] }, (m, cx) => { this.model = m.value; cx.notify(); });
  */
 export function subscribe(cx, { views = [], docs = [], notify = false, focus = null }, onMessage, onState = () => {}) {
+  if (checking()) return { stopped: true, stop() {} };
   // `beat` moves while the copy lives (a copy the window dropped stops beating); `port` names the hub it is on;
   // `attempt` numbers the task following the hub, `moved` is when it last got anywhere, `answered` whether the hub ever
   // answered it (live or an error).
@@ -658,7 +724,8 @@ export function subscribe(cx, { views = [], docs = [], notify = false, focus = n
           if (!current()) break;
           state.socket = socket;
           state.port = port;
-          await socket.write(JSON.stringify({ op: "subscribe", token, views, docs, notify }) + "\n");
+          await socket.write(JSON.stringify({ op: "subscribe", token, views, docs, notify, keepalive: KEEPALIVE_SECS }) + "\n");
+          let wrote = Date.now();
           state.connecting = false;
           state.answered = true;
           reached();
@@ -681,6 +748,11 @@ export function subscribe(cx, { views = [], docs = [], notify = false, focus = n
               deadline?.cancel();
             }
             if (line === null || !current()) break;
+            // The hub writes at least every 10 s, so answering a line keeps the promise of one every KEEPALIVE_SECS.
+            if (Date.now() - wrote >= (KEEPALIVE_SECS - 5) * 1000) {
+              await socket.write("\n");
+              wrote = Date.now();
+            }
             if (!line.trim()) continue;
             const message = JSON.parse(line);
             if (message.error) throw new Error(message.error);

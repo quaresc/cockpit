@@ -11,9 +11,12 @@ async function fixture(layout = "cockpit", live = null) {
       agents: () => live ?? [{ address: "t7", tab: "tab7", space: "s1", status: "working", title: "Local agent" }],
       spaces: () => [{ id: "s1", tabs: [{ id: "tab7" }] }],
       panes: () => [{ terminal: "runner/t7", tab: "rtab", status: "done" }, { terminal: "runner/t8", tab: "rtab", status: "idle" }],
+      terminals: () => [{ address: "t9", parent: "t7", state: "live", name: "tests", status: "working" }, { address: "t10", parent: "t7", state: "ended", name: "old" }, { address: "t11", parent: "t8", state: "live" }],
       run: (...args) => calls.push(args),
       setShared: (...args) => calls.push(["shared", ...args]),
       shared: key => (key === "layout" ? layout : null),
+      // The Cockpit layout's column beside Home's board; Cockpit Chat has none.
+      layout: () => ({ id: "root", children: layout === "cockpit-chat" ? [] : [{ id: "home-agent", hidden: true }] }),
       notify: notice => notices.push(notice),
     },
     "./hub.js": { act: () => { throw new Error("no hub action expected"); }, openUrl: () => {} },
@@ -153,6 +156,17 @@ test("local Go, Peek, Open beside and Archive handlers retain their commands", a
   assert.equal(f.notices.length, 0);
 });
 
+test("Home's Focus in Cockpit Chat, which has no column beside the board, opens the agent's chat", async () => {
+  const f = await fixture("cockpit-chat");
+  const home = new f.fleet.Home();
+  home.toasts = { push() {} };
+  const [agent] = f.fleet.fleet({ agents: [{ address: "t7", terminal: "app:t7", title: "Local task", herdr: true }] }, {});
+  home.openBeside({ notify() {} }, agent);
+  const names = f.calls.map((c) => c[0]);
+  assert.ok(names.includes("agent.focus"), names.join(" "));
+  assert.ok(!names.includes("layout.show"), "no layout.show of a node the layout lacks");
+});
+
 test("every view reads an agent's status through one helper: error is failed, an unknown word needs a look", async () => {
   const { fleet } = await fixture();
   const read = ["working", "blocked", "failed", "error", "done", "idle", "", null, "compacting"].map(fleet.agentStatus);
@@ -199,7 +213,7 @@ test("a blocked agent with nothing to read says what it waits on, never a line o
   assert.equal(at("t41").question.text, "Which limit?");
   const src = await readFile(new URL("../mods/cockpit/agentsui.js", import.meta.url), "utf8");
   const card = src.slice(src.indexOf("export function WaitsCard"), src.indexOf("/** How many of what a permission would do"));
-  assert.match(card, /"Open terminal"/, "the way to its terminal is the card's action");
+  assert.match(card, /label: "Go to agent"/, "the way to its terminal is the card's action");
   assert.doesNotMatch(card, /startReply|TextField|model\.answer/, "it takes no reply: nothing on its screen reads as a question");
   assert.match(src, /if \(!row\.question && row\.waits\) return WaitsCard\(/, "every question card draws it");
 });
@@ -245,4 +259,14 @@ test("a dismissed agent leaves Needs you, the bell and Home's count, and stays i
   assert.equal(at("t4").dismissed, null, "a snooze is not a dismissal");
   assert.equal(at("t4").snoozed.label, "till it changes");
   assert.equal(fleet.stageOf({ hubStage: "dismissed" }), "dismissed");
+});
+
+test("the terminals an agent started under its own are its live children alone, which the sidebar lists under it", async () => {
+  const { fleet } = await fixture();
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(plain(fleet.childTerminals("t7").map((t) => t.address)), ["t9"], "live, and under that parent");
+  assert.deepEqual(plain(fleet.childTerminals("runner/t7")), [], "a runner's agents have no children here");
+  assert.deepEqual(plain(fleet.childTerminals("")), []);
+  const sidebar = Object.create(fleet.Sidebar.prototype);
+  assert.deepEqual(plain(sidebar.subRows({}, { address: "t7", remote: "runner" })), [], "a remote row lists none");
 });

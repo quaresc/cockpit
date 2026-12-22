@@ -270,7 +270,7 @@ fn done_by_hand_closes_the_running_handoff() {
 
 #[test]
 fn a_step_a_focus_request_selected_takes_no_key_that_acts_until_a_move() {
-    let (mut app, _) = open("focus", Density::Comfortable);
+    let (mut app, _) = open("focus-pointed", Density::Comfortable);
     app.focus("eng-420#4d");
     let before = app.selected;
     for code in [KeyCode::Enter, KeyCode::Char('x'), KeyCode::Char('v'), KeyCode::Char('r')] {
