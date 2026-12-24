@@ -14,7 +14,7 @@ tools are not mapped.
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `reposDir` | `~` | The folder holding your git checkouts. |
+| `reposDir` | `~` | The folder holding your git checkouts. A checkout right inside another one counts too, as a repo of its own, unless two at the same depth share a name. |
 | `worktrees` | `false` | The inbox starts work on a branch checked out nowhere in a new herdr worktree. |
 | `start.branch` | `{prefix}/{key}-{slug}` | The branch Start work makes for a ticket or a prompt: `{key}` is the ticket's key, `{slug}` a few words of its title or the prompt, and an empty part drops out. A branch name the tracker gives wins over it. |
 | `start.prefix` | `""` | What `{prefix}` stands for, such as `me`. |
