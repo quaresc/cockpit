@@ -2151,7 +2151,7 @@ mod tests {
         let doc = tick(&mut w, 10, 5);
         assert_eq!(doc["settling"].as_bool(), Some(false));
         // Asleep from Saturday 08:00 to Monday 09:00:30: the daily run is due, the weekly one is missed while asleep.
-        let woke = 2 * 86_400 + 3600 + 30;
+        let woke = (ms("2026-11-02 09:00") - start) / 1000 + 30;
         let doc = tick(&mut w, 20, woke);
         assert_eq!((doc["settling"].as_bool(), doc["running"].as_object().map(Map::len)), (Some(true), Some(0)), "held");
         assert_eq!(doc["runs"]["weekly"][0]["summary"], "Missed Sun 09:00: the computer was asleep then.");
