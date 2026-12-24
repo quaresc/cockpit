@@ -61,6 +61,12 @@ impl Sandbox {
         // That herdr runs whether or not one runs on this machine, so its panes are listed; the rest asks the real pgrep.
         executable(&sandbox.root.join("bin/pgrep"), "#!/bin/sh\n[ \"$*\" = '-x herdr' ] && exit 0\nexec /usr/bin/pgrep \"$@\"\n");
         executable(&sandbox.root.join("bin/osascript"), &fake("osascript", &log, &[]));
+        // The scripts' jq alone where the system has none, never its folder: a real hc or an agent may sit beside it.
+        if !Path::new("/usr/bin/jq").is_file()
+            && let Some(jq) = cockpit_core::platform::which("jq")
+        {
+            std::os::unix::fs::symlink(jq, sandbox.root.join("bin/jq")).unwrap();
+        }
         sandbox.herdr(&[]);
         sandbox
     }
@@ -100,13 +106,11 @@ impl Sandbox {
     }
 
     /// The test's environment without what ties it to a herdr pane, cockpit settings or the terminal app, then the
-    /// sandbox's own.
+    /// sandbox's own. PATH holds its bin and the system's folders, not those where real herdr, hc and agents live.
     pub fn env(&self) -> Vec<(String, String)> {
         let inherited =
             std::env::vars().filter(|(k, _)| !["HERDR_", "HC_", "COCKPIT_", "CLAUDE", "PATH", "HOME", "__CFBundleIdentifier"].iter().any(|p| k.starts_with(p)));
-        // jq's own folder too, which the scripts need, without the rest of the folders where real herdr lives.
-        let jq = std::env::var("PATH").unwrap_or_default().split(':').find(|d| Path::new(d).join("jq").is_file()).unwrap_or("/usr/bin").to_string();
-        let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin:{jq}", self.root.join("bin").display());
+        let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", self.root.join("bin").display());
         inherited
             .chain([
                 ("HOME".into(), self.home().to_string_lossy().into_owned()),
