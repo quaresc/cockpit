@@ -229,18 +229,21 @@ pub(crate) fn start_action(ctx: &mut Ctx, cwd: &str, label: &str, prompt: &str, 
     ctx.note(format!("started \"{label}\" in the actions space"));
 }
 
+/// The repo's folder in the repos folder; None when it has none.
+fn main_of(ctx: &Ctx, repo: &str) -> Option<String> {
+    cockpit_core::checkouts::find(Path::new(&ctx.repos()), repo).map(|p| p.to_string_lossy().into_owned())
+}
+
 pub(crate) fn repo_dir(ctx: &Ctx, repo: &str) -> String {
-    let path = format!("{}/{repo}", ctx.repos());
-    if is_dir(&path) { path } else { ctx.repos() }
+    main_of(ctx, repo).unwrap_or_else(|| ctx.repos())
 }
 
 /// Where the branch is checked out: the repo's main checkout or one of its worktrees; None when nowhere.
 pub(super) fn checkout_of(ctx: &Ctx, repo: &str, branch: &Value) -> Option<String> {
-    let main = format!("{}/{repo}", ctx.repos());
-    if !truthy(branch) || !is_dir(&main) {
+    if !truthy(branch) {
         return None;
     }
-    checkout_in(&main, &text(branch))
+    checkout_in(&main_of(ctx, repo)?, &text(branch))
 }
 
 /// Where the main checkout `main` or one of its worktrees has the branch checked out.
@@ -277,9 +280,9 @@ pub(super) fn space_on(path: &str) -> Option<Value> {
 
 /// A herdr worktree of the PR's branch, from its remote head, with the agent in its space; false when herdr refuses.
 fn new_worktree(ctx: &mut Ctx, pr: &Value, label: &str, prompt: &str, launch: &Launch) -> Res<bool> {
-    let main = format!("{}/{}", ctx.repos(), s(pr, "repo")?);
     let branch = get(pr, "branch");
-    if !truthy(branch) || !is_dir(&main) || frontend::current() == frontend::Frontend::App {
+    let Some(main) = main_of(ctx, &s(pr, "repo")?) else { return Ok(false) };
+    if !truthy(branch) || frontend::current() == frontend::Frontend::App {
         return Ok(false);
     }
     let line = launch.line(label, prompt)?;
@@ -362,8 +365,9 @@ pub fn review(ctx: &mut Ctx, args: &[Value]) -> Res {
     let pr = arg(args, 0)?;
     let (repo, number) = (s(pr, "repo")?, s(pr, "number")?);
     let url = s(pr, "url")?;
-    let target = if is_dir(&format!("{}/{repo}", ctx.repos())) { number.clone() } else { url.clone() };
-    let dir = repo_dir(ctx, &repo);
+    let main = main_of(ctx, &repo);
+    let target = if main.is_some() { number.clone() } else { url.clone() };
+    let dir = main.unwrap_or_else(|| ctx.repos());
     // The session reviews this PR, not whatever branch the checkout it runs in has: its links and facts follow the PR.
     let mut launch = Launch::new();
     launch.env.push(format!("COCKPIT_REVIEW_PR={url}"));

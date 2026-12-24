@@ -11,6 +11,7 @@ pub mod agent;
 pub mod anim;
 pub mod bridge;
 pub mod browser;
+pub mod checkouts;
 pub mod cleanup;
 pub mod commands;
 pub mod deliver;

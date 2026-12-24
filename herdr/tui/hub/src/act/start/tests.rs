@@ -308,6 +308,21 @@ fn a_linked_worktree_beside_its_checkout_is_not_a_repo() {
 }
 
 #[test]
+fn a_checkout_inside_another_is_a_repo_of_its_own() {
+    let f = Fixture::new();
+    sh(f.root(), &["git", "clone", "-q", "remote.git", "repos/platform"]);
+    sh(f.root(), &["git", "clone", "-q", "remote.git", "repos/platform/web"]);
+    // A worktree of another repo beside them, under the same name, is not it.
+    sh(&f.api(), &["git", "worktree", "add", "-q", "../web", "-b", "web"]);
+    let desk = Fake::default();
+    let w = world(&f, f.cfg(json!({})), &desk);
+    let p = plan_in(&w, &request(json!({"text": "Fix it", "repo": "web"})));
+    assert_eq!(p.repos, ["api", "platform", "web"]);
+    assert!(p.ok(), "{:?}", p.blockers);
+    assert_eq!(p.main, f.root().join("repos/platform/web"));
+}
+
+#[test]
 fn a_start_nobody_watches_never_guesses_the_repo() {
     let f = Fixture::new();
     sh(f.root(), &["git", "clone", "-q", "remote.git", "repos/web"]);

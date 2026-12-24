@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cockpit_core::{cleanup, files};
+use cockpit_core::{checkouts, cleanup, files};
 use serde_json::{Value, json};
 
 const FRESH: Duration = Duration::from_secs(30);
@@ -21,14 +21,6 @@ pub fn repos_dir(config: &Value) -> PathBuf {
         Some(rest) => files::home().join(rest.trim_start_matches('/')),
         None => PathBuf::from(raw),
     }
-}
-
-/// The main checkouts to ask: each git repo right under the repos folder.
-fn checkouts(config: &Value) -> Vec<PathBuf> {
-    let dir = repos_dir(config);
-    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join(".git").is_dir()).collect();
-    found.sort();
-    found
 }
 
 /// A worktree list's linked worktrees (the main one, the first, left out): (path, branch).
@@ -55,8 +47,7 @@ fn merged_at(merged: &[Value], repo: &str, branch: &str) -> Option<String> {
 fn list(config: &Value, merged: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     let facts = cleanup::Facts::now();
-    for main in checkouts(config) {
-        let repo = main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for (repo, main) in checkouts::all(&repos_dir(config)) {
         let Some(porcelain) = cleanup::git(&main, &["worktree", "list", "--porcelain"]) else { continue };
         for (path, branch) in linked(&porcelain) {
             if !Path::new(&path).is_dir() {

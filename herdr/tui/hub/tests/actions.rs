@@ -391,6 +391,20 @@ fn every_action_has_its_expected_outcome() {
 }
 
 #[test]
+fn a_fix_works_in_a_checkout_inside_another() {
+    let sandbox = Sandbox::new(&json!({}), &json!({}));
+    let repos = sandbox.root.join("repos");
+    std::fs::create_dir_all(repos.join("platform/.git")).unwrap();
+    std::fs::rename(repos.join("api"), repos.join("platform/api")).unwrap();
+    let hub = Hub::start(&sandbox, &[]);
+    let reply =
+        hub.request(&json!({"op": "act", "app": "inbox", "action": "fix_ci", "args": sandbox.fill(&format!(r#"[{PR4}, {RUN1}, "here"]"#)), "armed": null}));
+    assert!(reply["error"].is_null(), "{reply}");
+    let calls = norm(&json!(sandbox.calls()), &sandbox.root).to_string();
+    assert!(calls.contains(r#""--cwd","<BOX>/repos/platform/api""#), "{calls}");
+}
+
+#[test]
 fn a_doctor_fix_refuses_a_report_another_cockpit_wrote() {
     let sandbox = Sandbox::new(&json!({}), &json!({}));
     let kept = sandbox.home().join(".cache/cockpit/doctor.json");
