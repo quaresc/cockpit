@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { test } from "node:test";
+import { createContext, SourceTextModule, SyntheticModule } from "node:vm";
 
 // packages/<name>/mods/<mod>/ is a view of the mod as a mod of its own, written by scripts/packages.mjs: every module
 // it holds imports from its own folder only, and names the mod through mod.js.
@@ -42,5 +43,22 @@ for (const [name, spec] of Object.entries(specs)) {
     const manifest = JSON.parse(readFileSync(new URL("mod.json", folder), "utf8"));
     assert.equal(manifest.place, spec.place);
     assert.equal(manifest.title, spec.title);
+  });
+  test(`${name}: it draws the menus, dialogs and windows its views open`, () => {
+    const views = readFileSync(new URL("views.js", folder), "utf8");
+    for (const app of ["menu", "update", ...(name === "hub" ? ["start", "reader", "monitor-window"] : [])]) assert.match(views, new RegExp(`"${app}": \\w+`));
+  });
+  test(`${name}: a menu's pick runs on the package's mod, not the layout's`, async () => {
+    const ran = [];
+    const context = createContext({});
+    const stub = (names) => new SyntheticModule(Object.keys(names), function () { for (const [k, v] of Object.entries(names)) this.setExport(k, v); }, { context });
+    const source = (file) => new SourceTextModule(readFileSync(new URL(file, folder), "utf8"), { context });
+    const kit = Object.fromEntries(["div", "h_flex", "v_flex", "tokens", "TEXT", "RADIUS", "Icon", "Kbd", "AgentLogo"].map((k) => [k, null]));
+    const herdr = { props: () => ({ overlay: "o1" }), closeOverlay: () => null, run: (command) => ran.push(command) };
+    const menu = source("menu.js");
+    await menu.link((from) => (from === "./mod.js" ? source("mod.js") : stub(from === "herdr" ? herdr : kit)));
+    await menu.evaluate();
+    new menu.namespace.default().choose({ command: "link:https://a.test" });
+    assert.deepEqual(ran, [`${spec.mod}.link:https://a.test`]);
   });
 }
