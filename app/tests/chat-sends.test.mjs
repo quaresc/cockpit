@@ -196,3 +196,62 @@ test("an answer from the box that lands after the reader left for B leaves nothi
   f.chat.watch("t41", f.cx);
   assert.equal(f.chat.input.value(), "", "back on A, the answer that went is not offered again");
 });
+
+test("Start on a plan's card says so to the agent and leaves the box alone, Retry starts it again", async () => {
+  const f = await subjectFixture();
+  let row = { terminal: "app:t41", address: "t41", plan: { view: "plan-9d2e0000-1", title: "Daily quotas" } };
+  f.chat.target = "t41";
+  f.chat.session = () => null;
+  f.chat.row = () => row;
+  Object.defineProperty(f.chat, "sent", { get: () => f.chat.sends.get("t41") ?? null });
+  f.type("and the export?");
+  f.chat.startPlan(f.cx);
+  f.chat.startPlan(f.cx);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.acts)), [["queue", "tell", ["app:t41", "Start the plan"]]], "a second click while it goes sends nothing");
+  f.waiting[0].resolve({ error: "refused: it is gone" });
+  await f.settled();
+  assert.equal(f.chat.sent.state, "failed");
+  f.chat.retry(f.cx);
+  assert.equal(f.acts[1][2][1], "Start the plan", "Retry is the plan's, not the box's words");
+  f.waiting[1].resolve({ ok: true });
+  await f.settled();
+  assert.equal(f.chat.input.value(), "and the export?");
+  assert.equal(f.chat.sent, null);
+  f.chat.startPlan(f.cx);
+  assert.equal(f.acts.length, 2, "the row still has the plan for a moment: a late click starts nothing twice");
+  // Started elsewhere meanwhile: Retry sends nothing.
+  f.chat.sends.set("t41", { state: "failed", start: true });
+  row = { ...row, plan: null };
+  f.chat.retry(f.cx);
+  assert.equal(f.acts.length, 2);
+  assert.equal(f.chat.sent, null);
+});
+
+test("Comment on a plan's card opens the box on its words, which alone are not sent", async () => {
+  const f = await subjectFixture();
+  f.chat.target = "t41";
+  f.chat.session = () => null;
+  f.chat.row = () => ({ terminal: "app:t41", address: "t41", plan: { view: "plan-9d2e0000-1", title: "Daily quotas" } });
+  f.chat.hints = () => ({ items: [] });
+  Object.defineProperty(f.chat, "sent", { get: () => f.chat.sends.get("t41") ?? null });
+  f.chat.commentPlan(f.cx);
+  assert.equal(f.chat.input.value(), "On the plan: ");
+  f.chat.send(f.cx);
+  assert.equal(f.acts.length, 0);
+  f.type("per account");
+  f.chat.commentPlan(f.cx);
+  f.chat.commentPlan(f.cx);
+  assert.equal(f.chat.input.value(), "On the plan: per account", "typed words stay, the opening is there once");
+  f.chat.send(f.cx);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.acts)), [["queue", "tell", ["app:t41", "On the plan: per account"]]]);
+  f.waiting[0].resolve({ ok: true });
+  await f.settled();
+  assert.equal(f.chat.input.value(), "");
+});
+
+test("a plan left to review opens in the side panel by itself once", async () => {
+  const f = await subjectFixture();
+  assert.equal(f.mod.planSeen("plan-9d2e0000-1"), false);
+  assert.equal(f.mod.planSeen("plan-9d2e0000-1"), true);
+  assert.equal(f.mod.planSeen("plan-9d2e0000-2"), false, "a rewrite is a plan of its own");
+});

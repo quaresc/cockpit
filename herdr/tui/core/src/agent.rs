@@ -66,6 +66,9 @@ pub struct Agent {
     /// Where its plan is read whole while it asks to carry one out. None where it has no plan mode, or none measured
     /// or documented.
     pub plan: Option<Plan>,
+    /// The name of the file it writes a plan to before it ends its turn for the person to review it. None where it
+    /// has no such plans.
+    pub plan_file: Option<&'static str>,
     /// Non-interactive, on a new branch of a past session. Empty when unsupported.
     pub run_fork: Vec<String>,
     /// Lets an unattended run edit files in its folder without asking. Empty when it has no such switch.
@@ -295,6 +298,7 @@ impl Row<'_> {
             fork: v(self.fork),
             transcripts: self.transcripts,
             plan: None,
+            plan_file: None,
             run_fork: v(self.run_fork),
             edits: v(self.edits),
             add_dir: v(self.add_dir),
@@ -370,6 +374,12 @@ const PLANS: &[(&str, Plan)] = &[
     ("qwen", Plan::Argument { tool: "exit_plan_mode", arg: "plan" }),
     // Gemini CLI (geminicli.com tools/planning): `exit_plan_mode(plan_path=…)` names the plan file under its plans folder.
     ("gemini", Plan::File { tool: "exit_plan_mode", arg: "plan_path" }),
+];
+
+/// The file each agent leaves a plan in for the person to review, its turn ended: matched by name, as its folder varies.
+const PLAN_FILES: &[(&str, &str)] = &[
+    // Claude Code 2.1.351 and 2.1.358 (measured): its `cc-plugin-plan` has it write the plan there, then wait.
+    ("claude", "plan-for-review.md"),
 ];
 
 /// How each agent's permission prompts read, as measured: (id, patterns of the text above the menu).
@@ -664,6 +674,7 @@ pub fn builtin() -> Vec<Agent> {
                 agent.permission = v(shapes);
             }
             agent.plan = PLANS.iter().find(|(id, _)| *id == row.id).map(|(_, plan)| *plan);
+            agent.plan_file = PLAN_FILES.iter().find(|(id, _)| *id == row.id).map(|(_, name)| *name);
             if let Some((_, stream, new_session)) = STREAM.iter().find(|(id, _, _)| *id == row.id) {
                 (agent.stream, agent.new_session) = (Some(v(stream)), v(new_session));
             }
@@ -1161,6 +1172,7 @@ fn laid_over(mut list: Vec<Agent>, overrides: &serde_json::Map<String, Value>) -
             fork: vec![],
             transcripts: Transcripts::None,
             plan: None,
+            plan_file: None,
             run_fork: vec![],
             edits: vec![],
             add_dir: vec![],

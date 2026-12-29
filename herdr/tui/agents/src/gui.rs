@@ -460,6 +460,32 @@ fn plan_of(live: &Live, facts: &Value) -> Option<(String, String)> {
     Some((plan, session))
 }
 
+/// The plan an agent at rest left for the person to review, kept as a view of `owner`'s session: {view, title}, or null.
+/// Its transcript is read again only when it changed.
+fn left_plan(agent: Option<&cockpit_core::agent::Agent>, status: &str, transcript: Option<&std::path::Path>, owner: &str, session: &str, cwd: &str) -> Value {
+    type Seen = HashMap<PathBuf, ((u64, std::time::SystemTime), Option<cockpit_core::transcripts::LeftPlan>)>;
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let (Some(agent), Some(path), "idle" | "done") = (agent, transcript, status) else { return Value::Null };
+    let Some(name) = agent.plan_file else { return Value::Null };
+    let Some(stamp) = std::fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) else { return Value::Null };
+    let left = {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let seen = seen.get_or_insert_with(HashMap::new);
+        if seen.get(path).is_none_or(|(s, _)| *s != stamp) {
+            if seen.len() > 200 {
+                seen.clear();
+            }
+            seen.insert(path.to_path_buf(), (stamp, cockpit_core::transcripts::plan_left(agent.transcripts, path, name)));
+        }
+        seen.get(path).and_then(|(_, left)| left.clone())
+    };
+    let Some(plan) = left.and_then(|l| l.text()) else { return Value::Null };
+    match crate::plans::record(owner, session, cwd, &plan) {
+        Some(view) => json!({"view": view, "title": crate::plans::title(&plan)}),
+        None => Value::Null,
+    }
+}
+
 /// The argument of the tool `agent` asks through before it carries a plan out, when `tool` is that one.
 fn plan_arg(agent: Option<&cockpit_core::agent::Agent>, tool: &str) -> Option<&'static str> {
     match agent?.plan? {
@@ -943,6 +969,11 @@ fn terminal_row(a: &Agent, s: &Snap, st: &State, cx: &Context) -> Value {
         Value::Null
     };
     let links = crate::links::of(ticket.as_ref(), &pr, &ci, &repo, branch.as_deref(), &cx.inbox, &cx.config, transcript.as_deref());
+    // Only the Herdr app shows an agent's views beside it.
+    let plan = match &session {
+        Some(id) if l.frontend == "app" => left_plan(agent, &l.status, transcript.as_deref(), &l.address, id, &l.cwd),
+        _ => Value::Null,
+    };
     json!({
         "terminal": l.handle, "address": l.address, "frontend": l.frontend,
         "space": {"id": l.space_id, "name": l.space_name}, "tab": {"id": l.tab_id, "name": l.tab_name},
@@ -952,7 +983,7 @@ fn terminal_row(a: &Agent, s: &Snap, st: &State, cx: &Context) -> Value {
         "agent_name": cockpit_core::agent::display_name_in(&cx.table, if l.agent.is_empty() { &l.program } else { &l.agent }),
         "reports_limits": cockpit_core::agent::reports(if l.agent.is_empty() { &l.program } else { &l.agent }).is_some(),
         "since": entry.since, "waiting_since": if l.status == "blocked" { json!(entry.since) } else { Value::Null },
-        "question": question, "waits": waits, "said": a.said, "background": l.background,
+        "question": question, "waits": waits, "said": a.said, "background": l.background, "plan": plan,
         "identity": if blocked { a.question.as_ref().map_or(json!("terminal"), |q| json!(q.identity())) } else { Value::Null }, "recap": recap, "stage": stage,
         "repo": repo, "branch": branch, "cwd": l.cwd, "ticket": ticket, "pr": pr, "ci": ci, "changes": changes,
         // What the session cost so far as cockpit estimates it everywhere, never the figure the agent reports.
@@ -1177,6 +1208,7 @@ pub fn driven_row(s: &Value, git: Option<&Git>, inbox: &Value, ci: &Value, patte
         let plan = question["preview"].as_str().unwrap_or_default();
         question["view"] = json!(crate::plans::record(s["key"].as_str().unwrap_or_default(), session, &cwd, plan));
     }
+    let plan = left_plan(agent.as_ref(), status, transcript.as_deref(), s["key"].as_str().unwrap_or_default(), session, &cwd);
     let branch = git.and_then(|g| g.branch.clone());
     let repo = git.map(|g| g.repo.clone()).unwrap_or_default();
     let changes = git.map_or(Value::Null, |g| json!({"files": g.files, "add": g.add, "del": g.del, "ahead": g.ahead, "behind": g.behind}));
@@ -1201,7 +1233,7 @@ pub fn driven_row(s: &Value, git: Option<&Git>, inbox: &Value, ci: &Value, patte
         "stage": stage(status, false, status != "done", &pr, &ci, &changes),
         "interrupted": status == "done", "error": failed, "stoppable": status == "working",
         "interrupt": interrupt_of(s["agent"].as_str().unwrap_or_default()),
-        "question": question, "waits": Value::Null,
+        "question": question, "waits": Value::Null, "plan": plan,
         "said": "", "recap": recap, "paused": s["paused"], "cwd": cwd, "branch": branch, "repo": repo,
         "ticket": ticket, "pr": pr, "ci": ci, "changes": changes,
         "cost": s["session"].as_str().and_then(cockpit_core::usage::session_estimate), "session": s["session"].clone(), "seen": true,

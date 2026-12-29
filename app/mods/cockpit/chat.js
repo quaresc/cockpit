@@ -15,7 +15,7 @@ import * as hub from "./hub.js";
 import { take, testKeys } from "./person.js";
 import { openUrl } from "./hub.js";
 import { openPanel } from "./status.js";
-import { AgentsModel, QuestionCard, DialogCard, UndoRow, oneTimeKey, pendView } from "./agentsui.js";
+import { AgentsModel, PlanCard, QuestionCard, DialogCard, UndoRow, oneTimeKey, pendView } from "./agentsui.js";
 import { inFront, windowHidden } from "./front.js";
 import { CHAT_SUBJECT, CHAT_PIN, CHAT_ASK, pinChat, frontAgent } from "./screens.js";
 import { childTerminals } from "./fleet.js";
@@ -156,6 +156,26 @@ export function joinPages(held, page) {
 }
 
 /** The question a card shows, as an id: the card's keyboard belongs to that one. */
+/** What starts or comments on a plan left to review, in Claude Code's own words. */
+export const START_PLAN = "Start the plan";
+export const PLAN_COMMENT = "On the plan: ";
+
+let plansSeen = null;
+
+/** Whether a plan left to review was already opened by itself: it waits for days, so once holds past a reload. */
+export function planSeen(view) {
+  try {
+    plansSeen ??= JSON.parse(localStorage.getItem("chat.plans") ?? "[]");
+  } catch {}
+  plansSeen ??= [];
+  if (plansSeen.includes(view)) return true;
+  plansSeen = [...plansSeen, view].slice(-100);
+  try {
+    localStorage.setItem("chat.plans", JSON.stringify(plansSeen));
+  } catch {}
+  return false;
+}
+
 const askOf = (q) => (q ? (q.ask ?? q.asked ?? q.text ?? null) : null);
 
 /** The line an agent's transcript records when the person stops a turn: a marker, not something they said. */
@@ -435,6 +455,8 @@ export default class Chat {
     // Each subject's last send, {state: "sending" | "failed" | "unconfirmed" | "queued", why?, note?}, and the queued
     // prompt its box is editing, {id, draft}: a send that comes back lands on the subject it went to.
     this.sends = new Map();
+    /** The plan started from its card (its view), whose card is not drawn again. */
+    this.planStarted = null;
     this.edits = new Map();
     // What was typed into a terminal for a pick, by terminal, until its transcript shows it: {setting: value, at}.
     this.typedPicks = new Map();
@@ -2185,7 +2207,7 @@ export default class Chat {
       this.starter.start(cx, (key, cx) => (this.clearBox(), key && this.open(key, cx)), this.input.value());
       return cx.notify();
     }
-    if (!text || this.sent?.state === "sending") return cx.notify();
+    if (!text || text === PLAN_COMMENT.trim() || this.sent?.state === "sending") return cx.notify();
     // An edited queued prompt goes back in its place, a driven session's as well as a terminal's.
     const edit = this.edits.get(subject) ?? null;
     // A question takes words: files stay in the box for the next prompt.
@@ -2197,6 +2219,19 @@ export default class Chat {
     const handle = live?.key ?? row?.terminal;
     // Everything else goes through the queue: now when the agent is free, after the prompts already waiting otherwise.
     const ask = edit ? (cx) => hub.act("queue", "edit", [handle, edit.id, text], cx) : (cx) => hub.act("queue", "tell", [handle, text], cx);
+    this.deliver(cx, subject, ask, () => {
+      if (edit) this.edits.delete(subject);
+      // Only what was sent leaves the box: words typed meanwhile stay, and a subject left meanwhile keeps no copy.
+      if (subject === this.target) {
+        const unchanged = this.input.value().trim() === typed;
+        if (unchanged) this.clearBox();
+        if (edit && unchanged) this.restoreDraft(edit.draft);
+      } else if (this.drafts.get(subject)?.text?.trim() === typed) this.drafts.delete(subject);
+    });
+  }
+
+  /** Hands `subject`'s words to the hub (`ask`), how it went shown under the box; `took` runs once the hub has them. */
+  deliver(cx, subject, ask, took, kind = {}) {
     this.sends.set(subject, { state: "sending" });
     cx.notify();
     cx.spawn(async (cx) => {
@@ -2207,23 +2242,33 @@ export default class Chat {
         r = { error: String(e?.message ?? e), unconfirmed: hub.isUnconfirmed(e) };
       }
       const why = String(r?.error ?? "").replace(/^[a-z_]+: /, "");
-      if (r?.unconfirmed) this.sends.set(subject, { state: "unconfirmed", why });
-      else if (r?.error) this.sends.set(subject, { state: "failed", why });
+      if (r?.unconfirmed) this.sends.set(subject, { ...kind, state: "unconfirmed", why });
+      else if (r?.error) this.sends.set(subject, { ...kind, state: "failed", why });
       else {
         const queued = String(r?.note ?? "").startsWith("queued") ? { state: "queued", note: r.note } : null;
         if (queued) this.sends.set(subject, queued);
         else this.sends.delete(subject);
         if (queued) cx.timer.after(6000, (cx) => this.sends.get(subject) === queued && (this.sends.delete(subject), cx.notify()));
-        if (edit) this.edits.delete(subject);
-        // Only what was sent leaves the box: words typed meanwhile stay, and a subject left meanwhile keeps no copy.
-        if (subject === this.target) {
-          const unchanged = this.input.value().trim() === typed;
-          if (unchanged) this.clearBox();
-          if (edit && unchanged) this.restoreDraft(edit.draft);
-        } else if (this.drafts.get(subject)?.text?.trim() === typed) this.drafts.delete(subject);
+        took?.();
       }
       cx.notify();
     });
+  }
+
+  /** Start on the plan's card: the agent carries it out, and the card leaves once the hub has it. The box is left alone. */
+  startPlan(cx) {
+    const view = this.row()?.plan?.view;
+    const handle = this.session()?.key ?? this.row()?.terminal;
+    if (!handle || !view || this.sent?.state === "sending" || this.planStarted === view) return cx.notify();
+    this.deliver(cx, this.target, (cx) => hub.act("queue", "tell", [handle, START_PLAN], cx), () => (this.planStarted = view), { start: true });
+  }
+
+  /** Comment on the plan's card: the box opens on the words that say so, before anything already typed. */
+  commentPlan(cx) {
+    const typed = this.input.value();
+    if (!typed.startsWith(PLAN_COMMENT)) this.input.set_value(`${PLAN_COMMENT}${typed}`);
+    this.input.focus();
+    cx.notify();
   }
 
   /**
@@ -2259,6 +2304,11 @@ export default class Chat {
   /** Retry after a send that failed: an answer only while its question still waits, never as a prompt. */
   retry(cx) {
     const sent = this.sent;
+    if (sent?.start) {
+      if (this.row()?.plan) return this.startPlan(cx);
+      this.sends.delete(this.target);
+      return cx.notify();
+    }
     if (sent?.answer && !this.row()?.question) {
       this.sends.set(this.target, { state: "failed", why: "its question is gone: look at the conversation before answering again" });
       return cx.notify();
@@ -3418,9 +3468,19 @@ export default class Chat {
       .children(this.subagent ? [] : this.queuedRows(k))
       // A dismissal's Undo, above the card it came from: the chat keeps key hints out of it, as everywhere here.
       .when(Boolean(UndoRow("chat-undo", this.model)), (e) => e.child(h_flex().w_full().px(GUTTER).pt(8).justify_center().child(div().w_full().max_w(READ_W).child(UndoRow("chat-undo", this.model)))))
-      .when(Boolean(row?.question?.view), (e) => (this.planInPanel(row, cx), e))
+      .when(Boolean(row?.question?.view), (e) => (this.planInPanel(row, row.question.view, cx), e))
+      .when(Boolean(row?.plan), (e) => (planSeen(row.plan.view) || this.planInPanel(row, row.plan.view, cx), e))
       .when(!this.subagent && Boolean(row?.question || row?.waits), (e) =>
         e.child(h_flex().w_full().px(GUTTER).pt(8).justify_center().child(div().w_full().max_w(READ_W).child(QuestionCard(`chat-card-${row.terminal}-${row.question?.ask ?? row.question?.text?.length ?? ""}`, row, this.model, { wide: true, focus: this.cardFocus })))),
+      )
+      .when(!this.subagent && Boolean(row?.plan) && row.plan.view !== this.planStarted && !row.question, (e) =>
+        e.child(
+          h_flex().w_full().px(GUTTER).pt(8).justify_center().child(
+            div().w_full().max_w(READ_W).child(
+              PlanCard(`chat-plan-${row.plan.view}`, row, { onStart: (cx) => this.startPlan(cx), onComment: (cx) => this.commentPlan(cx), busy: this.sent?.state === "sending" }),
+            ),
+          ),
+        ),
       )
       .when(!this.subagent && Boolean(row) && Boolean(this.taskStrip(k)), (e) => e.child(this.taskStrip(k)))
       .child(this.subagent ? this.subagentNote(k) : this.composer(k, hints))
@@ -3428,11 +3488,10 @@ export default class Chat {
   }
 
   /**
-   * A plan the agent asks about opens once in the side panel, where it reads whole and stays after it is carried out;
+   * A plan the agent asks about, or left to review, opens once in the side panel, where it reads whole and stays after it is carried out;
    * the card above the box keeps it to one line.
    */
-  planInPanel(row, cx) {
-    const view = row.question.view;
+  planInPanel(row, view, cx) {
     if (this.planOpened === view) return;
     this.planOpened = view;
     cx.timer.after(0, () => {

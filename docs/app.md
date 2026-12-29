@@ -1026,6 +1026,9 @@ question, the herdr TUI runs or the events are not followed), when the `inbox`/`
                                              // and the count of prompts seen), sent back with its answer
       "ask": null                            // a driven session's permission: its ask id (toolu_…), sent back instead
     },
+    "plan": null,                            // at rest: the plan it left for you to review, its turn ended (Claude Code's
+                                             // `plan-for-review.md`), kept as a view too: {"view": "plan-<session>-<n>",
+                                             // "title": "Daily quotas"} until you say something, or null
     "waits": null,                           // blocked with no question to read: {"kind": "limit", "text": "Reached its usage
                                              // limit · resets 08:00", "resets": "08:00"} once its last output says it reached a
                                              // limit (`resets` from its usage windows, "08:00" or "12 Oct 08:00", none once they

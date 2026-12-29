@@ -795,6 +795,71 @@ pub fn plan(plan: Plan, kind: Transcripts, path: &Path) -> Option<String> {
     Some(text).filter(|t| !t.trim().is_empty())
 }
 
+/// A plan an agent left in a file for the person to review, its turn ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftPlan {
+    pub file: PathBuf,
+    /// Its words as the last call wrote them; None when that call edited the file.
+    written: Option<String>,
+}
+
+impl LeftPlan {
+    /// The plan as it stands: the file's words, which the person may have edited, else the ones written. Empty text is
+    /// no plan.
+    pub fn text(&self) -> Option<String> {
+        let bytes = std::fs::read(&self.file).ok().filter(|b| b.len() <= PLAN_FILE_MAX);
+        bytes.map(|b| String::from_utf8_lossy(&b).into_owned()).or_else(|| self.written.clone()).filter(|t| !t.trim().is_empty())
+    }
+}
+
+/// The plan left for review in a file called `name`: the last one written, read off the transcript's end, while the
+/// person said nothing since. Claude Code's format alone.
+pub fn plan_left(kind: Transcripts, path: &Path, name: &str) -> Option<LeftPlan> {
+    if kind != Transcripts::Claude {
+        return None;
+    }
+    let tail = tail(path, TAIL)?;
+    let mut refused: Vec<String> = Vec::new();
+    for l in tail.split(|b| *b == b'\n').rev() {
+        let Ok(v) = serde_json::from_slice::<Value>(l) else { continue };
+        if v["isSidechain"] == true {
+            continue;
+        }
+        let blocks = v["message"]["content"].as_array().into_iter().flatten();
+        match v["type"].as_str().unwrap_or_default() {
+            "user" if from_person(&v) => return None,
+            "user" => refused.extend(blocks.filter(|b| b["is_error"] == true).filter_map(|b| b["tool_use_id"].as_str().map(str::to_string))),
+            "assistant" => {
+                let writes = blocks.filter(|b| b["type"] == "tool_use" && matches!(b["name"].as_str(), Some("Write" | "Edit" | "MultiEdit")));
+                let mut done = writes.filter(|b| !refused.iter().any(|id| b["id"] == id.as_str())).rev();
+                let last = done.find_map(|b| {
+                    let file = PathBuf::from(b["input"]["file_path"].as_str()?);
+                    (file.file_name()? == name).then(|| LeftPlan { file, written: b["input"]["content"].as_str().map(str::to_string) })
+                });
+                if last.is_some() {
+                    return last;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether a user line of Claude Code's is the person's own: typed, or sent for them by a button of its interface. A
+/// tool's result, a compaction's summary, a task's news and what the engine puts in are not.
+fn from_person(v: &Value) -> bool {
+    let content = &v["message"]["content"];
+    let blocks = || content.as_array().into_iter().flatten();
+    if v["isMeta"] == true || v["isCompactSummary"] == true || blocks().any(|b| b["type"] == "tool_result") {
+        return false;
+    }
+    if v["origin"].is_object() {
+        return v["origin"]["kind"] == "human" || v["origin"]["asUser"] == true;
+    }
+    content.as_str().is_some_and(is_typed) || blocks().any(|b| b["type"] == "image" || b["text"].as_str().is_some_and(is_typed))
+}
+
 /// How large a plan file is read: a plan is pages, not a dump.
 const PLAN_FILE_MAX: usize = 1024 * 1024;
 
@@ -2402,6 +2467,53 @@ mod tests {
         std::os::unix::fs::symlink(&own, &work).unwrap();
         let gone = dir.path().join("gone/projects");
         assert_eq!(distinct(vec![own.clone(), work, gone.clone()]), [own, gone]);
+    }
+
+    #[test]
+    fn a_plan_left_in_a_file_waits_until_the_person_says_something() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("drafts/plan-for-review.md");
+        let call = |id: &str, name: &str, input: Value| json!({"type": "assistant", "message": {"id": id, "content": [{"type": "text", "text": "Here it is"}, {"type": "tool_use", "id": id, "name": name, "input": input}]}});
+        let result = |id: &str, failed: bool| json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok", "is_error": failed}]}});
+        let said = |origin: Value, text: &str| json!({"type": "user", "origin": origin, "message": {"content": text}});
+        let human = |text: &str| said(json!({"kind": "human"}), text);
+        let wrote = |id: &str, plan: &str| call(id, "Write", json!({"file_path": file, "content": plan}));
+        let left = |lines: &[Value]| plan_left(Transcripts::Claude, &write(dir.path(), "s.jsonl", lines), "plan-for-review.md").and_then(|p| p.text());
+
+        let first = [human("Plan: daily quotas"), wrote("t1", "# Quotas"), result("t1", false)];
+        assert_eq!(left(&first).as_deref(), Some("# Quotas"), "the file is gone: the words written");
+        assert_eq!(plan_left(Transcripts::Codex, &dir.path().join("s.jsonl"), "plan-for-review.md"), None, "Claude Code's format alone");
+        // A comment sends it back to work; the plan it writes again is the one to review.
+        let commented = [&first[..], &[human("On the plan: per account")]].concat();
+        assert_eq!(left(&commented), None);
+        let again = [&commented[..], &[wrote("t2", "# Quotas per account"), result("t2", false)]].concat();
+        assert_eq!(left(&again).as_deref(), Some("# Quotas per account"));
+        // What the engine writes after it is not the person: a summary, a task's news, a reminder, a command, a stop.
+        let summary = json!({"type": "user", "isCompactSummary": true, "message": {"content": "This session is being continued"}});
+        let reminder = json!({"type": "user", "isMeta": true, "message": {"content": "Claude Code connected to a server"}});
+        let news = said(json!({"kind": "task-notification"}), "<task-notification>done</task-notification>");
+        let (command, stop) = (said(Value::Null, "<command-name>/model</command-name>"), said(Value::Null, "[Request interrupted by user]"));
+        assert_eq!(left(&[&again[..], &[summary, reminder, news, command, stop]].concat()).as_deref(), Some("# Quotas per account"));
+        // Started: typed here, by Claude Code's own button, or in a version that names no origin.
+        for start in [human("Start the plan"), said(json!({"kind": "plugin", "asUser": true}), "Start the plan"), said(Value::Null, "Start the plan")] {
+            assert_eq!(left(&[&again[..], std::slice::from_ref(&start)].concat()), None, "{start}");
+        }
+        // A write that was refused left nothing, a subagent's is its own, and another file is no plan.
+        assert_eq!(left(&[human("Plan it"), wrote("t3", "# P"), result("t3", true)]), None);
+        let mut aside = wrote("t4", "# P");
+        aside["isSidechain"] = json!(true);
+        assert_eq!(left(&[human("Plan it"), aside]), None);
+        assert_eq!(left(&[human("Plan it"), call("t5", "Write", json!({"file_path": dir.path().join("notes.md"), "content": "# P"}))]), None);
+        // The file wins over the words written: an edit, or the person's own changes.
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "# Quotas, edited").unwrap();
+        assert_eq!(left(&first).as_deref(), Some("# Quotas, edited"));
+        assert_eq!(
+            left(&[human("Plan it"), call("t6", "Edit", json!({"file_path": file, "old_string": "a", "new_string": "b"}))]).as_deref(),
+            Some("# Quotas, edited")
+        );
+        std::fs::write(&file, " \n").unwrap();
+        assert_eq!(left(&first), None, "an emptied plan is none");
     }
 
     #[test]
