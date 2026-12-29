@@ -1,6 +1,7 @@
 // Writes packages/<name>/mods/<mod>/, the views of app/mods/cockpit listed in packages/packages.json as mods of their
 // own for the Herdr gallery: each view's modules with every module they import, copied as they are, plus a mod.js
-// naming the mod and its view, a views.js with its views and a mod.json from the spec.   packages.mjs [--check]
+// naming the mod and its view, a views.js with its views and those they open, and a mod.json from the spec.
+// packages.mjs [--check]
 
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync, statSync, existsSync, copyFileSync, renameSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -40,15 +41,18 @@ for (const [file, names] of viewImports) for (const name of names.match(/\w+/g))
 /** The files of one package, as {path: text | Buffer}. */
 function build(name, spec) {
   const files = new Map();
-  const views = spec.apps.map((app) => {
+  const view = (app) => {
     const cls = viewEntries.get(app);
     if (!cls) throw new Error(`${name}: ${app} is not a view of views.js`);
     return { app, cls, file: classFile.get(cls) };
-  });
-  const roots = ["main.js", ...views.map((v) => v.file), ...(spec.link ? ["link.js"] : [])];
+  };
+  // ui.js opens the menu by its view's name alone, so no import brings its module.
+  const roots = ["main.js", ...[...spec.apps, "menu"].map((app) => view(app).file), ...(spec.link ? ["link.js"] : [])];
   for (const file of closure(roots)) {
     files.set(file, readFileSync(join(source, file)));
   }
+  // Its own views first, then every other one its modules hold: the menus, dialogs and windows they open are drawn here.
+  const views = [...new Set([...spec.apps, ...viewEntries.keys()])].map(view).filter((v) => files.has(v.file));
   const importLines = [...new Set(views.map((v) => v.file))].map((file) => `import ${viewImports.get(file)} from "./${file}";`);
   files.set("views.js", `// The views this mod draws, by \`props.app\`: written by scripts/packages.mjs from app/mods/cockpit/views.js.\n\n${importLines.join("\n")}\n\nexport const VIEWS = { ${views.map((v) => `${JSON.stringify(v.app)}: ${v.cls}`).join(", ")} };\n`);
   files.set("mod.js", `// This copy of the kit runs as the mod \`${spec.mod}\`, drawing \`${spec.apps[0]}\` when a block names no \`props.app\`.\n// Written by scripts/packages.mjs; the layout's mod has its own.\n\nexport const MOD = ${JSON.stringify(spec.mod)};\nexport const APP = ${JSON.stringify(spec.apps[0])};\n`);

@@ -1061,7 +1061,7 @@ export function HoverCard(id, trigger, content, { width = 320, openDelay = 500 }
 
 /**
  * A menu: items [{ label, icon, kbd, command, destructive } | "separator"], at the pointer, or at `at` ({x, y} in the
- * window, under the control a key opened it from). Choosing one runs `cockpit.<command>` with a key minted for this
+ * window, under the control a key opened it from). Choosing one runs `<mod>.<command>` with a key minted for this
  * opening (person.js), which reaches the view's `command()`.
  */
 export function openMenu(items, { width = 220, at = null, clickOnly = false, byKey = false } = {}) {

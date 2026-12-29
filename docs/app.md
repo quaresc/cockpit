@@ -25,8 +25,8 @@ Claude Code ─── plugin hooks ─────────── cockpit CLI
   `MOD`: an overlay's `mod`, an icon's `mods/<mod>/icons/…` path.
 - **Packages.** `packages/<name>/mods/cockpit-<name>/` is a view (or several: `hub`) as a mod of its own, for the
   Herdr gallery's mods list: `scripts/packages.mjs` copies the view's module and every module it imports from
-  `app/mods/cockpit/` as they are, writes `mod.js` (the package's `MOD` and `APP`), `views.js` (its views) and
-  `mod.json` from `packages/packages.json`, and refuses a module that imports outside the package or names the
+  `app/mods/cockpit/` as they are, writes `mod.js` (the package's `MOD` and `APP`), `views.js` (its views,
+  and those they open) and `mod.json` from `packages/packages.json`, and refuses a module that imports outside the package or names the
   layout's mod. A package's copy draws `installPanel` (ui.js) while the home has no `cockpit.json`. Each package
   carries a `RECIPE.md` and a `preview.png`; the gallery lists a folder that has both.
 - **Rust keeps the logic, JS draws.** A view's model is built by its app crate and served by the hub (`view`, and
