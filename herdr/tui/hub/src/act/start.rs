@@ -2,6 +2,7 @@
 //! what blocks it, changing nothing; `work` runs it step by step, shows each step in the `start` view and keeps the runs
 //! in `start-runs.json`, and a failed step or a Cancel removes what the start made.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
@@ -498,19 +499,11 @@ fn free_folder(path: &Path) -> PathBuf {
     (2..100).map(|n| path.with_file_name(format!("{name}-{n}"))).find(|p| !p.exists()).unwrap_or_else(|| path.with_file_name(format!("{name}-{}", now_ms())))
 }
 
-/// The repo's checkouts in the repos folder, by name. A linked worktree beside its checkout has a `.git` file, not a
-/// folder, so it is not one.
-fn checkouts(cfg: &Config) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(cfg.repos())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().join(".git").is_dir())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.'))
-        .collect();
-    names.sort();
-    names
+/// The repos folder's checkouts by name, hidden ones left out.
+fn checkouts(cfg: &Config) -> BTreeMap<String, PathBuf> {
+    let mut found = cockpit_core::checkouts::all(Path::new(&cfg.repos()));
+    found.retain(|name, _| !name.starts_with('.'));
+    found
 }
 
 /// Whether a folder is the checkout `main` or one of its worktrees.
@@ -651,7 +644,7 @@ fn choices(world: &World) -> Value {
     agents.sort_by_key(|a| a.id != world.default_agent);
     let last = files::load(&world.cache.join("start.json")).unwrap_or(Value::Null);
     json!({
-        "repos": checkouts(&world.cfg),
+        "repos": checkouts(&world.cfg).into_keys().collect::<Vec<_>>(),
         // `drives`: cockpit can run it as a session of its own (a form starts it so), else it runs in a terminal.
         "agents": agents
             .iter()
@@ -687,7 +680,8 @@ pub(crate) fn plan_in(world: &World, req: &Request) -> Plan {
         keep_defaults: req.keep_defaults,
         ..Plan::default()
     };
-    p.repos = checkouts(&world.cfg);
+    let mut mains = checkouts(&world.cfg);
+    p.repos = mains.keys().cloned().collect();
     let (mut target, extra) = resolve(req, &world.inbox, &world.cfg);
     let tracker_name = world.cfg.0["tickets"]["name"].as_str().unwrap_or("Linear").to_string();
     let mut issue: Option<Value> = None;
@@ -835,12 +829,11 @@ pub(crate) fn plan_in(world: &World, req: &Request) -> Plan {
         p.block("repo", why, repos.iter().take(6).map(|r| (r.as_str(), json!({"repo": r}))).collect());
         return p;
     }
-    if !p.repos.contains(&repo) {
+    let Some(main) = mains.remove(&repo) else {
         p.block("repo", format!("No checkout of {repo} in {}: clone it there first", world.cfg.repos()), vec![]);
         p.repo = repo;
         return p;
-    }
-    let main = PathBuf::from(world.cfg.repos()).join(&repo);
+    };
     p.repo = repo.clone();
     p.main = main.clone();
     let owner_repo = match &target {
