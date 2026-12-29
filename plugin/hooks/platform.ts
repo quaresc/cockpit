@@ -103,12 +103,26 @@ export async function can($: $, capability: Capability) {
   return Boolean((await platform($))?.tools[capability]?.tool)
 }
 
+export const isToolMissing = (err: Error) => err.message.includes('no connected MCP tool')
+export const isToolGone = (err: Error) => /^tool \S+ not found$/.test(err.message)
+
+// Whether a server is connected: the session lists its tools, more than the two that sign in to it.
+async function isConnected($: $, server: string) {
+  const plain = server.replace(/[^\w-]/g, '_')
+  const prefix = `mcp__${/^claude\.ai /.test(server) ? plain.replace(/_+/g, '_').replace(/_$/, '') : plain}__`
+  const tools = await $.tool.list().catch(() => [])
+  return tools.some(t => t.name.startsWith(prefix) && !/__(complete_)?authenticat(e|ion)$/.test(t.name))
+}
+
 // One call to a recipe's tool with its placeholders filled, its first text block parsed as JSON.
 export async function callRecipe($: $, server: string, recipe: Recipe, values: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): Promise<unknown> {
   // A placeholder without a value (a first page's token) leaves its argument out.
   const filled = Object.entries(fillArgs(recipe.args ?? {}, values) as Record<string, unknown>).filter(([, v]) => v !== undefined)
   const args = { ...Object.fromEntries(filled), ...extra }
-  const result = await $.mcp.call(server, recipe.tool, args)
+  // Claude Code says the same of a server still connecting and of a connected one without the tool.
+  const result = await $.mcp.call(server, recipe.tool, args).catch(async (err: Error) => {
+    throw isToolMissing(err) && (await isConnected($, server)) ? new Error(`tool ${recipe.tool} not found`) : err
+  })
   const block = result.content.find(c => c.type === 'text')
   const answered = block && 'text' in block ? String(block.text) : ''
   if (result.isError) throw new Error(`${server} ${recipe.tool}: ${answered.slice(0, 160)}`)

@@ -134,7 +134,6 @@ export async function requestRunbookRefresh($: $, id: string, reason: string) {
   const isRunning = (await $.process.run(['pgrep', '-f', 'cockpit runbook cockpit-space'])).exitCode === 0
   if (!hasBook || !isRunning) return false
   const dir = `${await cacheDir($)}/runbook-refresh`
-  await $.process.run(['mkdir', '-p', dir])
   await writeAtomic($, `${dir}/${slug}.json`, JSON.stringify({ slug, reason }))
   return true
 }
@@ -142,6 +141,5 @@ export async function requestRunbookRefresh($: $, id: string, reason: string) {
 // The session that ran /runbook for a ticket: the one the runbook app hands that runbook's steps to.
 export async function recordRunbookOwner($: $, ticket: string, pane: string) {
   const dir = `${await cacheDir($)}/runbook-owners`
-  await $.process.run(['mkdir', '-p', dir])
   await writeAtomic($, `${dir}/${ticket.toLowerCase()}.json`, JSON.stringify({ pane, session: await $.session.id() }))
 }

@@ -2,8 +2,8 @@ import type { EngineInterface } from 'claude-code'
 
 import type { CiFailure, CiRun, CiState, DeployedPr, Inbox, MergedPr, Preview } from '../types'
 
-import { cacheDir, cockpitCommand, fill, home, loadConfig, writeAtomic } from './config'
-import { appFor, call, callMapped, can, createPreview, dashboardName, deployedApps, extendPreview, listAt, listPreviews, pick, previewUrl, text } from './platform'
+import { cacheDir, cockpitCommand, fill, home, loadConfig, moveFile, removeFiles, writeAtomic } from './config'
+import { appFor, call, callMapped, can, createPreview, dashboardName, deployedApps, extendPreview, isToolMissing, listAt, listPreviews, pick, previewUrl, text } from './platform'
 import { hubOwnsCi } from './feed'
 import { ciChanges, hasTicket } from './match'
 import { checkRequest, knowsRequest } from './protocol'
@@ -43,7 +43,7 @@ export async function ticketAction($: $, id: string, url: string | undefined, st
 // A refused background call, said in one line that names the permission rule to add.
 // MCP is not callable yet: the connector is still connecting, or the session has not mounted (Claude Code says so at
 // startup). Another tick, or another session, does the call.
-export const isMcpNotReady = (err: Error) => err.message.includes('no connected MCP tool') || err.message.includes('is not available in this mode')
+export const isMcpNotReady = (err: Error) => isToolMissing(err) || err.message.includes('is not available in this mode')
 
 export function shortError(err: Error) {
   const tool = err.message.match(/no verdict for (mcp__\S+?):/)?.[1]
@@ -412,9 +412,9 @@ export async function announcePreviews($: $, previews: Preview[]) {
       const url = await previewUrl($, p.preview, p.app).catch(() => undefined)
       const dashboard = fill((await loadConfig($)).platform.previewDashboardUrl, { preview: p.preview })
       await notify($, '🧪 Preview ready', `${p.app} ${p.branch} on ${p.preview}`, url ?? (await previewAction($, p.preview)), dashboard ? [[dashboardName(dashboard), dashboard]] : [])
-      await $.process.run(['rm', '-f', path])
+      await removeFiles($, path)
     } else if (Date.now() - p.at > 3 * 3600_000) {
-      await $.process.run(['rm', '-f', path])
+      await removeFiles($, path)
     }
   }
 }
@@ -423,7 +423,6 @@ async function startPreviewFor($: $, app: string, branch: string) {
   const preview = await createPreview($, app, branch)
   if (preview) {
     const dir = `${await cacheDir($)}/pending-previews`
-    await $.process.run(['mkdir', '-p', dir])
     await writeAtomic($, `${dir}/${preview.replace(/[^A-Za-z0-9._-]/g, '_')}.json`, JSON.stringify({ preview, app, branch, at: Date.now() }))
   }
   return preview
@@ -440,7 +439,7 @@ async function pruneResults($: $, dir: string) {
   if (Date.now() - prunedAt < 3600_000) return
   prunedAt = Date.now()
   for (const entry of await $.fs.list(dir).catch(() => [])) {
-    if (entry.kind === 'file' && Date.now() - entry.mtimeMs > RESULTS_TTL_MS) await $.process.run(['rm', '-f', `${dir}/${entry.name}`])
+    if (entry.kind === 'file' && Date.now() - entry.mtimeMs > RESULTS_TTL_MS) await removeFiles($, `${dir}/${entry.name}`)
   }
 }
 
@@ -452,17 +451,17 @@ export async function processRequests($: $, onDone: () => void) {
     if (!entry.name.endsWith('.req') || entry.name.startsWith('claimed-')) continue
     if (!knowsRequest(await readJson<unknown>($, `${dir}/${entry.name}`))) continue
     const claimed = `${dir}/claimed-${entry.name}`
-    // mv is atomic: whichever session moves the file handles it.
-    if ((await $.process.run(['mv', `${dir}/${entry.name}`, claimed])).exitCode !== 0) continue
+    // Whichever session moves the file handles it.
+    if (!(await moveFile($, `${dir}/${entry.name}`, claimed))) continue
     const raw = await readJson<unknown>($, claimed)
-    await $.process.run(['rm', '-f', claimed])
+    await removeFiles($, claimed)
     if (raw === null) continue
     // The app waits for this file to show the outcome on the row it came from; the .claimed marker says a session took it.
     const results = `${dir}/results/${entry.name}`
     const result = async (state: Outcome['state'], message: string) => {
       const outcome: Outcome = { ok: state === 'done', state, message, at: Date.now() }
       await $.fs.write(results, JSON.stringify(outcome))
-      await $.process.run(['rm', '-f', `${results}.claimed`])
+      await removeFiles($, `${results}.claimed`)
     }
     // A request no session took in time was given up on by the app: running it now would surprise.
     if (Date.now() - entry.mtimeMs > REQUEST_TTL_MS) {
@@ -512,7 +511,7 @@ export async function processRequests($: $, onDone: () => void) {
         await notify($, `🎫 ${(await loadConfig($)).tickets.name}`, `${request.ticket} moved to ${state}`, await ticketAction($, request.ticket, url))
       }
       // Whatever changed, the next fetch picks it up now rather than in five minutes.
-      await $.process.run(['touch', `${await cacheDir($)}/refresh-request`])
+      await $.fs.write(`${await cacheDir($)}/refresh-request`, `${Date.now()}\n`)
       onDone()
     } catch (err) {
       await result('failed', shortError(err as Error))

@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { notify } from './ci'
-import { cacheDir, home } from './config'
+import { cacheDir, home, removeFiles } from './config'
 import { isNewer } from './match'
 import { withLease } from './store'
 
@@ -28,12 +28,11 @@ let prunedAt = 0
 
 export async function heartbeat($: $, here: { pane: string; tab: string; space: string } | undefined, work?: { repo: string; branch?: string }) {
   const dir = `${await cacheDir($)}/sessions`
-  await $.process.run(['mkdir', '-p', dir])
   // A session that crashed never removes its file: once an hour, files no session refreshed lately go.
   if (Date.now() - prunedAt > 3600_000) {
     prunedAt = Date.now()
     for (const entry of await $.fs.list(dir).catch(() => [])) {
-      if (entry.kind === 'file' && Date.now() - entry.mtimeMs > BEAT_GONE_MS) await $.process.run(['rm', '-f', `${dir}/${entry.name}`])
+      if (entry.kind === 'file' && Date.now() - entry.mtimeMs > BEAT_GONE_MS) await removeFiles($, `${dir}/${entry.name}`)
     }
   }
   const beat = { version: await ownVersion($), at: Date.now(), pane: here?.pane ?? null, tab: here?.tab ?? null, space: here?.space ?? null, repo: work?.repo, branch: work?.branch }
@@ -41,7 +40,7 @@ export async function heartbeat($: $, here: { pane: string; tab: string; space: 
 }
 
 export async function forget($: $) {
-  await $.process.run(['rm', '-f', `${await cacheDir($)}/sessions/${await $.session.id()}.json`])
+  await removeFiles($, `${await cacheDir($)}/sessions/${await $.session.id()}.json`)
 }
 
 export type UpdateState = { at: number; latest?: string; notified?: string }

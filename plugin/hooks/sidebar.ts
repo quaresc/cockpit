@@ -101,16 +101,10 @@ let ctxCells = 8
 
 const glyph = (percent: number) => (percent < 12.5 ? '○' : percent < 37.5 ? '◔' : percent < 62.5 ? '◑' : percent < 87.5 ? '◕' : '●')
 
-let limitsDir = ''
-
 // The limits of this session's account, under its config folder's own file, so two accounts never write over each other;
 // limits.json too on `~/.claude`, which a hub that knows one account reads.
 export async function writeLimits($: $, limits: Limit[]) {
   const [cache, dir] = [await cacheDir($), await claudeDir($)]
-  if (limitsDir !== cache) {
-    await $.process.run(['mkdir', '-p', `${cache}/limits`])
-    limitsDir = cache
-  }
   const at = Date.now()
   await writeAtomic($, `${cache}/${limitsFile(dir)}`, JSON.stringify({ at, dir, limits }))
   if (dir === `${await home($)}/.claude`) await writeAtomic($, `${cache}/limits.json`, JSON.stringify({ at, limits }))

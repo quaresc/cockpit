@@ -27,7 +27,7 @@ export type PlatformFields = Partial<Record<
 // and how its status categories read as Linear's (`statusTypes`).
 export type TicketFields = Partial<Record<
   | 'tickets' | 'id' | 'title' | 'url' | 'status' | 'statusType' | 'parentId' | 'project'
-  | 'description' | 'attachments' | 'attachmentUrl' | 'states' | 'stateId' | 'stateName' | 'stateType'
+  | 'description' | 'attachments' | 'attachmentUrl' | 'pulls' | 'states' | 'stateId' | 'stateName' | 'stateType'
   | 'labels' | 'labelName' | 'priority' | 'assignee' | 'branch' | 'createdId' | 'createdUrl',
   string
 >>
@@ -192,7 +192,7 @@ export type Config = {
 export type PinnedSpace = { name: string; cwd?: string; icon?: string; key?: string }
 
 // The Linear connector's mapping, the default for a config that names no other.
-const LINEAR: Tickets = {
+export const LINEAR: Tickets = {
   enabled: false,
   name: 'Linear',
   server: 'claude.ai Linear',
@@ -215,6 +215,32 @@ const LINEAR: Tickets = {
     createdId: 'id|identifier', createdUrl: 'url',
   },
   statusTypes: {},
+}
+
+// What cockpit reads through claude.ai's Linear connector, whose tools have names and arguments of their own. Its writes
+// take ids cockpit does not keep, so none is mapped.
+export const LINEAR_CONNECTOR: Pick<Tickets, 'tools' | 'fields'> = {
+  tools: {
+    listMine: {
+      tool: 'ListIssues',
+      args: {
+        view: { type: 'All' },
+        filter: { assignee: { $is: 'current' }, statusType: { $is: ['started', 'unstarted', 'triage', 'backlog'] } },
+        orderBy: 'updatedAt',
+        limit: 50,
+        select: { identifier: true, title: true, url: true, status: true, statusType: true, parentIssue: true, project: true },
+      },
+    },
+    get: {
+      tool: 'RetrieveEntities',
+      args: { entities: [{ type: 'Issue', id: '{ticket}' }], selectByType: { Issue: { identifier: true, title: true, url: true, description: true, attachments: true, pullRequests: { select: { url: true } } } } },
+    },
+  },
+  fields: {
+    tickets: 'issues', id: 'identifier|entities.0.identifier', title: 'title|entities.0.title', url: 'url|entities.0.url', status: 'status',
+    statusType: 'statusType', parentId: 'parentIssue.identifier', project: 'project.name', description: 'entities.0.description',
+    attachments: 'entities.0.attachments', attachmentUrl: 'url', pulls: 'entities.0.pullRequests',
+  },
 }
 
 // The GitHub Issues connector's mapping. An issue is owner, repo and number, which idPattern and idTemplate carry
@@ -478,7 +504,6 @@ async function shareConfig($: $, config: Config) {
     2,
   )
   if (body === shared) return
-  await $.process.run(['mkdir', '-p', await cacheDir($)])
   await writeAtomic($, `${await cacheDir($)}/config.json`, body)
   shared = body
 }
@@ -510,20 +535,42 @@ export const todoAdded = (body: string, text: string) =>
   ['# To-do', '', `- [ ] ${text}`, ...todoItems(body), ''].join(body.includes('\r\n') ? '\r\n' : '\n')
 
 // Whether the session runs on Windows, where Unix tools such as sh may not be on PATH.
-export async function isWindows($: $) {
+export async function isWindows($: Pick<$, 'env'>) {
   return (await $.env.get('OS')) === 'Windows_NT'
 }
 
 /** What writing a file whole takes of the engine: `$` itself, or a test's stand-in. */
-export type Writer = { fs: Pick<$['fs'], 'write'>; process: Pick<$['process'], 'run'> }
+export type Writer = { env: Pick<$['env'], 'get'>; fs: Pick<$['fs'], 'write' | 'remove' | 'rename'>; process: Pick<$['process'], 'run'> }
+
+// Removes files, one already gone included. Windows has no rm, so there the engine removes them.
+export async function removeFiles($: Omit<Writer, 'fs'> & { fs: Pick<$['fs'], 'remove'> }, ...paths: string[]) {
+  if (!(await isWindows($))) return void (await $.process.run(['rm', '-f', ...paths]))
+  for (const path of paths) {
+    try {
+      await $.fs.remove(path)
+    } catch {
+      // Already gone, or a Claude Code whose engine removes no file.
+    }
+  }
+}
+
+// Moves a file over another in one step and says whether it did: of two sessions moving the same file, one does.
+export async function moveFile($: Omit<Writer, 'fs'> & { fs: Pick<$['fs'], 'rename'> }, from: string, to: string) {
+  try {
+    if (!(await isWindows($))) return (await $.process.run(['mv', '-f', from, to])).exitCode === 0
+    await $.fs.rename(from, to)
+    return true
+  } catch {
+    return false
+  }
+}
 
 // A file other sessions or the herdr apps read, written beside it then moved in place, so none reads half of it; when
 // the move fails, the old file stays and the temporary one goes.
 export async function writeAtomic($: Writer, path: string, body: string) {
   const tmp = `${path}.${Math.random().toString(36).slice(2)}.tmp`
   await $.fs.write(tmp, body)
-  const moved = await $.process.run(['mv', '-f', tmp, path]).catch(() => undefined)
-  if (moved?.exitCode === 0) return
-  await $.process.run(['rm', '-f', tmp]).catch(() => undefined)
+  if (await moveFile($, tmp, path)) return
+  await removeFiles($, tmp).catch(() => undefined)
   throw new Error(`could not write ${path}`)
 }
