@@ -646,10 +646,13 @@ export default class Sidebar {
     const mains = new Set(info.filter((r) => r.repo && !r.repo.linked).map((r) => r.repo.common));
     const nested = (r) => r.repo?.linked && mains.has(r.repo.common);
     const ordered = [];
+    const placed = new Set(); // repos whose worktrees are listed, under the first of their spaces
     for (const r of info) {
       if (nested(r)) continue;
       ordered.push({ ...r, tree: false });
-      if (r.repo && !r.repo.linked) for (const kid of info.filter((x) => nested(x) && x.repo.common === r.repo.common)) ordered.push({ ...kid, tree: true });
+      if (!r.repo || r.repo.linked || placed.has(r.repo.common)) continue;
+      placed.add(r.repo.common);
+      for (const kid of info.filter((x) => nested(x) && x.repo.common === r.repo.common)) ordered.push({ ...kid, tree: true });
     }
     const machineNames = [...new Set([...sp.map(s => s.machine).filter(Boolean), ...machines().map(m => m.name).filter(Boolean), ...this.machineList.map(m => m.name)])].sort();
     const row = ({ s, i, tree }) => {

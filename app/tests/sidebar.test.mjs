@@ -90,3 +90,40 @@ test("one render reads the host's terminals and focus once and builds each space
   assert.equal(built.length, new Set(built).size, "each space's terminal lines built once");
   assert.equal(built.length, N);
 });
+
+test("a worktree's space is drawn once, under the first of the spaces on its main checkout", async () => {
+  const folders = { main1: "/src/api", main2: "/src/api", other: "/src/web", tree: "/src/api-quotas" };
+  const spaces = Object.entries(folders).map(([id, folder]) => ({ id, name: id, folder, tabs: [] }));
+  const drawn = [];
+  const { default: Sidebar } = await load("./sidebar.js", {
+    net: { default: { connect: async () => { throw new Error("no hub here"); } } },
+    "gpui-base": {
+      h_flex: () => {
+        const el = new Proxy({}, { get: (_t, name) => (...args) => (name === "id" && drawn.push(args[0]), el) });
+        return el;
+      },
+    },
+    herdr: {
+      terminals: () => [],
+      focused: () => ({}),
+      spaces: () => spaces,
+      panes: () => [],
+      agents: () => [],
+      machines: () => [],
+      shared: () => null,
+      setShared: () => null,
+      window: () => ({ platform: "linux" }),
+      theme: () => ({}),
+      settings: () => ({}),
+      keys: () => [],
+    },
+  });
+  const sidebar = Object.create(Sidebar.prototype);
+  const api = { common: "/src/api/.git", linked: false };
+  const repos = new Map([["/src/api", api], ["/src/web", { common: "/src/web/.git", linked: false }], ["/src/api-quotas", { ...api, linked: true }]]);
+  Object.assign(sidebar, { folded: new Set(), repos, machineList: [], drag: null });
+  sidebar.agents = { rows: [], pins: [], value: { rows: [], tickets: [] } };
+  sidebar.spaceRows({}, { notify() {}, spawn() {} });
+  const ids = spaces.map((s) => `space-${s.id}`);
+  assert.deepEqual(drawn.filter((id) => ids.includes(id)), ["space-main1", "space-tree", "space-main2", "space-other"]);
+});
