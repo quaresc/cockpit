@@ -462,10 +462,9 @@ export default class Sidebar {
     if (r.changes?.files) parts.push(h_flex().gap(3).child(div().text_color(k.success).child(`+${r.changes.add}`)).child(div().text_color(k.destructive).child(`−${r.changes.del}`)));
     if (!parts.length && r.said) {
       const summary = String(r.said);
-      // CJK glyphs often come from a system fallback face. Synthetic italic makes that fallback look thin and serif-like.
-      // Keep the compact italic treatment for Latin-only summaries, but let CJK use a regular medium face.
-      const cjk = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u.test(summary);
-      parts.push(div().min_w(0).truncate().font_medium().when(!cjk, (e) => e.italic()).child(summary));
+      // Chinese, Japanese and Korean come from a fallback face with no italic: a slanted copy of it reads thin.
+      const cjk = /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(summary);
+      parts.push(div().min_w(0).truncate().when(cjk, (e) => e.font_medium()).when(!cjk, (e) => e.italic()).child(summary));
     }
     // A session cockpit drives has no terminal: the Cockpit layout says a click reads it in Cockpit Chat.
     const reads = r.paused ? "Paused · picks up when you write" : layoutName() === "cockpit" ? "Reads in Cockpit Chat" : null;
