@@ -5,6 +5,16 @@ Each version is tagged `v<version>` and has a GitHub release with these notes, b
 plugin, share the version with the apps (`herdr/tui/Cargo.toml`), whose binaries the release builds; the section for it
 must be here first.
 
+## 1.10.10 (2026-12-29)
+
+- App sidebar: list a worktree's space once, under the first space on its checkout (#203)
+- Tests: pass with agents, hc or asdf installed, and in US time zones (#205)
+- Start work, Fix CI and review: find a checkout inside another one (#204)
+- Packages: their menus, dialogs and windows draw, and a menu's pick runs on the package (#207)
+- Linear tickets through the connector's new tools, a missing tool said, and no Unix file commands on Windows (#208)
+- Cockpit Chat: Claude Code's plans left for review, with Start and Comment (#209)
+- Cockpit Chat: keep CJK summaries upright (#202)
+
 ## 1.10.9 (2026-12-22)
 
 - New: several Claude Code accounts on one machine work everywhere: transcripts, search, doctor, driven sessions and the TUI's account picker (#120)
