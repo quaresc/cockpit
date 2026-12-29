@@ -597,6 +597,33 @@ export function PlanRow(id, q, onOpen) {
     .child(h_flex().flex_none().gap(4).items_center().px(6).text_size(TEXT.xs).text_color(k.mutedFg).child("Read").child(Icon("panel-right", { size: 13 })));
 }
 
+/**
+ * A plan an agent left for the person to review, its turn ended (`row.plan`): its line, read whole in the side panel,
+ * then Start (`onStart`) or a comment typed in the box (`onComment`). `busy` while either is on its way.
+ */
+export function PlanCard(id, row, { onStart, onComment, busy = false }) {
+  const k = tokens();
+  return v_flex()
+    .id(id)
+    .w_full()
+    .flex_none()
+    .p(12)
+    .gap(8)
+    .rounded(RADIUS.lg)
+    .border_1()
+    .border_color(k.border)
+    .bg(k.card)
+    .child(div().text_size(TEXT.base).font_medium().text_color(k.foreground).child("Its plan is ready for you to review"))
+    .child(PlanRow(id, { view: row.plan.view, preview: row.plan.title }, () => openPlan(row, row.plan.view)))
+    .child(
+      h_flex()
+        .gap(6)
+        .items_center()
+        .child(Button(`${id}-start`, { label: "Start", icon: "play", size: "sm", disabled: busy, tooltip: "Have it carry the plan out", onClick: (_e, cx) => onStart(cx) }))
+        .child(Button(`${id}-comment`, { label: "Comment", icon: "message-square", variant: "outline", size: "sm", disabled: busy, tooltip: "Say what to change: it writes the plan again", onClick: (_e, cx) => onComment(cx) })),
+    );
+}
+
 /** Whether picking `choice` turns on a mode that runs every tool unasked: the hub names those choices per question. */
 export function unaskedChoice(q, choice) {
   return Array.isArray(q?.unasked) && q.unasked.includes(choice?.n);
