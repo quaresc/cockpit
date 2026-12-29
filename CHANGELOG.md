@@ -7,13 +7,15 @@ must be here first.
 
 ## 1.10.10 (2026-12-29)
 
-- App sidebar: list a worktree's space once, under the first space on its checkout (#203)
-- Tests: pass with agents, hc or asdf installed, and in US time zones (#205)
-- Start work, Fix CI and review: find a checkout inside another one (#204)
-- Packages: their menus, dialogs and windows draw, and a menu's pick runs on the package (#207)
-- Linear tickets through the connector's new tools, a missing tool said, and no Unix file commands on Windows (#208)
-- Cockpit Chat: Claude Code's plans left for review, with Start and Comment (#209)
-- Cockpit Chat: keep CJK summaries upright (#202)
+- New: the plans Claude Code leaves for your review open in Cockpit Chat's side panel, each rewrite kept, with Start and Comment above the box (#209)
+- Fix: Linear tickets refresh again, through the claude.ai connector's new tools; moving, assigning and creating a ticket do not work with them yet (#208)
+- Fix: when a connected server lacks a tool cockpit needs, the inbox and cockpit doctor name it, and doctor says how to fix it (#208)
+- Fix: on Windows, the plugin no longer calls Unix file commands, so sessions write their heartbeat (#208)
+- Fix: Start work, Fix CI and review find a checkout inside another one (#204)
+- Fix: the app sidebar lists a worktree's space once when several spaces are open on its repo (#203)
+- Fix: in a layout of your own, the menus, dialogs and windows cockpit's packages open now draw, and a menu's pick runs on the package (#207)
+- Fix: Chinese, Japanese and Korean summaries stay upright in Cockpit Chat's sidebar (#202)
+- Fix: the tests pass with agents, hc or asdf installed, and in US time zones (#205)
 
 ## 1.10.9 (2026-12-22)
 
