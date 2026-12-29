@@ -22,6 +22,14 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// An agent or `hc` installed on this machine would change what cockpit does.
+#[test]
+fn the_sandbox_s_path_holds_none_of_this_machine_s_own_folders() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.env().into_iter().rfind(|(k, _)| k == "PATH").unwrap().1;
+    assert_eq!(path, format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", sandbox.root.join("bin").display()));
+}
+
 // ---------------------------------------------------------------------------
 // actions
 

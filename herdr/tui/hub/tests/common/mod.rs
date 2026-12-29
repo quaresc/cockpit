@@ -65,6 +65,12 @@ impl Sandbox {
         for tool in ["claude", "open", "xdg-open", "pbcopy", "gh", "notify"] {
             executable(&bin.join(tool), &logcall);
         }
+        // The scripts' jq alone where the system has none, never its folder: a real hc or an agent may sit beside it.
+        if !Path::new("/usr/bin/jq").is_file()
+            && let Some(jq) = cockpit_core::platform::which("jq")
+        {
+            std::os::unix::fs::symlink(jq, bin.join("jq")).unwrap();
+        }
         let herdr_dir = root.join("herdr");
         std::fs::create_dir_all(&herdr_dir).unwrap();
         for name in ["ask-session.sh", "meeting-brief.sh"] {
@@ -95,9 +101,10 @@ impl Sandbox {
     }
 
     /// The test's environment without what ties it to a herdr pane, a Claude session, cockpit settings or the terminal
-    /// app, then the sandbox's own.
+    /// app, then the sandbox's own. PATH holds its bin and the system's folders: the agents, `hc` and shims installed on
+    /// this machine would change what the hub does, and a real `hc` reaches the person's live terminals.
     pub fn env(&self) -> Vec<(String, String)> {
-        let path = format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", self.root.join("bin").display());
         let inherited = std::env::vars().filter(|(k, _)| !["HERDR_", "HC_", "COCKPIT_", "CLAUDE", "__CFBundleIdentifier"].iter().any(|p| k.starts_with(p)));
         inherited
             .chain([

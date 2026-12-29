@@ -192,6 +192,14 @@ fn search_follows_file_changes() {
     }
 }
 
+/// An agent, `hc` or version manager's shim installed on this machine would change what the hub does.
+#[test]
+fn the_sandbox_s_path_holds_none_of_this_machine_s_own_folders() {
+    let sandbox = sandbox();
+    let path = sandbox.env().into_iter().rfind(|(k, _)| k == "PATH").unwrap().1;
+    assert_eq!(path, format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", sandbox.root.join("bin").display()));
+}
+
 #[test]
 fn go_focuses_the_space_and_asks_the_app() {
     let sandbox = sandbox();
