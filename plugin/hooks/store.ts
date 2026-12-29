@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { cacheDir, cockpitCommand } from './config'
+import { cacheDir, cockpitCommand, removeFiles } from './config'
 
 type $ = EngineInterface
 
@@ -27,7 +27,7 @@ export async function writeDoc<T>($: $, doc: Doc, value: unknown, how: 'put' | '
   try {
     return JSON.parse(await store($, [how, doc, file])) as T
   } finally {
-    await $.process.run(['rm', '-f', file])
+    await removeFiles($, file)
   }
 }
 

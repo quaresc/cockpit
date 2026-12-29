@@ -43,8 +43,16 @@ test('the ticket and PR of a branch are facts only when links come from the bran
 const ran = (exitCode: number) => ({ exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false })
 
 // The engine's file and process calls as a list of steps, `mv` answering `moved`.
-const writer = (steps: string[], moved: number): Writer => ({
-  fs: { write: async (path: string) => void steps.push(`write ${path}`) },
+const writer = (steps: string[], moved: number, os?: string): Writer => ({
+  env: { get: async (name: string) => (name === 'OS' ? os : undefined) },
+  fs: {
+    write: async (path: string) => void steps.push(`write ${path}`),
+    remove: async (path: string) => void steps.push(`remove ${path}`),
+    rename: async (from: string, to: string) => {
+      steps.push(`rename ${from} ${to}`)
+      if (moved !== 0) throw new Error('ENOENT')
+    },
+  } as Writer['fs'],
   process: {
     run: async (argv: readonly string[]) => {
       steps.push(argv.join(' '))
@@ -68,6 +76,15 @@ test('a move that fails leaves the last good limits.json and no stray file', asy
   expect(failed).toBe(true)
   expect(steps.includes('write /home/me/.cache/cockpit/limits.json')).toBe(false)
   expect(steps[2]?.startsWith('rm -f /home/me/.cache/cockpit/limits.json.')).toBe(true)
+})
+
+test('on Windows the engine moves and removes files: no program does', async () => {
+  const [steps, failing]: [string[], string[]] = [[], []]
+  await writeAtomic(writer(steps, 0, 'Windows_NT'), 'C:/me/limits.json', '{}')
+  expect(steps.map(s => s.split(' ')[0])).toEqual(['write', 'rename'])
+  const failed = await writeAtomic(writer(failing, 1, 'Windows_NT'), 'C:/me/limits.json', '{}').then(() => false, () => true)
+  expect(failed).toBe(true)
+  expect(failing.map(s => s.split(' ')[0])).toEqual(['write', 'rename', 'remove'])
 })
 
 test("each config folder's limits go to a file of their own", async () => {

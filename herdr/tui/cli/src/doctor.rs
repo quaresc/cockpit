@@ -255,12 +255,14 @@ fn getting_started(checks: &[Check]) -> Vec<Value> {
 }
 
 /// Whether tickets come in: read by the hub lately (its freshness record), or brought by a Claude session's plugin
-/// within 15 minutes; `hub_reads` when a server of cockpit's own or a token lets the hub read them.
-fn tickets(inbox: &Value, hub_reads: bool, now: u64) {
+/// within 15 minutes; `hub_reads` when a server of cockpit's own or a token lets the hub read them. `name` is the
+/// ticket tool's, which a session's failed read opens with.
+fn tickets(inbox: &Value, name: &str, hub_reads: bool, now: u64) {
     use cockpit_core::fresh::{self, Freshness, State};
     let record = Freshness::from_json(&inbox["hub"]["fresh"]["tickets"]);
     let brought = inbox["modFetched"]["tickets"].as_u64();
     let another = "cockpit setup gives the hub a ticket server of its own";
+    let failed = inbox["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|e| e.starts_with(&format!("{name}: ")));
     match (record.state(now), &record.error) {
         (State::Fresh, _) => ok("sources.tickets", &format!("tickets read by the hub {}", fresh::ago(record.at.unwrap_or(now), now))),
         _ if brought.is_some_and(|at| now.saturating_sub(at) < 15 * 60_000) => {
@@ -275,6 +277,7 @@ fn tickets(inbox: &Value, hub_reads: bool, now: u64) {
             json!([]),
         ),
         _ if hub_reads => warn("sources.tickets", "tickets: not read yet → read them now").act("sources", "refresh", json!([])),
+        _ if failed.is_some() => fail("sources.tickets", &format!("tickets: {} → {another}", failed.unwrap_or_default())),
         _ => match brought {
             Some(at) => warn("sources.tickets", &format!("tickets: last brought {} → {SESSION} ({another})", fresh::ago(at, now))),
             None => warn("sources.tickets", &format!("tickets: never fetched → cockpit setup ({another})")).run("cockpit setup"),
@@ -977,7 +980,8 @@ impl Doctor {
         }
         if self.enabled("tickets") {
             let hub_reads = hub_tickets || self.has_token("tickets");
-            tickets(&load(&inbox).unwrap_or(Value::Null), hub_reads, now_ms());
+            let set = self.set();
+            tickets(&load(&inbox).unwrap_or(Value::Null), set["tickets"]["name"].as_str().unwrap_or("Linear"), hub_reads, now_ms());
         }
         if self.settings.is_some() && self.set()["ci"]["enabled"] != false {
             let server = &self.set()["ci"]["server"];
@@ -1815,7 +1819,7 @@ mod tests {
         assert_eq!((&github["done"], &github["check"]), (&json!(true), &json!("sources.server.code")), "a code server reads GitHub without gh");
         // Every step names a check the hub's `doctor fix` can find.
         checks_reset();
-        tickets(&json!({}), false, 1_000);
+        tickets(&json!({}), "Linear", false, 1_000);
         let mut with_tickets = checks.to_vec();
         with_tickets.extend(taken());
         let tickets = getting_started(&with_tickets).into_iter().find(|s| s["id"] == "tickets").unwrap();
@@ -1837,7 +1841,7 @@ mod tests {
         let now = 100 * 60_000;
         let said = |inbox: Value, hub_reads: bool| {
             checks_reset();
-            tickets(&inbox, hub_reads, now);
+            tickets(&inbox, "Linear", hub_reads, now);
             let c = taken().pop().unwrap();
             (c.status, c.message, c.fix.map(|f| f["act"]["action"].as_str().or(f["command"].as_str()).unwrap_or_default().to_string()))
         };
@@ -1849,6 +1853,8 @@ mod tests {
         assert_eq!(said(record(json!({"at": now - 60 * 60_000, "every": 60_000})), true).0, "warn", "stale");
         assert_eq!(said(json!({"modFetched": {"tickets": now - 5 * 60_000}}), false).0, "pass", "a session brought them");
         assert_eq!(said(json!({"modFetched": {"tickets": now - 50 * 60_000}}), false).0, "warn");
+        let gone = json!({"modFetched": {"tickets": now - 50 * 60_000}, "errors": ["Previews tool x not found", "Linear: tool list_issues not found"]});
+        assert_eq!(said(gone, false), ("fail", "tickets: Linear: tool list_issues not found".into(), Some(String::new())), "a session read them and could not");
     }
 
     #[test]

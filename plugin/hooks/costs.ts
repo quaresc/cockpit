@@ -36,6 +36,5 @@ export async function recordCost($: $, usd: number | undefined, ticket: string |
   const dir = `${await cacheDir($)}/costs`
   const path = `${dir}/${await $.session.id()}.json`
   const book = JSON.parse(await $.fs.read(path).catch(() => '{}')) as Record<string, number>
-  await $.process.run(['mkdir', '-p', dir])
   await writeAtomic($, path, JSON.stringify(booked(book, spent, ticket)))
 }

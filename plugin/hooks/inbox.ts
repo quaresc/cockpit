@@ -188,7 +188,7 @@ async function fetchInbox($: $, cached: Inbox | null) {
       const { name } = (await loadConfig($)).tickets
       // Not callable yet in this session: the next tick, or another session, fetches them.
       if (isMcpNotReady(err)) isNotReady = true
-      else errors.push(`${name} ${shortError(err)}`)
+      else errors.push(`${name}: ${shortError(err)}`)
       return null
     }),
   ])

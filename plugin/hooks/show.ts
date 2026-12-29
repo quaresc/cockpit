@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import type { ViewChip } from '../types'
 
 import { browse } from './browser'
-import { cacheDir, cockpitCommand, loadConfig } from './config'
+import { cacheDir, cockpitCommand, loadConfig, removeFiles } from './config'
 import { appDo } from './herdr'
 import type { Here } from './herdr'
 import { PAGE_BLOCKS, pageBlocks, pageHtml } from './page'
@@ -283,7 +283,7 @@ async function openAppPane($: $, here: Here, name: string, placement: Placement)
 
 async function openPane($: $, here: Here, name: string, placement: Placement) {
   if (here.frontend === 'app') return openAppPane($, here, name, placement)
-  await $.process.run(['rm', '-f', `${await showDir($)}/${name}.app`])
+  await removeFiles($, `${await showDir($)}/${name}.app`)
   const script = `${(await loadConfig($)).herdrPluginRoot}/app.sh`
   if (!(await $.fs.stat(script).then(() => true, () => false))) return `the cockpit herdr plugin has no ${script} yet: update it`
   const split = await $.process.run(['herdr', 'pane', 'split', here.pane, '--direction', placement === 'down' ? 'down' : 'right'], { timeoutMs: 10_000 })
@@ -384,7 +384,7 @@ export async function show($: $, input: Record<string, unknown>, here: Here | un
   if (!hasPlan) return present($, name, spec, here)
   // The call's text is the plan until the session writes the file: a new file, so Write needs no Read first.
   const file = `${await showDir($)}/${name}.mmd`
-  await $.process.run(['rm', '-f', file])
+  await removeFiles($, file)
   const shown = await present($, name, spec, here)
   if ('deny' in shown) return shown
   return { result: `${shown.result} Keep the blueprint current: as steps start and finish, write the whole flowchart to ${file} with Write (class X done, class Y active); each save redraws the pane, with no further show call. A box the person clicks comes back as their next message.` }
@@ -420,7 +420,7 @@ async function specsOf($: $, session: string, listing?: Listing) {
       return spec && { ...spec, name: e.name.slice(0, -5) }
     }))
     // A week-old view is gone for good, chip and file.
-    for (const spec of specs) if (spec && Date.now() - spec.at > KEEP_MS) await $.process.run(['rm', '-f', `${dir}/${spec.name}.json`, `${dir}/${spec.name}.mmd`])
+    for (const spec of specs) if (spec && Date.now() - spec.at > KEEP_MS) await removeFiles($, `${dir}/${spec.name}.json`, `${dir}/${spec.name}.mmd`)
     specsSeen = { key, specs: specs.filter((s): s is Spec & { name: string } => s !== null && Date.now() - s.at <= KEEP_MS) }
   }
   return specsSeen.specs.filter(s => s.session === session)
@@ -518,7 +518,7 @@ export async function collectAnswers($: $, session: string) {
     if (!found || !names.has(found[1]!)) continue
     const path = `${dir}/${entry.name}`
     const answer = JSON.parse(await $.fs.read(path).catch(() => 'null')) as Answer | null
-    await $.process.run(['rm', '-f', path])
+    await removeFiles($, path)
     if (!answer) continue
     const spec = await readSpec($, found[1]!)
     const block = spec?.blocks[answer.block]

@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { isMcpNotReady, notify, shortError } from './ci'
-import { cacheDir, loadConfig, writeAtomic } from './config'
+import { cacheDir, loadConfig, removeFiles, writeAtomic } from './config'
 import type { Mail } from './config'
 import { HUB_FRESH_MS } from './feed'
 import { callMapped, listAt, pick, text } from './platform'
@@ -302,9 +302,8 @@ export const threadFile = (id: string) => `${id.replace(/[^A-Za-z0-9._-]/g, '_')
 export async function mailGet($: $, id: string) {
   const { mail } = await loadConfig($)
   const dir = `${await cacheDir($)}/mail`
-  await $.process.run(['mkdir', '-p', dir])
   for (const entry of await $.fs.list(dir).catch(() => [])) {
-    if (entry.kind === 'file' && Date.now() - entry.mtimeMs > KEEP_THREADS_MS) await $.process.run(['rm', '-f', `${dir}/${entry.name}`])
+    if (entry.kind === 'file' && Date.now() - entry.mtimeMs > KEEP_THREADS_MS) await removeFiles($, `${dir}/${entry.name}`)
   }
   const listed = (await readMail($))?.messages.find(m => m.id === id)
   const path = `${dir}/${threadFile(id)}`

@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
-import { callRecipe, capture, fillArgs } from '../hooks/platform'
-import { composedId } from '../hooks/tickets'
+import { LINEAR } from '../hooks/config'
+import { callRecipe, capture, fillArgs, listAt, pick } from '../hooks/platform'
+import { composedId, readTickets } from '../hooks/tickets'
 
 // The GitHub Issues connector: an issue is owner, repo and number, which the mapping carries through cockpit's one id.
 const GITHUB = {
@@ -55,4 +56,57 @@ test('an answer Claude Code saved to a file is read whole, in either way it says
     expect(await callRecipe($, 'jira', { tool: 'search', args: {} })).toEqual(issues)
     expect(read).toEqual([path])
   }
+})
+
+// A session whose Linear connector answers `answers` by tool and lists `tools`; any other call is refused as Claude Code does.
+const session = (answers: Record<string, unknown>, tools: string[]) => {
+  const called: string[] = []
+  const $ = {
+    mcp: {
+      call: async (server: string, tool: string) => {
+        called.push(tool)
+        if (!(tool in answers)) throw new Error(`$.mcp.call: no connected MCP tool "${tool}" on a server named "${server}"`)
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(answers[tool]) }] }
+      },
+    },
+    tool: { list: async () => tools.map(name => ({ name })) },
+  } as unknown as Parameters<typeof readTickets>[0]
+  return { $, called }
+}
+const refused = (read: Promise<unknown>) => read.then(() => '', (err: Error) => err.message)
+
+test("claude.ai's Linear connector is read through its own tools when it lacks Linear's", async () => {
+  const issue = { id: 'uuid-1', identifier: 'ENG-412', title: 'Daily quotas', url: 'https://linear.app/acme/issue/ENG-412/daily-quotas', status: 'In Progress', statusType: 'started' }
+  const answers = {
+    ListIssues: { page: { hasMore: false }, issues: [{ ...issue, parentIssue: { id: 'uuid-2', identifier: 'ENG-400' }, project: { id: 'uuid-3', name: 'Quotas' } }] },
+    RetrieveEntities: { entities: [{ ...issue, description: 'See the runbook', attachments: [], pullRequests: [{ id: 'uuid-4', url: 'https://github.com/acme/api/pull/2198' }] }] },
+  }
+  const { $, called } = session(answers, ['mcp__claude_ai_Linear__ListIssues', 'mcp__claude_ai_Linear__RetrieveEntities'])
+  const mine = await readTickets($, LINEAR, 'listMine')
+  const row = listAt(mine.answer, mine.fields.tickets)[0]
+  const read = (['id', 'title', 'status', 'statusType', 'parentId', 'project'] as const).map(name => pick(row, mine.fields[name]))
+  expect(read).toEqual(['ENG-412', 'Daily quotas', 'In Progress', 'started', 'ENG-400', 'Quotas'])
+  const one = await readTickets($, LINEAR, 'get', { ticket: 'ENG-412' })
+  expect((['id', 'title', 'description'] as const).map(name => pick(one.answer, one.fields[name]))).toEqual(['ENG-412', 'Daily quotas', 'See the runbook'])
+  expect(listAt(one.answer, one.fields.pulls).map(p => pick(p, one.fields.attachmentUrl))).toEqual(['https://github.com/acme/api/pull/2198'])
+  expect(called).toEqual(['list_issues', 'ListIssues', 'get_issue', 'RetrieveEntities'])
+})
+
+test('a connector that still has the tools of the mapping is read through them', async () => {
+  const { $, called } = session({ list_issues: { issues: [{ id: 'ENG-1' }] } }, ['mcp__claude_ai_Linear__list_issues'])
+  const { answer, fields } = await readTickets($, LINEAR, 'listMine')
+  expect(pick(listAt(answer, fields.tickets)[0], fields.id)).toBe('ENG-1')
+  expect(called).toEqual(['list_issues'])
+})
+
+test('a connected server without the tool says so, one still connecting or signed out is asked again later', async () => {
+  const other = session({}, ['mcp__claude_ai_Linear__search'])
+  expect(await refused(readTickets(other.$, LINEAR, 'listMine'))).toBe('tool list_issues not found')
+  for (const tools of [[], ['mcp__claude_ai_Linear__authenticate', 'mcp__claude_ai_Linear__complete_authentication'], ['mcp__claude_ai_Linear_2__search']]) {
+    expect(await refused(readTickets(session({}, tools).$, LINEAR, 'listMine'))).toContain('no connected MCP tool')
+  }
+  const own = { ...LINEAR, name: 'Jira', server: 'jira', tools: { listMine: { tool: 'search_issues' } } }
+  const jira = session({}, ['mcp__jira__find'])
+  expect(await refused(readTickets(jira.$, own, 'listMine'))).toBe('tool search_issues not found')
+  expect(jira.called).toEqual(['search_issues'])
 })

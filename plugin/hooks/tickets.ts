@@ -2,9 +2,9 @@ import type { EngineInterface } from 'claude-code'
 
 import type { Ticket } from '../types'
 
-import { fill, loadConfig } from './config'
+import { fill, LINEAR, LINEAR_CONNECTOR, loadConfig } from './config'
 import type { Tickets } from './config'
-import { callMapped, capture, fillArgs, listAt, pick, text } from './platform'
+import { callMapped, callRecipe, capture, fillArgs, isToolGone, listAt, pick, text } from './platform'
 
 type $ = EngineInterface
 
@@ -65,12 +65,27 @@ async function ticketStates($: $, config: Tickets, ticket: string) {
   }))
 }
 
+// A read through the mapped tool, else through the one claude.ai's Linear connector has in place of Linear's, with the
+// paths its answer reads by.
+export async function readTickets($: $, config: Tickets, capability: 'listMine' | 'get', args: Record<string, unknown> = {}) {
+  try {
+    return { answer: await callMapped($, config, capability, args), fields: config.fields }
+  } catch (err) {
+    const other = LINEAR_CONNECTOR.tools[capability]
+    if (!other || !isToolGone(err as Error) || config.tools[capability]?.tool !== LINEAR.tools[capability]?.tool) throw err
+    const answer = await callRecipe($, config.server, other, args).catch((failed: Error) => {
+      throw isToolGone(failed) ? err : failed
+    })
+    return { answer, fields: { ...config.fields, ...LINEAR_CONNECTOR.fields } }
+  }
+}
+
 // My open tickets, in progress first; null when tickets are off.
 export async function myTickets($: $): Promise<Ticket[] | null> {
   const config = await ticketSystem($)
   if (!config) return null
-  const f = config.fields
-  const tickets = listAt(await callMapped($, config, 'listMine'), f.tickets).map((raw): Ticket => {
+  const { answer, fields: f } = await readTickets($, config, 'listMine')
+  const tickets = listAt(answer, f.tickets).map((raw): Ticket => {
     const read = text(pick(raw, f.id)) ?? ''
     const url = text(pick(raw, f.url)) ?? fill(config.urlTemplate, { id: read }) ?? ''
     const id = composedId(config, url) ?? read
@@ -92,14 +107,13 @@ export async function myTickets($: $): Promise<Ticket[] | null> {
 export async function ticketDetail($: $, id: string) {
   const config = await ticketSystem($)
   if (!config?.tools.get?.tool) return null
-  const f = config.fields
-  const raw = await callMapped($, config, 'get', values(config, id))
+  const { answer: raw, fields: f } = await readTickets($, config, 'get', values(config, id))
   return {
     id: text(pick(raw, f.id)) ?? id,
     title: text(pick(raw, f.title)) ?? '',
     url: text(pick(raw, f.url)) ?? ticketUrl(config, id) ?? '',
     description: searchable(pick(raw, f.description)),
-    attachments: listAt(raw, f.attachments).map(a => text(pick(a, f.attachmentUrl)) ?? ''),
+    attachments: [...listAt(raw, f.attachments), ...(f.pulls ? listAt(raw, f.pulls) : [])].map(a => text(pick(a, f.attachmentUrl)) ?? ''),
   }
 }
 
