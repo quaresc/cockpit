@@ -460,7 +460,12 @@ export default class Sidebar {
     else if (r.ci?.state === "running") parts.push(div().text_color(k.working).child(r.ci.label));
     if (r.pr) parts.push(div().child(`#${r.pr.number}${r.pr.review === "APPROVED" ? " approved" : r.pr.review === "CHANGES_REQUESTED" ? " changes asked" : ""}`));
     if (r.changes?.files) parts.push(h_flex().gap(3).child(div().text_color(k.success).child(`+${r.changes.add}`)).child(div().text_color(k.destructive).child(`−${r.changes.del}`)));
-    if (!parts.length && r.said) parts.push(div().min_w(0).truncate().italic().child(r.said));
+    if (!parts.length && r.said) {
+      const summary = String(r.said);
+      // Chinese, Japanese and Korean come from a fallback face with no italic: a slanted copy of it reads thin.
+      const cjk = /[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(summary);
+      parts.push(div().min_w(0).truncate().when(cjk, (e) => e.font_medium()).when(!cjk, (e) => e.italic()).child(summary));
+    }
     // A session cockpit drives has no terminal: the Cockpit layout says a click reads it in Cockpit Chat.
     const reads = r.paused ? "Paused · picks up when you write" : layoutName() === "cockpit" ? "Reads in Cockpit Chat" : null;
     if (r.driven && reads) parts.unshift(h_flex().min_w(0).gap(4).items_center().child(Icon("message-square", { size: 11 })).child(div().min_w(0).truncate().child(reads)));
