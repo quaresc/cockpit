@@ -100,6 +100,13 @@ test("an agent is titled by the hub's name for it, else Herdr's title, never by 
   assert.equal(f.fleet.fleet({ agents: [] }, {})[0].title, "Local agent", "not listed by the hub yet");
 });
 
+test("an agent only the hub lists is done until it was looked at", async () => {
+  const f = await fixture();
+  const status = (stage) => f.fleet.fleet({ agents: [{ address: "t8", status: "done", stage }] }, {}).find((a) => a.address === "t8").status;
+  assert.equal(status("done"), "done");
+  assert.equal(status("idle"), "idle");
+});
+
 test("local agents retain their metadata join and navigation", async () => {
   const f = await fixture();
   const [row] = f.fleet.fleet({ agents: [{ address: "t7", title: "Local task" }] }, {});
