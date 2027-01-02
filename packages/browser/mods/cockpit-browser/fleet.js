@@ -118,7 +118,7 @@ export function fleet(rows, home) {
   for (const r of rowsOf(rows)) {
     const address = addressOf(r);
     if (!address || seen.has(address) || (r.frontend && r.frontend !== "app")) continue;
-    live.push({ address, status: r.status, title: r.title, tab: r.tab?.id, tab_name: r.tab?.name, space: r.space?.id, space_name: r.space?.name, focused: false });
+    live.push({ address, status: r.stage === "idle" ? "idle" : r.status, title: r.title, tab: r.tab?.id, tab_name: r.tab?.name, space: r.space?.id, space_name: r.space?.name, focused: false });
   }
   return live.map((a) => {
     const r = byAddress.get(a.address) ?? {};

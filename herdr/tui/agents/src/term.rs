@@ -224,6 +224,9 @@ fn app_live(t: &Value, core: &Value, place: Place) -> Option<Live> {
     // A terminal that reports no status is looked at on every poll (its title may say it works); an agent's session is
     // looked for again every LOOK_AGAIN.
     let found = if reported.is_none() || agent.is_some() { app_session(&handle, &address, agent.as_ref(), &cwd, reported.is_none()) } else { Found::default() };
+    if reported.is_none() && agent_left(detected, &found.got) {
+        return None;
+    }
     // A terminal the frontend names no agent for still runs one when it was started through a shell.
     let (agent, program) = match (agent, found.agent.clone()) {
         (None, Some(a)) => (Some(a.clone()), a.bin),
@@ -411,6 +414,10 @@ fn agent_id(program: &str) -> String {
 /// was started through a shell.
 fn foreground_agent(got: &Value) -> Option<Agent> {
     agent::of_program(Path::new(got["foreground"]["name"].as_str()?).file_name()?.to_str()?)
+}
+
+fn agent_left(detected: Option<&str>, got: &Value) -> bool {
+    detected.is_some_and(|d| agent::of_program(d).is_none()) && foreground_agent(got).is_none()
 }
 
 /// A resting agent that closed its turn is done until the person looks at it; only its transcript tells the two apart.
@@ -779,6 +786,16 @@ mod tests {
         assert_eq!(finished(None, shown(&old).as_deref(), "idle".into()), "idle", "no agent, nothing to read");
         assert_eq!(context_of(Some(&agent), newer.to_str()), Some(25.0));
         unsafe { std::env::remove_var("CODEX_HOME") };
+    }
+
+    #[test]
+    fn a_shell_whose_agent_exited_runs_no_agent() {
+        let runs = |name: &str| json!({"foreground": {"name": name}});
+        assert!(agent_left(Some("bash"), &runs("bash")));
+        assert!(agent_left(Some("bash"), &runs("python")), "another program in that shell");
+        assert!(!agent_left(Some("claude-code"), &runs("claude")));
+        assert!(!agent_left(Some("bash"), &runs("claude")), "one herdr-core does not name yet");
+        assert!(!agent_left(None, &runs("bash")), "herdr-core names nothing");
     }
 
     #[test]
